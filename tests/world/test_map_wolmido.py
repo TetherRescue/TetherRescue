@@ -101,9 +101,14 @@ def test_environments_are_named_and_unknown_is_rejected():
         assert hasattr(config.WaterParams, setting["waves"]), name
         # 사람은 바다 한가운데, 해변 출발 지점에서 15m 이상 떨어져 있다.
         from sim.world.view_wolmido import beach_start
-        start, _, _, tow = beach_start(WolmidoMap(tide_drop=setting["tide_drop"]), setting["victim"])
+        world_map = WolmidoMap(tide_drop=setting["tide_drop"])
+        start, _, heading, tow = beach_start(world_map, setting["victim"])
         assert np.linalg.norm(np.asarray(setting["victim"]) - start) > 15
-        assert 2 < tow <= config.Wolmido.BEACH_TOW_MAX
+        # 견인 끝(사람이 끌려온 자리)은 서 있을 수 있는 얕은 물: 해변 경사에서 물 깊이 BEACH_TOW_END_DEPTH인 곳
+        end = np.asarray(setting["victim"]) + tow * np.array([math.cos(heading), math.sin(heading)])
+        assert end[0] == pytest.approx(world_map.beach_x_at_depth(config.Wolmido.BEACH_TOW_END_DEPTH))
+        assert config.Wolmido.BEACH_Y[0] < end[1] < config.Wolmido.BEACH_Y[1]
+        assert 2 < tow < np.linalg.norm(np.asarray(setting["victim"]) - start)
     with pytest.raises(ValueError):
         WolmidoMap.environment("storm")
     with pytest.raises(ValueError):
