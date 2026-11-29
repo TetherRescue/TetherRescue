@@ -1,4 +1,6 @@
 """하나개 해안 맵 조립과 배·익수자·물 결합을 검사한다."""
+import re
+
 import numpy as np
 import pytest
 
@@ -8,6 +10,7 @@ from sim import config
 from sim.world.coast_map import (
     REEF_CENTER, REEF_LENGTH, CoastalMap, LAND_EAST, SHORE_X, VICTIM_RANGE, build_hanagae_world,
 )
+from sim.world.bathers import BEACH_KINDS, LAYOUT
 from sim.world.world import advance_world, check_geom_table
 
 
@@ -48,11 +51,11 @@ def test_coast_map_land_is_on_east_edge_and_victim_is_offshore():
     assert abs(victim_x - SHORE_X) == pytest.approx(VICTIM_RANGE, abs=.05)
     assert water.body_id == robot.body_id
     bathers = [world.model.body(i).name for i in range(world.model.nbody)
-               if world.model.body(i).name.startswith('hanagae_bather_')
-               and 'arm' not in world.model.body(i).name]
-    assert len(bathers) == 10
-    for name in bathers:
-        assert world.model.body(name).pos[0] < SHORE_X
+               if re.fullmatch(r'hanagae_bather_\d+', world.model.body(i).name)]
+    assert len(bathers) == len(LAYOUT)
+    for b in LAYOUT:
+        x = world.model.body(f"hanagae_bather_{b['index']}").pos[0]
+        assert (x > SHORE_X) == (b['kind'] in BEACH_KINDS), b['kind']
     reefs = [world.model.geom(i) for i in range(world.model.ngeom)
              if world.model.geom(i).name.startswith('hanagae_reef_')]
     assert len(reefs) >= 5
@@ -110,12 +113,18 @@ def test_splash_sea_three_changes_height_near_the_reef():
 def test_beachgoers_move_while_the_simulation_runs():
     world, *_ = build_hanagae_world()
     coast = next(part for part in world.parts if isinstance(part, CoastalMap))
-    before = world.data.mocap_pos[coast._bathers[0]['mocap']].copy()
-    arm = coast._bathers[0]['joints'][0][0]
-    for _ in range(120):
+    before = world.data.mocap_pos.copy()
+    turned_from = world.data.mocap_quat.copy()
+    for _ in range(600):          # 1.2 s
         advance_world(world)
-    assert not np.allclose(world.data.mocap_pos[coast._bathers[0]['mocap']], before)
-    assert abs(world.data.qpos[arm]) > .2
+    # 위치가 움직이거나 (팔다리 끝이 따라 움직이도록) 회전이 바뀌면 움직인 것으로 본다
+    turned = np.linalg.norm(world.data.mocap_quat - turned_from, axis=1)
+    moved = np.maximum(np.linalg.norm(world.data.mocap_pos - before, axis=1), turned)
+    for index in range(len(LAYOUT)):
+        ids = coast.bathers.mocap_ids(index)
+        # 모래사장에서 쉬는 사람은 숨쉬기 정도로만 움직인다
+        least = .003 if LAYOUT[index]['kind'] in BEACH_KINDS else .02
+        assert moved[ids].max() > least, LAYOUT[index]['kind']
 
 
 def test_boat_and_victim_stay_finite_on_hanagae_water():

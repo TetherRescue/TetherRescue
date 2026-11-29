@@ -52,16 +52,18 @@ class CoastalMap:
 
     REQUIRES = {}
 
-    def __init__(self, *, scene='hanagae', wave_amplitude=0.0):
+    def __init__(self, *, scene='hanagae', wave_amplitude=0.0, surface_height=None):
         """wave_amplitude: 파도 진폭 합 [m]. 0 보다 크면 맵은 바다 판을 그리지 않고 갯벌을 파도 골 아래로 내린다.
         파도가 있을 때 수면은 Water(wave_visual=True, sea_bounds=SEA_BOUNDS) 가 한 겹으로 그린다
         (배 주변 파도 패치 + 둘레 평평한 바다를 메시 하나로). 맵 판까지 겹치면 "물 위에 물"처럼 보였다.
+        surface_height(x, y, t): 헤엄치는 사람이 따라 뜨는 수면 높이. 생략하면 잔잔한 SURFACE_Z.
         """
         if scene != 'hanagae':
             raise ValueError('지원하는 장면은 hanagae뿐입니다.')
         self.scene = scene
         self.wave_amplitude = float(wave_amplitude)
-        self._bathers = []
+        from sim.world.bathers import Bathers
+        self.bathers = Bathers(surface_height=surface_height)
 
     def build(self, spec):
         surface = config.WaterParams.SURFACE_Z
@@ -123,100 +125,26 @@ class CoastalMap:
                                 pos=(SHORE_X - 8.0, 5.0, surface + .5),
                                 size=(.5, .5, .5), rgba=(.95, .75, .1, 1),
                                 type=mujoco.mjtGeom.mjGEOM_SPHERE)
-        _add_beachgoers(spec, surface)
+        self.bathers.build(spec)
         _add_reef(spec, surface)
 
     def bind(self, model):
-        """물놀이 몸체의 처음 자세를 기억한다. 화면마다 이 자세에서 팔·몸을 움직인다."""
-        self._bathers = []
-        for index, (*_place, pose, _scale) in enumerate(_BEACHGOERS):
-            body = model.body(f'hanagae_bather_{index}')
-            joints = []
-            for part in ('arm_l', 'arm_r'):
-                jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f'hanagae_bather_{index}_{part}')
-                if jid >= 0:
-                    joints.append((int(model.jnt_qposadr[jid]), int(model.jnt_dofadr[jid])))
-            self._bathers.append(dict(mocap=int(body.mocapid[0]), pose=pose,
-                                      pos=model.body(body.id).pos.copy(), quat=model.body(body.id).quat.copy(),
-                                      joints=joints))
+        self.bathers.bind(model)
 
     def add_forces(self, model, data, acc):
         self.animate(model, data)
 
     def animate(self, model, data):
-        """data.time 기준으로 물장구·헤엄 자세를 갱신한다. 힘과 익수자 물리는 바꾸지 않는다."""
-        if not self._bathers:
-            return
-        t = float(data.time)
-        for index, bather in enumerate(self._bathers):
-            cycle = t * 2.2 + index * 0.6
-            pose = bather['pose']
-            pos = np.array(bather['pos'], dtype=float)
-            pos[2] += .28 * math.sin(cycle * 2)
-            if pose in ('paddle', 'breast'):
-                pos[0] += 1.4 * math.sin(cycle)
-            data.mocap_pos[bather['mocap']] = pos
-            quat = np.array(bather['quat'], dtype=float)
-            if pose == 'float':
-                quat = _quat_mul(_axis_quat((1, 0, 0), .5 * math.sin(cycle)), quat)
-            elif pose == 'dive':
-                quat = _quat_mul(_axis_quat((0, 1, 0), 1.1 * math.sin(cycle * .8)), quat)
-            elif pose == 'splash':
-                quat = _quat_mul(_axis_quat((0, 1, 0), .45 * math.sin(cycle * 2)), quat)
-            data.mocap_quat[bather['mocap']] = quat
-            for side, (qadr, dadr) in enumerate(bather['joints']):
-                if pose == 'splash':
-                    angle = 1.4 * math.sin(cycle * 3 + side * 1.5)
-                elif pose == 'breast':
-                    angle = 1.2 * math.sin(cycle * 2)
-                elif pose == 'wave' and side == 1:
-                    angle = 1.3 * math.sin(cycle * 2)
-                elif pose == 'paddle':
-                    angle = 1.1 * math.sin(cycle * 2 + side * math.pi)
-                else:
-                    angle = .9 * math.sin(cycle * 2 + side * math.pi)
-                data.qpos[qadr] = angle
-                data.qvel[dadr] = 0.0
+        """data.time 기준으로 물놀이 사람들 자세를 갱신한다. 힘과 익수자 물리는 바꾸지 않는다."""
+        self.bathers.animate(model, data)
 
 
-# 얕은 바다에서 물놀이. (x, y, yaw, pose, scale). 가슴~목까지 잠기게 발을 수면 아래에 둔다.
-# 출항 직선(y=0)과 암초 자리는 비워 둔다.
-_BEACHGOERS = (
-    (-8, -16, math.pi, 'splash', 1.0),
-    (-14, -8, math.pi * .9, 'paddle', 1.0),
-    (-6, 8, math.pi, 'tread', 1.0),
-    (-18, 14, math.pi * 1.1, 'float', 1.0),
-    (-11, 22, math.pi, 'dive', 1.0),
-    (-22, -22, math.pi * .8, 'breast', 1.0),
-    (-9, -28, math.pi, 'splash', .9),
-    (-16, 28, math.pi, 'ball', 1.0),
-    (-7, 34, math.pi * 1.2, 'wave', .7),
-    (-24, 6, math.pi, 'paddle', 1.0),
-)
 # 암초: 수평 길이는 선체 길이의 약 5배. 바닥은 수면 아래, 꼭대기는 수면 위라 배가 타고 넘지 못한다.
 REEF_CENTER = (-110.0, 0.0)
 REEF_LENGTH = 5 * config.Hull.LENGTH
 REEF_WIDTH = 4.0
 REEF_BOTTOM = -2.2
 REEF_TOP = 1.3
-_SHIRTS = (
-    (.75, .22, .18, 1), (.2, .45, .75, 1), (.95, .8, .2, 1), (.15, .55, .35, 1), (.55, .25, .7, 1),
-    (.9, .45, .2, 1), (.25, .7, .75, 1), (.85, .15, .4, 1), (.35, .35, .85, 1), (.7, .55, .3, 1),
-)
-_SWIMMING = ('paddle', 'float', 'breast', 'dive')
-
-
-def _add_beachgoers(spec, surface):
-    """얕은 바다의 물놀이 10명. 형상은 익수자와 같은 add_visual_human."""
-    from sim.world.human import add_visual_human, lying_quat, upright_quat
-
-    for index, (x, y, yaw, pose, _scale) in enumerate(_BEACHGOERS):
-        # 헤엄은 수면에 눕히고, 물장구는 발을 물속에 둔 선 자세.
-        if pose in _SWIMMING:
-            z, quat = surface - .05, lying_quat(yaw)
-        else:
-            z, quat = surface - .15, upright_quat(yaw)
-        add_visual_human(spec, f'hanagae_bather_{index}', (x, y, z), quat, shirt=_SHIRTS[index])
 
 
 def _add_reef(spec, surface):
@@ -372,7 +300,8 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
     # 익수자는 해안(동쪽)을 본다. 구명환은 아직 없으므로 발버둥만 켠다.
     victim_xy = victim_spawn_position(range_m=victim_range)
     human, victim = make_victim(victim_xy[:2], 0.0)
-    parts = [water, CoastalMap(wave_amplitude=wave_amplitude(waves)), robot, human, victim]
+    coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height)
+    parts = [water, coast, robot, human, victim]
     if boat_on_land:
         from sim.world.shore_call import hanagae_shore_call
         parts.append(hanagae_shore_call(victim_xy[:2]))
