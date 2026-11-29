@@ -342,10 +342,11 @@ def lying_quat(heading):
     return np.array([math.cos(heading / 2), 0.0, 0.0, math.sin(heading / 2)])
 
 
-def add_visual_human(spec, name, position, quat, *, shirt=None):
+def add_visual_human(spec, name, position, quat, *, shirt=None, limbs=True):
     """익수자와 같은 사람을 화면에만 둔다. 반환값은 없음. 팔 관절 이름은 `{name}_arm_l/r`.
 
     몸 좌표는 Human과 같다. +x 머리, +y 왼쪽, +z 얼굴. 서 있는 자세는 upright_quat.
+    limbs=False면 몸통·머리만 만든다. 팔다리를 따로 움직이는 쪽(sim.world.bathers)이 붙인다.
     """
     import mujoco
 
@@ -392,6 +393,8 @@ def add_visual_human(spec, name, position, quat, *, shirt=None):
     ellipsoid(body, 'mouth', head + np.array([-.052, 0, .089]) * s, np.array([.006, .027, .004]) * s,
               (.34, .14, .12, 1))
 
+    if not limbs:
+        return
     for side, arm, leg, elbow_name, knee_name in (
             ('l', cfg.ARM_L_FROMTO_B, cfg.LEG_L_FROMTO_B, 'ELBOW_L_B', 'KNEE_L_B'),
             ('r', cfg.ARM_R_FROMTO_B, cfg.LEG_R_FROMTO_B, 'ELBOW_R_B', 'KNEE_R_B')):
