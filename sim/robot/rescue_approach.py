@@ -57,8 +57,10 @@ class RescueApproach:
     """
 
     def __init__(self, world, robot, *, tow_heading=0., settings=None, navigation=None,
-                 target_site=None, victim_bodies=None):
+                 target_site=None, victim_bodies=None, target_source=None):
         """target_site: 다가갈 기준 site 이름 (기본 = 떠 있는 구명환의 로프 점).
+        target_source: 다가갈 기준 위치를 돌려주는 함수 () → 월드 xy. 주면 site 대신 이 값을 쓴다
+        (카메라로 찾은 사람 손, person_camera.py). site 는 간격 검사·기록(readings)에만 쓴다.
         배가 구명환을 싣고 가는 발사 시나리오는 사람 손 site 를 주고, 실린 환은 victim_bodies 에서 뺀다.
         victim_bodies: 선체와의 간격을 검사할 body 이름들 (기본 = 사람·구명환).
         """
@@ -67,6 +69,7 @@ class RescueApproach:
         if robot not in world.parts or robot.body_id is None:
             raise ValueError('world에 조립·bind된 로봇이 필요합니다.')
         self.world, self.robot = world, robot
+        self.target_source = target_source
         self.settings = RescueApproachSettings() if settings is None else settings
         if not math.isfinite(tow_heading):
             raise ValueError('견인 방향은 유한한 각도여야 합니다.')
@@ -140,7 +143,7 @@ class RescueApproach:
                 raise RuntimeError('선체와 사람·구명환의 간격이 너무 작아 접근 시험을 중단했습니다.')
 
     def _plan_route(self):
-        offset = self.world.data.xipos[self.robot.body_id, :2] - self.world.data.site_xpos[self.ring_site, :2]
+        offset = self.world.data.xipos[self.robot.body_id, :2] - self.target_point()
         radius = float(np.linalg.norm(offset))
         if radius < self.settings.route_radius:
             raise ValueError('이 시험은 배를 구명환에서 route_radius 이상 떨어뜨려 시작해야 합니다.')
@@ -150,6 +153,12 @@ class RescueApproach:
         count = max(1, math.ceil(abs(turn) / math.radians(30)))
         self._angles = list(np.linspace(start_angle, start_angle + turn, count + 1))
         self._route_index = 0
+
+    def target_point(self):
+        """다가갈 기준 위치 (월드 xy). target_source 가 있으면 그 값 (카메라 추정), 없으면 site 정답."""
+        if self.target_source is not None:
+            return np.asarray(self.target_source(), dtype=float)[:2]
+        return self.world.data.site_xpos[self.ring_site, :2]
 
     @property
     def arrived(self):
@@ -168,7 +177,7 @@ class RescueApproach:
         yaw_rotation = np.array([[math.cos(angle), -math.sin(angle)],
                                  [math.sin(angle), math.cos(angle)]])
         stern_offset = yaw_rotation @ (rotation @ self._stern_b)[:2]
-        return self.world.data.site_xpos[self.ring_site, :2] + gap * self.direction - stern_offset
+        return self.target_point() + gap * self.direction - stern_offset
 
     def _passed_waypoint(self):
         """중간 경유점을 사람 둘레 각도로 이미 지났는지. 마지막 경유점은 정확히 가야 하므로 False.
@@ -178,7 +187,7 @@ class RescueApproach:
         """
         if self._route_index + 1 >= len(self._angles):
             return False
-        offset = self.world.data.xipos[self.robot.body_id, :2] - self.world.data.site_xpos[self.ring_site, :2]
+        offset = self.world.data.xipos[self.robot.body_id, :2] - self.target_point()
         # 아직 멀리서 들어오는 중이면 각도가 같아도 지난 게 아니다 (출발점이 첫 경유점과 같은 방향일 때
         # 출발하자마자 지났다고 판정해, 먼 거리를 정밀 정지 속도로 달렸음 — 2026-11-19 확인)
         if np.linalg.norm(offset) > self.settings.route_radius + 1.0:
@@ -199,7 +208,7 @@ class RescueApproach:
             return
         # 사람에게서 멀면 빠르게, 가까워지면 near_speed 로 (경계까지 거리 × transit_gain 만큼 여유)
         data = self.world.data
-        radius = float(np.linalg.norm(data.xipos[self.robot.body_id, :2] - data.site_xpos[self.ring_site, :2]))
+        radius = float(np.linalg.norm(data.xipos[self.robot.body_id, :2] - self.target_point()))
         outside = radius - (self.settings.route_radius + self.settings.near_margin)
         speed = min(self.settings.transit_speed,
                     self.settings.near_speed + self.settings.transit_gain * max(0., outside))
@@ -211,7 +220,7 @@ class RescueApproach:
 
     def _route_target(self):
         angle = self._angles[self._route_index]
-        return (self.world.data.site_xpos[self.ring_site, :2]
+        return (self.target_point()
                 + self.settings.route_radius * np.array([math.cos(angle), math.sin(angle)]))
 
     def readings(self):

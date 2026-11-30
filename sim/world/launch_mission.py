@@ -81,7 +81,9 @@ class LaunchSettings:
 
 class LaunchMission:
     def __init__(self, world, robot, launcher, grasp, rope, *, tow_heading=0., settings=None, launch=None,
-                 watchdog_settings=None):
+                 watchdog_settings=None, person_camera=None):
+        """person_camera: PersonCamera 를 주면 사람 손 위치를 정답 대신 카메라 추정으로 쓴다 (접근·발사 조준).
+        잡았는지·간격 판정은 그대로 물리 정답이다 (판정은 센서가 아니라 시뮬레이터 몫)."""
         import mujoco
 
         if not robot.winch:
@@ -103,14 +105,23 @@ class LaunchMission:
         approach = RescueApproachSettings(staging_gap=config.Launcher.STAGING_GAP,
                                           connection_gap=config.Launcher.STAGING_GAP - 1.)
         # 환은 배에 실려 있으므로 다가갈 기준은 사람 손, 선체 간격 검사 대상은 사람만
+        self.person_camera = person_camera
+        source = None if person_camera is None else self._camera_hand
         self.approach = RescueApproach(world, robot, tow_heading=tow_heading, settings=approach, navigation=navigation,
-                                       target_site=grasp.hand_name, victim_bodies=(config.Names.HUMAN_BODY,))
+                                       target_site=grasp.hand_name, victim_bodies=(config.Names.HUMAN_BODY,),
+                                       target_source=source)
         self.controller = self.approach.controller
         self.human_body = world.model.body(config.Names.HUMAN_BODY).id
         self.watchdog = MissionWatchdog(WatchdogSettings(attach_timeout=20.)
                                         if watchdog_settings is None else watchdog_settings)
         self._initial = mujoco.MjData(world.model)
         mujoco.mj_copyData(self._initial, world.model, world.data)
+        self.reset()
+
+    def attach_person_camera(self, person_camera):
+        """이미 만든 미션에 카메라를 붙인다 (다른 담당의 맵 조립 함수를 고치지 않고 카메라를 쓰려고). 출발 배치로 리셋한다."""
+        self.person_camera = person_camera
+        self.approach.target_source = self._camera_hand
         self.reset()
 
     # ── 상태 ─────────────────────────────────────────────────
@@ -158,6 +169,8 @@ class LaunchMission:
         self.grasp.reset(model, data)
         self.robot.set_command(0, 0)
         mujoco.mj_forward(model, data)
+        if self.person_camera is not None:
+            self.person_camera.reset()
         self.approach.reset()
         self.stage = LaunchStage.APPROACH
         self.launch_time = self.landing = self.grab_time = None
@@ -179,6 +192,10 @@ class LaunchMission:
                      tension=self.rope.tension(model, data), tow_progress=progress,
                      human_speed=float(np.linalg.norm(velocity[:2])),
                      shot=self.launcher.shot, landing=self.landing, inverted=self.robot.inverted)
+        if self.person_camera is not None:
+            state.update(self.person_camera.readings())
+            hand = self._hand_target()
+            state.update(hand_estimate_error=float(np.linalg.norm(hand[:2] - data.site_xpos[self.grasp.hand_site, :2])))
         if self.failed:
             state.update(failure_code=self.failure.code.value, failure_message=self.failure.message,
                          failure_time=self.failure.time)
@@ -211,6 +228,23 @@ class LaunchMission:
             return self._stop()
         return True
 
+    def _camera_hand(self):
+        """카메라로 추정한 잡을 손 위치 (월드 xy). 아직 못 봤으면 처음 받은 대략의 위치(신고 위치)."""
+        camera = self.person_camera
+        if not camera.seen:
+            if camera.initial_guess is None:
+                raise RuntimeError('카메라가 사람을 아직 못 찾았고 대략의 위치(initial_guess)도 없습니다.')
+            return camera.initial_guess
+        return camera.hand_estimate('hand_l' if self.grasp.hand == 'left' else 'hand_r')
+
+    def _hand_target(self):
+        """발사 조준점 (월드). 카메라가 있으면 추정, 없으면 손 site 정답."""
+        data = self.world.data
+        if self.person_camera is None:
+            return data.site_xpos[self.grasp.hand_site]
+        x, y = self._camera_hand()
+        return np.array([x, y, config.WaterParams.SURFACE_Z])
+
     def _hold_here(self):
         """지금 위치·견인 방향으로 목표를 고정한다. 발사 반동이나 사람 움직임을 쫓아가지 않는다."""
         data = self.world.data
@@ -221,7 +255,7 @@ class LaunchMission:
     def _fire(self):
         model, data = self.world.model, self.world.data
         self._hold_here()
-        hand = data.site_xpos[self.grasp.hand_site]
+        hand = self._hand_target()
         velocity, distance, aim = self.launcher.aim(data, hand)
         self.launcher.fire(model, data, velocity)
         self.robot.release_winch(distance + config.Launcher.ROPE_SLACK)
@@ -281,6 +315,8 @@ class LaunchMission:
 
         model, data = self.world.model, self.world.data
         mujoco.mj_forward(model, data)
+        if self.person_camera is not None:
+            self.person_camera.update(data)
         if self.stage == LaunchStage.APPROACH:
             # 선미 정렬(ALIGN_STERN)이 끝나 후진(BACK_IN)으로 넘어가는 순간 = 발사 자리. 후진하지 않고 쏜다
             if self.approach.stage == RescueStage.BACK_IN and self.launcher.state == LOADED:
@@ -321,8 +357,13 @@ class LaunchMission:
 
 
 def build_launch_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0., tow_distance=10.,
-                         hand='left', launch=None, watchdog_settings=None):
-    """구명환을 발사대에 실은 배·물에 뜬 사람으로 발사 시나리오를 만든다. 각도 rad."""
+                         hand='left', launch=None, watchdog_settings=None, camera=False, report_offset=(3., -2.),
+                         camera_settings=None):
+    """구명환을 발사대에 실은 배·물에 뜬 사람으로 발사 시나리오를 만든다. 각도 rad.
+
+    camera=True: 사람 손 위치를 카메라로 찾는다 (person_camera.py). 처음엔 신고 위치 = 사람 + report_offset [m]
+    쪽을 보고 출발한다 (정답 위치를 주지 않으려고 일부러 어긋나게 둔다).
+    """
     import mujoco
 
     from sim.robot.robot import Robot
@@ -354,5 +395,11 @@ def build_launch_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading
     world = build_world(parts=[water, robot, human, ring, rope, grasp, launcher])
     mujoco.mj_forward(world.model, world.data)
     settings = RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7)
+    person_camera = None
+    if camera:
+        from sim.robot.person_camera import PersonCamera
+
+        person_camera = PersonCamera(world, robot, settings=camera_settings,
+                                     initial_guess=victim + np.asarray(report_offset, dtype=float))
     return LaunchMission(world, robot, launcher, grasp, rope, tow_heading=tow_heading, settings=settings,
-                         launch=launch, watchdog_settings=watchdog_settings)
+                         launch=launch, watchdog_settings=watchdog_settings, person_camera=person_camera)
