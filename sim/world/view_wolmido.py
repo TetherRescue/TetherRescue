@@ -30,13 +30,17 @@ def beach_start(world_map, victim):
     """해변 물가의 배 출발 위치 (x, y), 사람 쪽을 보는 방향 [rad], 견인 방향 [rad]·거리 [m]."""
     cfg = config.Wolmido
     start = np.array([world_map.beach_x_at_depth(cfg.BEACH_START_DEPTH), cfg.BEACH_START_Y])
-    to_victim = np.asarray(victim, dtype=float) - start
-    distance = float(np.linalg.norm(to_victim))
-    if distance <= cfg.BEACH_TOW_STOP + 4:
-        raise ValueError("사람이 해변 출발 지점에 너무 가깝습니다.")
+    victim = np.asarray(victim, dtype=float)
+    to_victim = victim - start
     yaw = math.atan2(to_victim[1], to_victim[0])
-    # 사람을 해변 출발 지점 쪽으로 끌고 온다. BEACH_TOW_STOP 앞까지, 최대 BEACH_TOW_MAX만큼.
-    return start, yaw, yaw + math.pi, min(distance - cfg.BEACH_TOW_STOP, cfg.BEACH_TOW_MAX)
+    # 사람을 해변 출발 지점 쪽으로 끌고 와, 사람 위치의 물 깊이가 BEACH_TOW_END_DEPTH(서 있을 수 있는 얕은 물)인
+    # 곳에서 멈춘다. 견인 중 배와 사람은 거의 같은 거리를 움직이므로 사람이 그 지점까지 가는 거리를 견인 거리로 쓴다.
+    # 배는 줄 길이만큼 해변 쪽 앞에서 멈춘다 (출발 지점보다 조금 얕은 곳).
+    end_x = world_map.beach_x_at_depth(cfg.BEACH_TOW_END_DEPTH)
+    share = (end_x - victim[0]) / (start[0] - victim[0])   # 사람 → 출발 지점 선에서 견인 끝의 비율
+    if not 0 < share < 1 or np.linalg.norm(to_victim) * share <= 4:
+        raise ValueError("사람이 해변 출발 지점에 너무 가깝습니다.")
+    return start, yaw, yaw + math.pi, float(share * np.linalg.norm(to_victim))
 
 
 WEATHER_KEYS = {295: 'clear', 296: 'rain', 297: 'fog'}   # GLFW 키 코드: F6, F7, F8
