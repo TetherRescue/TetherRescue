@@ -66,9 +66,11 @@ class LaunchSettings:
     # 발사 자리에서 stop_tolerance 보다 이만큼 [m] 더 벗어나면 다시 다가간다
     stop_reapproach_margin: float = .1
     # 2026-11-30: 환이 홈 안 높이 가운데에 실려 파도 마루가 배를 덮으면 환이 물속에 잠긴다. 그때 쏘면 물을 헤치며
-    #   느려져 (월미도 기본 파도: 4.85 → 1.98 m/s) 손에서 1.37 m 앞에 떨어졌다 → 환 아래면이 수면보다 이만큼 [m]
-    #   위일 때만 쏜다. fire_wait_seconds 를 넘게 기다리면 그냥 쏜다
-    fire_clearance: float = .02
+    #   느려져 (월미도 기본 파도: 4.85 → 1.98 m/s) 손에서 1.37 m 앞에 떨어졌다 → 환 아래면이 수면 아래로
+    #   이만큼 [m] 넘게 잠겨 있으면 기다린다. fire_wait_seconds 를 넘게 기다리면 그냥 쏜다
+    # 고침 2026-11-30: 처음엔 "환 아래면이 수면보다 0.02 m 위" 였는데, 잔잔한 물에서도 환 아래면이 수면 아래
+    #   0.005 m 라 늘 5 초를 다 기다린 뒤 쏘았다 → 잔잔한 물 높이보다 조금 더 잠긴 정도까지 허용
+    fire_max_submerge: float = .008
     fire_wait_seconds: float = 5.
 
     def __post_init__(self):
@@ -240,7 +242,7 @@ class LaunchMission:
         return float(bottom - np.asarray(level).ravel()[0])
 
     def _ring_clear_of_water(self):
-        return self.ring_clearance() > self.launch.fire_clearance
+        return self.ring_clearance() > -self.launch.fire_max_submerge
 
     def _waited_to_fire(self):
         now = float(self.world.data.time)

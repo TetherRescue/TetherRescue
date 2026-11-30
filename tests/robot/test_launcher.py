@@ -11,7 +11,7 @@ from sim.frames import body_velocity_w
 from sim.robot.launcher import FLYING, LOADED, PUSHING, ballistic_speed
 from sim.robot.phase_manager import Phase
 from sim.robot.robot import PAID_OUT
-from sim.world.launch_mission import build_launch_mission
+from sim.world.launch_mission import LaunchStage, build_launch_mission
 from sim.world.view_launch import COMPUTE_PER_FRAME, Playback
 from sim.world.world import advance_world
 
@@ -182,3 +182,15 @@ def test_ring_in_slot_fires_the_same_when_boat_is_upside_down(inverted):
     while mission.landing is None and world.data.time < 6:
         mission.step()
     assert mission.landing['grip_to_hand'] < .25
+
+
+def test_calm_water_fires_without_waiting_for_a_wave_trough():
+    """잔잔한 물에서는 환이 수면 근처라도 바로 쏜다 (2026-11-30 고침 전엔 늘 5 초를 기다렸다)."""
+    mission = build_launch_mission(start=(8., 3.))
+    back_in = None
+    while mission.world.data.time < 60 and mission.stage == LaunchStage.APPROACH and not mission.failed:
+        mission.step()
+        if back_in is None and mission.approach.stage.value == 'BACK_IN':
+            back_in = float(mission.world.data.time)
+    assert mission.stage == LaunchStage.LAUNCH
+    assert mission.launch_time - back_in < .1
