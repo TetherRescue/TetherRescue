@@ -44,10 +44,17 @@ class ApproachSettings:
     # 목표가 선수에서 이 각보다 뒤에 있으면 후진, 이 각 안으로 들어오면 전진 복귀
     reverse_enter_angle: float = math.radians(120)
     reverse_exit_angle: float = math.radians(60)
+    # 접근(APPROACH) 중 고정 장애물 피하기 (sim/robot/obstacle.py). 기본은 꺼짐 → 기존 시나리오는 그대로.
+    # 하나개 출항처럼 길에 암초가 있는 맵에서 켠다 (2026-11-27)
+    avoid_obstacles: bool = False
 
     def __post_init__(self):
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == 'avoid_obstacles':
+                if not isinstance(value, bool):
+                    raise ValueError("avoid_obstacles는 True/False여야 합니다.")
+                continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{field.name}은 유한한 양수여야 합니다.")
         if not self.capture_radius <= self.position_tolerance < self.reapproach_radius:
@@ -68,7 +75,7 @@ class PhaseManager:
     ARRIVED도 저속 제동·위치 유지를 계속한다. 허용 범위를 벗어나면 재접근한다.
     """
 
-    def __init__(self, world, robot, target_xy, *, target_heading=0.0, settings=None):
+    def __init__(self, world, robot, target_xy, *, target_heading=0.0, settings=None, avoid=None):
         if robot not in world.parts or robot.body_id is None:
             raise ValueError("world에 조립·bind된 로봇을 전달하세요.")
         target = np.asarray(target_xy, dtype=float)
@@ -81,6 +88,12 @@ class PhaseManager:
         self.target_heading = _angle(target_heading)
         self.settings = ApproachSettings() if settings is None else settings
         self.control_period = 1 / config.Sim.CONTROL_HZ
+        # 장애물 피하기: settings.avoid_obstacles 가 켜져 있거나 avoid(AvoidSettings)를 주면 쓴다
+        self.camera = self.memory = None
+        if self.settings.avoid_obstacles or avoid is not None:
+            from sim.robot.obstacle import CameraObstacleSensor, ObstacleMemory
+            self.camera = CameraObstacleSensor(world, robot, avoid)
+            self.memory = ObstacleMemory(self.camera.settings.memory_seconds)
         left, right = robot.site_ids
         self._lever = world.model.site_pos[left, 1] - world.model.site_pos[right, 1]
         if self._lever <= 0 or not np.isfinite(self._lever):
@@ -98,6 +111,15 @@ class PhaseManager:
         self._last_control_time = None
         self._next_control_time = float(self.world.data.time)
         self.forward = self.steering = 0.0
+        self.avoid_side = 0              # 지난번에 돌아간 쪽 (+1 왼쪽, −1 오른쪽, 0 직진)
+        self.avoiding = False
+        self.obstacle_ahead = math.inf
+        self.stuck_count = 0
+        self._next_scan_time = float(self.world.data.time)
+        self._progress = None            # (시각, 그때 목표까지 거리) — 갇힘 판정용
+        self._recover_until = None
+        if self.memory is not None:
+            self.memory.clear()
         self.robot.set_command(0, 0)
 
     @property
@@ -119,7 +141,9 @@ class PhaseManager:
         return dict(distance=float(np.linalg.norm(error)), speed=float(np.linalg.norm(velocity[:2])),
                     heading_error=_angle(self.target_heading - yaw), yaw_speed=float(omega[2]),
                     yaw=yaw, error=error, velocity=velocity[:2], phase=self.phase.value,
-                    forward=self.forward, steering=self.steering)
+                    forward=self.forward, steering=self.steering,
+                    avoiding=self.avoiding, obstacle_ahead=self.obstacle_ahead,
+                    recovering=self._recover_until is not None, stuck_count=self.stuck_count)
 
     def _set_force(self, force, torque):
         # 정·역추력 최대값이 달라 명령 ±같은 값은 순수 회전이 아니다.
@@ -152,6 +176,8 @@ class PhaseManager:
         if self.phase == Phase.APPROACH:
             desired_speed = min(settings.max_speed, settings.distance_gain * state['distance'])
             desired_velocity = desired_speed * state['error'] / state['distance']
+            if self.camera is not None:
+                desired_velocity = self._avoid(state, desired_velocity, direction)
             force_w = settings.speed_gain * (desired_velocity - state['velocity'])
             # 뱃머리는 목표 방향을 본다. 보정 힘(force_w)은 작을 때 방향이 크게 흔들려
             # 그쪽을 보면 좌우 회전이 계속 뒤바뀐다 (2026-11-17 측정: 접근 중 32~50회).
@@ -183,6 +209,45 @@ class PhaseManager:
             self.phase = Phase.ARRIVED
         elif self.phase == Phase.ARRIVED:
             self.phase = Phase.SETTLE
+
+    def _avoid(self, state, desired_velocity, direction):
+        """장애물이 목표 방향을 막으면 지나갈 수 있는 방향으로 바꾼 원하는 속도를 돌려준다.
+
+        갇힘(오래 진척 없음)이면 잠깐 뒤로 뺀다. 장애물 점은 기억에 남아 있으므로
+        물러난 뒤에는 다시 옆으로 돌아간다.
+        """
+        from sim.robot.obstacle import choose_heading
+
+        data, avoid = self.world.data, self.camera.settings
+        now = float(data.time)
+        position = data.xipos[self.robot.body_id, :2].copy()
+        if now + 1e-12 >= self._next_scan_time:
+            self.memory.add(now, self.camera.points(data))
+            self._next_scan_time = now + 1 / avoid.scan_hz
+        self.memory.forget(now)
+        if self._recover_until is not None:
+            if now < self._recover_until:
+                self.avoiding = True
+                return -avoid.recover_speed * direction
+            self._recover_until = None
+            self._progress = (now, state['distance'])
+        if self._progress is None or state['distance'] < self._progress[1] - avoid.stuck_progress:
+            self._progress = (now, state['distance'])
+        elif now - self._progress[0] > avoid.stuck_seconds:
+            self.stuck_count += 1
+            self._recover_until = now + avoid.recover_seconds
+            self.avoiding = True
+            return -avoid.recover_speed * direction
+        heading, ahead, side = choose_heading(position, self.target_xy, self.memory.points, avoid, self.avoid_side)
+        self.obstacle_ahead = ahead
+        self.avoiding = side != 0
+        if side:
+            self.avoid_side = side
+        if not self.avoiding:
+            return desired_velocity
+        speed = float(np.linalg.norm(desired_velocity))
+        speed = min(speed, max(avoid.min_speed, avoid.slow_gain * (ahead - avoid.clearance)))
+        return speed * np.array([math.cos(heading), math.sin(heading)])
 
     def step(self):
         """위치 갱신 → 주기적 명령 → reset/add/apply → mj_step. 월드를 리셋하지 않는다."""
