@@ -50,8 +50,11 @@ class LaunchSettings:
     # 발사 자리에 멈추는 허용 오차. 발사대가 손을 향해 다시 겨누므로 5 cm 정밀 정지가 필요 없다.
     # 이유 (2026-11-19 측정): 5 cm·8°·1 초 유지로는 정렬에만 14~19 초. 아래 값으로 발사 12~26 초, 착수 오차 그대로
     # [실험값 — 11/23 회의에서 확정]
+    # 변경 2026-11-30: stop_tolerance .4 → .7, 다시 다가가는 간격 .3 → .1 (stop_reapproach_margin).
+    #   U-Safe 크기(12 kg) 배는 월미도 기본 파도에서 사람과 함께 밀려 0.5~0.65 m 에 멈춘 채, 제자리 회전만 하는
+    #   정착 상태로 150 초 시간 초과 (도착 0.4 m 와 재접근 0.7 m 사이). 발사대가 쏠 때 손을 다시 겨누므로 넓혀도 됨
     stop_radius: float = .3
-    stop_tolerance: float = .4
+    stop_tolerance: float = .7
     stop_heading_deg: float = 15.
     stop_hold_seconds: float = .2
     # 견인 속도 제어 이득 [N/(m/s)]. 접근·정밀 정지용 60 이면 60 × 0.7 m/s = 최대 42 N 이라 사람이 0.23 m/s 로만 끌려왔다.
@@ -60,6 +63,13 @@ class LaunchSettings:
     tow_speed_gain: float = 200.
     # 견인 끝에서 배가 stop_tolerance 보다 이만큼 [m] 더 벗어나면 다시 다가간다 (아래 _start_tow)
     tow_reapproach_margin: float = .05
+    # 발사 자리에서 stop_tolerance 보다 이만큼 [m] 더 벗어나면 다시 다가간다
+    stop_reapproach_margin: float = .1
+    # 2026-11-30: 환이 홈 안 높이 가운데에 실려 파도 마루가 배를 덮으면 환이 물속에 잠긴다. 그때 쏘면 물을 헤치며
+    #   느려져 (월미도 기본 파도: 4.85 → 1.98 m/s) 손에서 1.37 m 앞에 떨어졌다 → 환 아래면이 수면보다 이만큼 [m]
+    #   위일 때만 쏜다. fire_wait_seconds 를 넘게 기다리면 그냥 쏜다
+    fire_clearance: float = .02
+    fire_wait_seconds: float = 5.
 
     def __post_init__(self):
         for value in vars(self).values():
@@ -84,7 +94,7 @@ class LaunchMission:
         launch_nav = self.launch
         navigation = replace(ApproachSettings(), capture_radius=launch_nav.stop_radius,
                              position_tolerance=launch_nav.stop_tolerance,
-                             reapproach_radius=launch_nav.stop_tolerance + .3,
+                             reapproach_radius=launch_nav.stop_tolerance + launch_nav.stop_reapproach_margin,
                              heading_tolerance=math.radians(launch_nav.stop_heading_deg),
                              speed_tolerance=.1, yaw_speed_tolerance=.1,
                              arrival_hold_seconds=launch_nav.stop_hold_seconds)
@@ -151,6 +161,7 @@ class LaunchMission:
         self.launch_time = self.landing = self.grab_time = None
         self._human_start = None
         self._complete_since = None
+        self._fire_wait_since = None
         self.watchdog.reset(data.time, self.stage.value)
 
     def readings(self):
@@ -217,6 +228,27 @@ class LaunchMission:
                                   speed=float(np.linalg.norm(velocity)), aim=aim.copy())
         self.stage = LaunchStage.LAUNCH
 
+    def ring_clearance(self):
+        """실린 환 아래면 − 그 자리 수면 높이 [m]. 물 높이 함수가 없으면 고요한 수면 기준."""
+        data = self.world.data
+        ring = data.xpos[self.launcher.ring_body]
+        bottom = ring[2] - config.Lifebuoy.TUBE_RADIUS
+        surface = self.robot.surface_height
+        if surface is None:
+            return float(bottom - config.WaterParams.SURFACE_Z)
+        level = surface(np.array([ring[0]]), np.array([ring[1]]), float(data.time))
+        return float(bottom - np.asarray(level).ravel()[0])
+
+    def _ring_clear_of_water(self):
+        return self.ring_clearance() > self.launch.fire_clearance
+
+    def _waited_to_fire(self):
+        now = float(self.world.data.time)
+        if self._fire_wait_since is None:
+            self._fire_wait_since = now
+            self._hold_here()
+        return now - self._fire_wait_since >= self.launch.fire_wait_seconds
+
     def _check_landing(self):
         data = self.world.data
         ring = self.launcher.ring_body
@@ -250,14 +282,21 @@ class LaunchMission:
         if self.stage == LaunchStage.APPROACH:
             # 선미 정렬(ALIGN_STERN)이 끝나 후진(BACK_IN)으로 넘어가는 순간 = 발사 자리. 후진하지 않고 쏜다
             if self.approach.stage == RescueStage.BACK_IN and self.launcher.state == LOADED:
-                self._fire()
+                if self._ring_clear_of_water() or self._waited_to_fire():
+                    self._fire()
+                else:   # 파도 골을 기다리며 그 자리에 선다
+                    self.controller.step()
+                    return
             else:
                 self.approach.step()   # 안에서 controller.step() → 물리 한 스텝
                 return
         self.approach.check_clearance()
+        landed_now = False
         if self.stage == LaunchStage.LAUNCH:
             self._check_landing()
-        if self.stage == LaunchStage.GRAB:
+            landed_now = self.stage == LaunchStage.GRAB
+        # 물에 닿은 스텝에는 잡지 않는다 → GRAB 단계가 최소 한 스텝은 보인다 (손 바로 옆에 떨어져도)
+        if self.stage == LaunchStage.GRAB and not landed_now:
             if self.grasp.try_grab(model, data, delivery_ready=self.robot.delivery_ready):
                 mujoco.mj_forward(model, data)
                 self._start_tow()
@@ -292,6 +331,8 @@ def build_launch_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading
     from sim.world.tether import Tether
     from sim.world.world import build_world
 
+    if config.ROBOT_VARIANT != 'tube':
+        raise ValueError('발사 구조는 구명환 있는 배(TETHER_ROBOT=tube)만 됩니다.')
     start, victim = np.asarray(start, dtype=float), np.asarray(victim, dtype=float)
     if (start.shape != (2,) or victim.shape != (2,) or not np.isfinite(start).all()
             or not np.isfinite(victim).all() or not math.isfinite(yaw) or not math.isfinite(tow_heading)):

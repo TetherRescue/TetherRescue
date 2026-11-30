@@ -147,3 +147,38 @@ def test_playback_drops_lag_when_compute_is_too_slow():
     assert len(steps) == math.floor(COMPUTE_PER_FRAME / .01) + 1 and playback.budget == 0
     playback.advance(lambda: False)   # 실패한 step 은 바로 멈춤
     assert playback.budget == 0
+
+
+def _flip_boat_with_ring(mission):
+    """배를 몸체 x 축으로 180° 뒤집고, 실린 환도 발사대 자리에 같이 옮긴다."""
+    model, data, robot = mission.world.model, mission.world.data, mission.robot
+    a = robot.qpos_adr
+    flipped = np.empty(4)
+    mujoco.mju_mulQuat(flipped, data.qpos[a + 3:a + 7].copy(), np.array([0., 1., 0., 0.]))
+    data.qpos[a + 3:a + 7] = flipped
+    ring = model.jnt_qposadr[model.body_jntadr[mission.launcher.ring_body]]
+    rotation = np.empty(9)
+    mujoco.mju_quat2Mat(rotation, flipped)
+    data.qpos[ring:ring + 3] = data.qpos[a:a + 3] + rotation.reshape(3, 3) @ np.asarray(config.Launcher.MOUNT_B)
+    mujoco.mju_mulQuat(data.qpos[ring + 3:ring + 7], flipped, np.asarray(config.Launcher.MOUNT_QUAT_B))
+    mujoco.mj_forward(model, data)
+
+
+@pytest.mark.parametrize('inverted', [False, True])
+def test_ring_in_slot_fires_the_same_when_boat_is_upside_down(inverted):
+    # 2026-11-30: 환은 홈 안 높이 가운데 (위아래 대칭) → 뒤집힌 배에서도 같은 자리에서 쏘고 손 근처에 떨어진다
+    # 측정 (잔잔한 물, 8 m 앞 정지 발사): 바로 선 배 0.05 m, 뒤집힌 배 0.17 m (잡는 범위 0.45 m)
+    if config.ROBOT_VARIANT != 'tube':
+        pytest.skip('구명환 있는 배 시험')
+    mission = build_launch_mission(start=(8., 0.), victim=(0., 0.), yaw=0.)
+    if inverted:
+        _flip_boat_with_ring(mission)
+    world = mission.world
+    for _ in range(round(1.0 / world.model.opt.timestep)):
+        advance_world(world)
+    up = world.data.xmat[mission.robot.body_id].reshape(3, 3)[2, 2]
+    assert (up < -.9) if inverted else (up > .9)
+    mission._fire()
+    while mission.landing is None and world.data.time < 6:
+        mission.step()
+    assert mission.landing['grip_to_hand'] < .25

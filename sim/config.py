@@ -153,6 +153,29 @@ def _mass_properties(shell_mass, shell_size, parts, shell_center=(0.0, 0.0, 0.0)
 # 합의: 2026-11-13 회의. 250 kg PoC 보트는 무인 로봇에 너무 무거워서,
 # EMILY(Hydronalix, emilyrobot.com) 공식 스펙을 참고해 더 넓고 낮게 만든 무인 구조정으로 바꿈.
 # 변경: 2026-11-19 동경 — 직육면체 → A형 (구명환을 싣는 홈 + 가운데 카메라). 실험 근거는 PR 설명.
+# 변경: 2026-11-30 동경 — U-Safe(말발굽 무인 구명 부이, usaferescue.com: 960 × 780 × 255 mm, 13.7 kg, 15 km/h)
+#   크기 기준 배 2종. 기술은 EMILY, 모양·크기는 U-Safe. 목격자가 들고 던질 수 있게 가볍게.
+#   "tube"    = 구명환 있는 배 (기본). 구명환(바깥지름 0.8 m)을 홈 안 높이 가운데에 눕혀 싣고 쏜다 → 뒤집혀도 같음.
+#               홈 0.87 m(환 0.8 + 양쪽 3.5 cm)가 필요해 U-Safe 보다 큼: 1.15 × 1.16 × 0.19 m
+#   "no_tube" = 구명환 없는 배. U-Safe 크기 그대로 0.96 × 0.78 × 0.255 m, 사람이 배를 직접 잡는다 (윈치·발사대 없음)
+#   고르기: 환경변수 TETHER_ROBOT=tube|no_tube (import 때 한 번 읽음). 발사 구조 시나리오는 tube 만.
+#   다리 폭·홈 깊이는 공식 스펙에 없어 사진에서 잰 어림값. 부품 무게는 전부 추정값 (실측 아님)
+ROBOT_VARIANTS = ("tube", "no_tube")
+ROBOT_VARIANT = __import__("os").environ.get("TETHER_ROBOT", "tube")
+if ROBOT_VARIANT not in ROBOT_VARIANTS:
+    raise ValueError(f"TETHER_ROBOT 은 {ROBOT_VARIANTS} 중 하나 (지금 {ROBOT_VARIANT!r})")
+_HULL_VARIANT = {
+    # 길이, 폭, 높이, 홈 폭, 홈 깊이, 안쪽 반원 깊이, 껍데기 무게
+    # tube 높이 0.19 m: 환 두께 0.15 + 위아래 2 cm. 0.255 면 12 kg 으로는 흘수가 높이의 10% 미만 (너무 얕음)
+    # tube 폭 1.16 = 홈 0.87(환 0.8 + 양쪽 3.5 cm) + 다리 0.145 × 2. 다리 폭 = 폭/8 이라 물 복셀 칸(폭 8칸)과 맞아
+    #   수면 넓이 오차 0.2 % (폭 1.10·다리 0.12 이면 칸보다 좁아 4.5 % 크게 잡힘)
+    "tube":    dict(LENGTH=1.15, BEAM=1.16, HEIGHT=0.19, SLOT_WIDTH=0.87, SLOT_DEPTH=0.835,
+                    U_INNER_ARCH_DEPTH=0.435, SHELL_MASS=5.0),
+    "no_tube": dict(LENGTH=0.96, BEAM=0.78, HEIGHT=0.255, SLOT_WIDTH=0.50, SLOT_DEPTH=0.55,
+                    U_INNER_ARCH_DEPTH=0.25, SHELL_MASS=5.0),
+}[ROBOT_VARIANT]
+
+
 class Hull:
     # 무엇: 선체를 감싸는 상자의 길이(x, 앞뒤)·폭(y, 좌우)·높이(z, 위아래) [m].
     #   실제 모양(SHAPE)은 이 상자에서 홈·문풀·뱃머리 양옆을 뺀 것. 원점 = 상자 중심
@@ -161,10 +184,11 @@ class Hull:
     #       길이 1.5 m = 홈 깊이 0.9 + 연결부 0.3 + 뱃머리 0.3.
     #       다리를 0.3 → 0.15 m, 길이를 1.7 → 1.5 m 로 줄인 이유: 넓으면 같은 무게에 흘수가 1.4 cm 로 얕아져
     #       노즐(바닥)이 파도에 물 밖으로 나옴. 이 치수면 흘수 약 2.2 cm (직육면체 때 2.5 cm)
-    LENGTH = 1.5
-    BEAM = 1.2
-    HEIGHT = 0.2
-    # 무엇: 선체 모양. "a_frame" = A형, "box" = 상자 전체 (예전 방식, 손 계산 시험용)
+    #   2026-11-30 부터 값은 위 _HULL_VARIANT (U-Safe 크기 2종). 아래 이유는 A형(1.5 × 1.2 × 0.2) 때 기록
+    LENGTH = _HULL_VARIANT["LENGTH"]
+    BEAM = _HULL_VARIANT["BEAM"]
+    HEIGHT = _HULL_VARIANT["HEIGHT"]
+    # 무엇: 선체 모양. "u_safe" = 말발굽(지금), "a_frame" = A형(11/19~11/30), "box" = 상자 전체 (손 계산 시험용)
     #
     #   위에서 본 모양 (x 앞 = 위쪽, 단위 m)
     #       x=+0.75        ╱▔▔▔╲          뱃머리: 반폭 0.6 → 0.2 로 좁아짐 (x 0.45 ~ 0.75)
@@ -177,33 +201,67 @@ class Hull:
     # 사용: 물(hull_contains 로 복셀 거르기), 로봇(충돌 형상), 아래 WATERPLANE_* 계산
     # 이유: 2026-11-19 실험 — 카메라를 가운데(연결부)에 두면 뱃머리보다 상하 가속도가 정지 0.82 vs 1.12,
     #       주행 1.66 vs 2.79 m/s² 로 덜 흔들림. 홈은 구명환을 싣고 뒤로 내보내는 자리
-    SHAPE = "a_frame"
-    SLOT_DEPTH = 0.9            # 홈 깊이 [m] (선미 −0.85 부터 앞으로)
-    SLOT_WIDTH = 0.9            # 홈 폭 [m]
+    #
+    # 변경: 2026-11-30 동경 — "a_frame" → "u_safe". 기술은 EMILY, 모양은 U-Safe(말발굽 무인 구명 부이)를 따름
+    #   (견인·추진 안정성). 바깥 길이·폭·높이·홈 폭·홈 앞끝·다리 폭은 A형과 같고, 앞과 홈 안쪽이 둥글다.
+    #
+    #   위에서 본 모양 "u_safe" (x 앞 = 위쪽, 단위 m)
+    #       x=+0.75          ▁▁▁▁            바깥 아치: 홈 앞끝(x 0.15)에서 반폭 0.6 → 끝 0 (반타원, 깊이 0.6)
+    #                    ╱        ╲
+    #       x=+0.15     │  ╭────╮  │ ← 줄 묶는 점 (홈 앞끝 가운데)
+    #                   │ ╱  홈  ╲ │       안쪽 아치: 반지름 0.45 반원 (x −0.30 ~ 0.15)
+    #       x=-0.30     │ │      │ │
+    #                   │왼│    │오│       다리 폭 0.15, 다리 끝에 워터젯
+    #       x=-0.75     └─┘      └─┘
+    #   곡선은 꺾은선(U_ARCH_SAMPLES 점)으로 근사한다. 물·충돌·겉모습이 같은 꺾은선(hull_u_pairs)을 쓴다
+    SHAPE = "u_safe"
+    SLOT_DEPTH = _HULL_VARIANT["SLOT_DEPTH"]    # 홈 깊이 [m] (선미부터 앞으로. A형 0.9)
+    SLOT_WIDTH = _HULL_VARIANT["SLOT_WIDTH"]    # 홈 폭 [m] (A형 0.9)
     BOW_START_X = 0.45          # 뱃머리가 좁아지기 시작하는 x [m]
     BOW_TIP_HALF_BEAM = 0.2     # 뱃머리 끝 반폭 [m]
+    # u_safe: 홈 안쪽 반원 깊이 [m] (= 홈 반폭이면 반원), 바깥·안쪽 아치를 나누는 점 수
+    U_INNER_ARCH_DEPTH = _HULL_VARIANT["U_INNER_ARCH_DEPTH"]
+    # 다리 가운데 y [m] (워터젯·흡입구가 놓이는 곳)
+    LEG_Y = (_HULL_VARIANT["BEAM"] + _HULL_VARIANT["SLOT_WIDTH"]) / 4
+    U_ARCH_SAMPLES = 25
     # 무엇: 연결부 가운데 구멍(문풀) (x 시작, x 끝, 반폭) [m]. None = 없음
     # 이유: 실험 때는 A 글자처럼 구멍을 뚫었지만 연결부가 0.3 m 라 부품 자리가 없어져서 뺌
     MOON_POOL = None
     # 무엇: 선체 껍데기(복합재 + 폼) 무게 [kg]. 관성 계산에서는 상자 전체에 고르게 퍼져 있다고 봄 (근사)
     # 이유: 추정값. EMILY 전체 11.8 kg 에서 추진기·배터리를 뺀 크기를 폭에 맞춰 키움 (실측 아님)
-    SHELL_MASS = 8.0
+    SHELL_MASS = _HULL_VARIANT["SHELL_MASS"]   # A형 8.0 kg. U-Safe 크기는 면적에 맞춰 줄임 (추정)
     # 무엇: 배에 싣는 부품 = 이름: (무게 kg, 위치 (x, y, z) m). 몸체 좌표(FLU), 원점 = 상자 중심
     #   상자 범위: x ±0.75, y ±0.6, z ±0.1 (바닥 −0.1, 윗면 +0.1). 다리 가운데 y = ±0.525
     # 사용: 아래 MASS·COM·INERTIA 계산, Sensors 위치. 로봇 build 는 부품을 따로 만들지 않고 합친 값만 넣음
     # 이유: 무게는 전부 추정값 (직육면체 때와 같은 무게, 자리만 A형에 맞춤).
-    #       A형은 뒤쪽이 홈으로 비어 부력 중심이 앞(x 약 +0.19)에 있음 → 무게중심도 거기 오도록
+    #       뒤쪽이 홈으로 비어 부력 중심이 앞(U자 x 약 +0.167, A형 때 +0.19)에 있음 → 무게중심도 거기 오도록
     #       가장 무거운 배터리를 뱃머리에 둠 (어긋나면 뱃머리가 들린 채 뜸). 카메라는 연결부 가운데 (위 SHAPE 이유)
+    # 2026-11-30: U-Safe 크기 2종. x 는 선미(−LENGTH/2)·홈 앞끝 기준으로 잡아 크기가 바뀌어도 자리가 따라감.
+    #   소나는 팀 결정(11/27, 소나·열화상 안 씀)으로 무게 0, 자리(site)만 남김. 카메라는 일반 카메라 하나.
+    #   배터리 x 는 무게중심이 부력 중심(WATERPLANE_CENTER_X)에 오도록 맞춘 값
+    BATTERY_X_TUBE = 0.415     # 무게중심 x = 부력 중심 x 가 되도록 맞춘 값 (tube)
+    BATTERY_X_NO_TUBE = 0.266  # (no_tube)
     PARTS = {
-        "battery_l":   (2.0, (0.55, 0.25, -0.07)),   # 배터리 둘로 나눠 뱃머리 바닥 좌우
-        "battery_r":   (2.0, (0.55, -0.25, -0.07)),
-        "jet_l":       (1.5, (-0.60, 0.525, -0.07)), # 워터젯 왼쪽 (왼쪽 다리 끝)
-        "jet_r":       (1.5, (-0.60, -0.525, -0.07)),# 워터젯 오른쪽
-        "electronics": (1.0, (0.40, 0.0, -0.05)),    # 통신·GPS·IMU. 연결부 앞쪽 가운데
-        "winch":       (2.0, (0.25, 0.0, 0.04)),     # 줄 감는 장치. 줄 묶는 점(홈 앞끝) 바로 앞
-        "sonar":       (1.0, (0.65, 0.0, -0.09)),    # 뱃머리 바닥 (용골 쪽, 제트 거품 피함)
-        "camera":      (0.6, (0.30, 0.0, 0.17)),     # 듀얼(일반 + 열화상) 모듈. 연결부 가운데 윗면 위 7 cm
-    }
+        "tube": {
+            "battery_l":   (1.3, (BATTERY_X_TUBE, 0.25, -0.07)),   # 배터리 둘로 나눠 앞 아치 바닥 좌우
+            "battery_r":   (1.3, (BATTERY_X_TUBE, -0.25, -0.07)),
+            "jet_l":       (1.0, (-0.425, LEG_Y, -0.07)),  # 워터젯 (다리 끝)
+            "jet_r":       (1.0, (-0.425, -LEG_Y, -0.07)),
+            "electronics": (0.8, (0.33, 0.0, -0.05)),      # 통신·GPS·IMU. 앞 아치 가운데
+            "winch":       (1.2, (0.30, 0.0, 0.03)),       # 줄 감는 장치. 줄 묶는 점(홈 앞끝) 바로 앞
+            "sonar":       (0.0, (0.45, 0.0, -0.09)),      # 자리만 (무게 0)
+            "camera":      (0.4, (0.40, 0.0, 0.17)),       # 일반 카메라. 앞 아치 윗면 위 7 cm
+        },
+        "no_tube": {
+            "battery_l":   (2.5, (BATTERY_X_NO_TUBE, 0.15, -0.09)),   # U-Safe 13.7 kg 에 맞춤 (큰 배터리)
+            "battery_r":   (2.5, (BATTERY_X_NO_TUBE, -0.15, -0.09)),
+            "jet_l":       (1.2, (-0.33, LEG_Y, -0.09)),
+            "jet_r":       (1.2, (-0.33, -LEG_Y, -0.09)),
+            "electronics": (0.9, (0.20, 0.0, -0.05)),
+            "sonar":       (0.0, (0.30, 0.0, -0.11)),
+            "camera":      (0.4, (0.25, 0.0, 0.1975)),
+        },
+    }[ROBOT_VARIANT]
     # 무엇: 배 전체 무게 [kg], 무게중심 (몸체 좌표) [m], 관성 = 돌리기 어려운 정도 [kg·m²]
     #   관성 순서 (롤 좌우 기울기, 피치 앞뒤 기울기, 요 방향 돌기). 소유자 = 로봇. 물은 질량을 건드리지 않는다.
     # 사용: 로봇(xml inertial), 물(흘수·감쇠 — 단 물은 MuJoCo 모델에서 직접 읽음)
@@ -224,7 +282,8 @@ class Hull:
     #   x +0.15 = 홈 앞끝(연결부 뒷면) 가운데, z +0.1 = 선체 윗면 (물 밖이라 줄이 워터젯에 빨려 들어가지 않음)
     # 사용: 로봇 build(site 위치), 가영 tether.py(줄 한쪽 끝)
     # 이유: 구명환이 홈 가운데를 지나 뒤로 끌려 나가도록 홈 앞끝 가운데에 묶음 (양쪽 다리에 줄이 걸리지 않음)
-    TOW_POINT_B = (0.15, 0.0, 0.1)
+    #   2026-11-30: 홈 앞끝 가운데, 높이 가운데(z 0) → 뒤집혀도 같은 자리 (A형 때 (0.15, 0, 0.1) 윗면)
+    TOW_POINT_B = (-_HULL_VARIANT["LENGTH"] / 2 + _HULL_VARIANT["SLOT_DEPTH"], 0.0, 0.0)
 
 
 def hull_contains(points_b):
@@ -239,8 +298,10 @@ def hull_contains(points_b):
     inside = (np.abs(x) <= Hull.LENGTH / 2) & (y <= Hull.BEAM / 2)
     if Hull.SHAPE == "box":
         return inside
+    if Hull.SHAPE == "u_safe":
+        return _inside_polygon(x, p[..., 1], hull_u_polygon())
     if Hull.SHAPE != "a_frame":
-        raise ValueError(f"Hull.SHAPE 는 'a_frame' 또는 'box' (지금 {Hull.SHAPE!r})")
+        raise ValueError(f"Hull.SHAPE 는 'u_safe', 'a_frame', 'box' 중 하나 (지금 {Hull.SHAPE!r})")
     stern = -Hull.LENGTH / 2
     t = np.clip((x - Hull.BOW_START_X) / (Hull.LENGTH / 2 - Hull.BOW_START_X), 0, 1)
     half = Hull.BEAM / 2 - t * (Hull.BEAM / 2 - Hull.BOW_TIP_HALF_BEAM)
@@ -252,33 +313,79 @@ def hull_contains(points_b):
     return inside & (y < half) & ~in_slot & ~in_pool
 
 
-def _waterplane(step=0.005):
+def hull_u_pairs(arch_samples=None):
+    """u_safe 외곽을 (바깥 xy, 안쪽 xy) 짝으로: 왼쪽 다리 선미 → 아치 → 오른쪽 다리 선미.
+
+    이웃한 두 짝이 만드는 사각형(또는 삼각형)은 볼록하고, 전부 합치면 선체 모양이 된다
+    → 로봇 충돌 형상은 이 조각들, 물은 이 외곽 다각형(hull_u_polygon), 겉모습은 이 짝을 따라 둥근 단면을 만든다.
+    """
+    import math
+    n = Hull.U_ARCH_SAMPLES if arch_samples is None else int(arch_samples)
+    stern = -Hull.LENGTH / 2
+    outer_y, inner_y = Hull.BEAM / 2, Hull.SLOT_WIDTH / 2
+    outer_x0 = stern + Hull.SLOT_DEPTH                 # 바깥 아치 시작 = 홈 앞끝
+    outer_depth = Hull.LENGTH / 2 - outer_x0
+    inner_depth = Hull.U_INNER_ARCH_DEPTH
+    inner_x0 = outer_x0 - inner_depth                  # 안쪽 아치 시작 (다리가 곧은 구간의 끝)
+    pairs = [((stern, outer_y), (stern, inner_y)), ((inner_x0, outer_y), (inner_x0, inner_y))]
+    for k in range(n):
+        theta = math.pi / 2 - math.pi * k / (n - 1)
+        c, s = math.cos(theta), math.sin(theta)
+        if abs(c) < 1e-12:
+            c = 0.0
+        pairs.append(((outer_x0 + outer_depth * c, outer_y * s), (inner_x0 + inner_depth * c, inner_y * s)))
+    pairs += [((inner_x0, -outer_y), (inner_x0, -inner_y)), ((stern, -outer_y), (stern, -inner_y))]
+    return pairs
+
+
+def hull_u_polygon(arch_samples=None):
+    """u_safe 외곽 다각형 (N, 2): 바깥 둘레를 따라간 뒤 안쪽 둘레를 거꾸로."""
+    import numpy as np
+    pairs = hull_u_pairs(arch_samples)
+    outer = [o for o, _ in pairs]
+    # 첫 아치 점(θ=90°)의 바깥은 곧은 다리 끝 → 바깥 둘레에 (outer_x0, outer_y) 가 들어감
+    return np.array(outer + [i for _, i in pairs][::-1], dtype=float)
+
+
+def _inside_polygon(x, y, polygon):
+    """점(x, y)이 다각형 안인지 (짝홀 규칙). x, y 는 같은 모양 배열."""
+    import numpy as np
+    inside = np.zeros(np.shape(x), dtype=bool)
+    xj, yj = polygon[-1]
+    for xi, yi in polygon:
+        crosses = (yi > y) != (yj > y)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x_cross = (xj - xi) * (y - yi) / (yj - yi) + xi
+        inside ^= crosses & (x < x_cross)
+        xj, yj = xi, yi
+    return inside
+
+
+def _waterplane(step=0.005, cells=None):
     """수면에 닿는 넓이 [m²], 그 중심 x̄ [m], 2차 모멘트 (roll: ∫y², pitch: ∫(x−x̄)²) [m⁴].
 
     hull_contains 를 촘촘한 격자(step)로 세어 구한다. 상자면 L·B, L·B³/12, B·L³/12 와 같다.
     물의 흘수·복원력 손 계산에 쓴다 (직육면체 공식 L·B 대신).
+    cells=(nx, ny) 면 넓이·중심만 그 칸 격자(물 복셀과 같은 칸 중심)로 센다. 2차 모멘트는 늘 촘촘한 격자.
     """
     import numpy as np
-    xs = (np.arange(round(Hull.LENGTH / step)) + 0.5) * step - Hull.LENGTH / 2
-    ys = (np.arange(round(Hull.BEAM / step)) + 0.5) * step - Hull.BEAM / 2
-    gx, gy = np.meshgrid(xs, ys, indexing="ij")
-    mask = hull_contains(np.stack([gx, gy, np.zeros_like(gx)], axis=-1))
-    da = step * step
-    area = float(mask.sum() * da)
-    xc = float((gx * mask).sum() * da / area)
+
+    def grid(nx, ny):
+        xs = (np.arange(nx) + 0.5) * (Hull.LENGTH / nx) - Hull.LENGTH / 2
+        ys = (np.arange(ny) + 0.5) * (Hull.BEAM / ny) - Hull.BEAM / 2
+        gx, gy = np.meshgrid(xs, ys, indexing="ij")
+        mask = hull_contains(np.stack([gx, gy, np.zeros_like(gx)], axis=-1))
+        return gx, gy, mask, (Hull.LENGTH / nx) * (Hull.BEAM / ny)
+
+    gx, gy, mask, da = grid(round(Hull.LENGTH / step), round(Hull.BEAM / step))
+    cx, cy, cmask, cda = (gx, gy, mask, da) if cells is None else grid(*cells)
+    area = float(cmask.sum() * cda)
+    xc = float((cx * cmask).sum() * cda / area)
     i_roll = float((gy ** 2 * mask).sum() * da)
     i_pitch = float(((gx - xc) ** 2 * mask).sum() * da)
     return area, xc, (i_roll, i_pitch)
 
 
-# 무엇: 수면에 닿는 넓이 [m²], 2차 모멘트 (roll, pitch) [m⁴]. 모양(SHAPE)에서 계산 (pitch 는 넓이 중심 기준)
-# 사용: 물(흘수·위아래 출렁임 세기·복원력), Expect.DRAFT
-# 무엇: 수면에 닿는 넓이 중심 x [m] = 똑바로 뜬 배의 부력 중심 x. 무게중심 x 가 여기와 같아야 수평으로 뜸
-Hull.WATERPLANE_AREA, Hull.WATERPLANE_CENTER_X, Hull.WATERPLANE_INERTIA = _waterplane()
-# 껍데기는 모양 전체에 고르게 퍼져 있다고 봄 → 껍데기 무게중심 = 모양 중심 (z 는 상자 가운데)
-Hull.MASS, Hull.COM, Hull.INERTIA = _mass_properties(
-    Hull.SHELL_MASS, (Hull.LENGTH, Hull.BEAM, Hull.HEIGHT), Hull.PARTS,
-    shell_center=(Hull.WATERPLANE_CENTER_X, 0.0, 0.0))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -297,7 +404,7 @@ class Thruster:
     # 사용: 로봇(명령 → 힘 변환), 태수 PhaseManager(명령을 보내는 쪽)
     # 이유: PoC 방식. 강화학습 라이브러리(SB3)도 −1~+1 을 기본으로 씀. 보내는 쪽은 힘 단위(N)를 몰라도 됨
     CMD_RANGE = (-1.0, 1.0)
-    # 무엇: 워터젯 1대의 최대 전진 / 최대 후진 추력 [N]. 명령 +1 / −1 일 때의 힘 (2대 합쳐 전진 100 N)
+    # 무엇: 워터젯 1대의 최대 전진 / 최대 후진 추력 [N]. 명령 +1 / −1 일 때의 힘 (2대 합쳐 전진 156 N)
     # 사용: 로봇
     # 이유: 추정값 (2026-11-13 회의). 선체 저항 어림 2 m/s 에 28 N, 3.5 m/s 에 73 N
     #       (DRAG_CD 0.6 × 잠긴 단면적 BEAM·흘수, 계산만) + 사람 끌기 약 20 N → 2대 100 N 이면 여유.
@@ -307,8 +414,14 @@ class Thruster:
     #   주의 (같은 날 측정): 100 N 은 기본 파도에서 49° 까지 기울고, 125 N 이상은 파도에서 뒤집힘.
     #   300 N 은 잔잔한 물에서도 1 초 안에 16 m/s 로 떠올라 뒤집힘 — 물 모델에 고속 활주(떠서 미끄러짐)가 없고
     #   저항을 잠긴 비율만큼 줄여, 떠오르면 저항이 사라지기 때문. 10 m/s 급은 물 모델 보완 후 다시 정할 것
-    MAX_FORWARD = 100.0
-    MAX_REVERSE = 40.0
+    # 변경: 2026-11-30 동경 — 100/40 → 78/31.2 N. U-Safe 최고 속도 15 km/h (4.17 m/s, 공식 스펙)에 맞춤.
+    #   측정 (U-Safe 크기 배, 전진 명령 1 로 40 초, 25~40 초 평균 뱃머리 방향 속도. 1대 추력 → 잔잔한 물):
+    #     tube    (12.0 kg): 60 N 3.59, 80 N 4.23 m/s → 78 N ≈ 4.17
+    #     no_tube (13.7 kg): 60 N 3.54, 80 N 4.31 m/s → 78 N ≈ 4.24
+    #   기본 파도에서도 80 N 까지 뒤집히지 않고 잔잔한 물 이상으로 나아감 (앞뒤로 파도 4.65·4.77, 옆 파도 5.06·5.44 m/s,
+    #   최대 기울기 피치 9~15°·롤 5~13°). 후진은 같은 비율(0.4)
+    MAX_FORWARD = 78.0
+    MAX_REVERSE = 31.2
     # 무엇: 방향을 바꾸는 방식. "differential" = 좌우 추력 차이 (탱크처럼, 별도 키 없음)
     #   왼쪽 = 전진 − 조향, 오른쪽 = 전진 + 조향  (조향 > 0 → 왼쪽으로 돎)
     # 사용: 로봇
@@ -321,8 +434,9 @@ class Thruster:
     # 이유: 워터젯 본체(Hull.PARTS jet_l/r) 바로 뒤. 좌우 간격(1.05 m, A형 다리 사이)이 넓을수록 같은 추력 차이로 더 잘 돈다.
     #       z 는 2026-11-13 검증(임시 물 모델)으로 −0.09 → −0.10. −0.09(1.5 cm 잠김)는 파도에 한쪽 노즐이 자주
     #       물 밖에 나와 60 초에 99° 옆으로 돌았고, −0.10 은 33° 로 줄었음
-    POS_L_B = (-0.70, 0.525, -0.10)
-    POS_R_B = (-0.70, -0.525, -0.10)
+    #   2026-11-30: 선미에서 5 cm 앞, 다리 가운데, 바닥 (A형 때 (−0.70, ±0.525, −0.10))
+    POS_L_B = (-Hull.LENGTH / 2 + 0.05, Hull.LEG_Y, -Hull.HEIGHT / 2)
+    POS_R_B = (-Hull.LENGTH / 2 + 0.05, -Hull.LEG_Y, -Hull.HEIGHT / 2)
     # 무엇: 좌·우 워터젯 흡입구 위치 [m], 몸체 좌표. z = 선체 바닥(−0.10) 아래 6 cm
     #   흡입구가 수면 위로 나온 스텝에는 그쪽 추력이 0 (노즐이 아니라 흡입구가 공기를 빨면 추력을 잃으므로).
     #   추력을 거는 점은 위 노즐(POS_*_B) 그대로이고 질량·부력도 그대로라 흘수는 변하지 않는다.
@@ -332,8 +446,9 @@ class Thruster:
     #   노출 = 판정 점이 수면 위인 시간 비율: 노즐 기준 27 %, 흡입구 바닥 높이 28 %, 3 cm 아래 5 %, 6 cm 아래 1 %, 10 cm 아래 0 %
     #   → 기준점만 옮기면 효과가 없고 내려야 함. 최대 전진 속도 3.7 → 4.9 m/s (6 cm)
     # 아직 안 넣은 것: 튀어나온 흡입구의 저항·무게, 줄·바닥에 걸림 (충돌 형상 없음). x 는 다리 안쪽 임의 위치 [테스트값]
-    INTAKE_L_B = (-0.30, 0.525, -0.16)
-    INTAKE_R_B = (-0.30, -0.525, -0.16)
+    #   2026-11-30: 선미에서 0.30 m 앞 (다리 곧은 구간 안), 바닥 아래 6 cm (A형 때 (−0.30, ±0.525, −0.16))
+    INTAKE_L_B = (-Hull.LENGTH / 2 + 0.30, Hull.LEG_Y, -Hull.HEIGHT / 2 - 0.06)
+    INTAKE_R_B = (-Hull.LENGTH / 2 + 0.30, -Hull.LEG_Y, -Hull.HEIGHT / 2 - 0.06)
     # 무엇: 프로펠러가 이 깊이 [m] 이상 잠겨야 추력 100%. 파도로 물 밖에 나오면 추력이 줄어든다.
     # 사용: 로봇. 물의 수면 높이 함수가 필요함 (WaterAPI 참고)
     # 결정: 비워 둠 (PoC: 0.08 m). 파도-로봇 연동(WaterAPI.LINKED = True)은 되어 있지만 깊이에 따라 줄이지는 않고,
@@ -588,6 +703,18 @@ class WaterParams:
     REQUIRES = {"max_dt": 0.002}
 
 
+# 무엇: 수면에 닿는 넓이 [m²], 2차 모멘트 (roll, pitch) [m⁴]. 모양(SHAPE)에서 계산 (pitch 는 넓이 중심 기준)
+# 사용: 물(흘수·위아래 출렁임 세기·복원력), Expect.DRAFT
+# 무엇: 수면에 닿는 넓이 중심 x [m] = 똑바로 뜬 배의 부력 중심 x. 무게중심 x 가 여기와 같아야 수평으로 뜸
+# 넓이·중심은 물과 같은 칸 격자(WaterParams.VOXEL_RES 의 x·y 칸 중심)로 센다 (2026-11-30, U자 곡선):
+#   물 부력이 실제로 보는 넓이와 흘수 정답값이 같아짐. 곡선 칸 계단 근사로 다각형 넓이 0.922 보다 0.7 % 작음
+Hull.WATERPLANE_AREA, Hull.WATERPLANE_CENTER_X, Hull.WATERPLANE_INERTIA = _waterplane(cells=WaterParams.VOXEL_RES[:2])
+# 껍데기는 모양 전체에 고르게 퍼져 있다고 봄 → 껍데기 무게중심 = 모양 중심 (z 는 상자 가운데)
+Hull.MASS, Hull.COM, Hull.INERTIA = _mass_properties(
+    Hull.SHELL_MASS, (Hull.LENGTH, Hull.BEAM, Hull.HEIGHT), Hull.PARTS,
+    shell_center=(Hull.WATERPLANE_CENTER_X, 0.0, 0.0))
+
+
 # 사람·고정 구명환의 실험용 물성. 실측·인체 타당성 검증 전 가정값.
 # 물 부피는 외형 합집합의 복셀로 계산하며 체중에 맞춰 강제로 부풀리지 않는다.
 class RescueWater:
@@ -825,7 +952,10 @@ class Winch:
 class Launcher:
     # 무엇: 발사 전 구명환 중심 위치 [m], 배 몸체 좌표. 홈 가운데 위, 환 아래면이 갑판 2 cm 위
     # 이유: 홈(0.9 × 0.9)에 바깥지름 0.8 m 환이 다리에 닿지 않고 들어감
-    MOUNT_B = (-Hull.LENGTH / 2 + Hull.SLOT_DEPTH / 2, 0.0, Hull.HEIGHT / 2 + 0.075 + 0.02)
+    # 변경 2026-11-30: 갑판 위 → 홈 안, 배 높이 가운데 (z 0). 환 중심 = 안쪽 반원 중심, 둘레와 홈 벽 사이 3.5 cm.
+    #   홈은 위아래가 뚫려 있어 배가 뒤집혀도 같은 자리에서 같은 방향(월드 위·뒤)으로 쏠 수 있다.
+    #   환 두께 0.15 m < 배 높이 0.255 m 라 환이 배 안에 들어감
+    MOUNT_B = (-Hull.LENGTH / 2 + Hull.SLOT_DEPTH - Hull.U_INNER_ARCH_DEPTH, 0.0, 0.0)
     # 무엇: 발사 전 구명환 자세 (배 기준 쿼터니언 w x y z). 환 로컬 축 (x 구멍 축, y, z) → 배 (z, x, y)
     #   환이 누워 있고, 로프 점(Lifebuoy.TOW_POINT_B)은 배 앞쪽(줄 묶는 점 쪽), 잡는 점(GRIP_L)은 뒤쪽(사람 쪽)
     MOUNT_QUAT_B = (0.5, -0.5, -0.5, -0.5)

@@ -2,6 +2,7 @@
 
 물·world.py 없이 로봇만 MjSpec 에 올려 확인합니다.
 """
+import math
 import mujoco
 import numpy as np
 import pytest
@@ -169,9 +170,10 @@ def test_forward_at_yaw90_accelerates_world_y():
     # 1주차 완료 기준: 90° 돌려 놓고 "앞으로" → 월드 +y 로 가속
     model, data, robot = _robot_world(yaw_deg=90)
     robot.set_command(1.0)
-    _run(model, data, robot, 0.5)
+    # 0.2 초: 가벼운 U-Safe 크기 배는 추진선(바닥)·무게중심 높이 차로 금방 앞이 들려 오래 보면 방향이 틀어짐
+    _run(model, data, robot, 0.2)
     v = data.qvel[robot.qvel_adr:robot.qvel_adr + 3]   # 자유 관절 선속도는 월드 좌표
-    expected = 2 * Thruster.MAX_FORWARD / Hull.MASS * 0.5   # 물 없음 → v = F/m · t = 1.2 m/s
+    expected = 2 * Thruster.MAX_FORWARD / Hull.MASS * 0.2   # 물 없음 → v = F/m · t
     assert v[1] == pytest.approx(expected, rel=0.05)
     assert abs(v[0]) < 0.01 * expected   # 옆(월드 x)으로는 안 감
 
@@ -196,12 +198,13 @@ def test_intakes_submerged_in_calm_water():
 
 @pytest.mark.parametrize('inverted', [False, True])
 def test_intakes_are_six_cm_outside_the_hull_on_the_wet_side(inverted):
-    # 바로 섰으면 바닥 아래 6 cm, 뒤집히면 갑판 쪽 6 cm. 좌우는 각 다리 안 (손 계산: 0.10 + 0.06)
+    # 바로 섰으면 바닥 아래 6 cm, 뒤집히면 갑판 쪽 6 cm. 좌우는 각 다리 가운데, 선미에서 0.30 m 앞
     model, data, robot = _robot_world()
     robot.inverted = inverted
     points_b = data.xmat[robot.body_id].reshape(3, 3).T @ (robot.intake_points_w(data) - data.xpos[robot.body_id]).T
-    z = 0.16 if inverted else -0.16
-    np.testing.assert_allclose(points_b.T, [(-0.30, 0.525, z), (-0.30, -0.525, z)], atol=1e-12)
+    z = (Hull.HEIGHT / 2 + .06) * (1 if inverted else -1)
+    x = -Hull.LENGTH / 2 + .30
+    np.testing.assert_allclose(points_b.T, [(x, Hull.LEG_Y, z), (x, -Hull.LEG_Y, z)], atol=1e-12)
     assert all(config.hull_contains(np.array([[x, y, 0.0]]))[0] for x, y, _ in points_b.T)
 
 
@@ -254,9 +257,15 @@ def _com_velocity(world, robot):
 
 
 # 기존 세계 조립·접근 제어 API와의 호환 검증.
-def make_robot():
+def make_robot(integrator=None):
     robot = Robot()
-    return build_world(parts=[robot], gravity=0), robot
+    return build_world(parts=[robot], gravity=0, integrator=integrator), robot
+
+
+# 첫 스텝 가속도 = 힘 ÷ 무게 를 1e-6 로 보는 시험은 RK4 로 돈다 (2026-11-30, 가영 허락).
+# 추진기(바닥)가 무게중심보다 약 7 cm 아래라 한 스텝에 회전이 생기고, 기본 implicitfast 적분은 그 회전을
+# 직진과 근사로 섞어 U-Safe 크기(12 kg) 배에서 약 2.5e-6 어긋난다 (힘 자체는 정확). RK4 면 3e-13
+EXACT_STEP = "RK4"
 
 
 def test_hull_mass_geometry_and_optional_tow_site():
@@ -274,14 +283,14 @@ def test_hull_mass_geometry_and_optional_tow_site():
 @pytest.mark.parametrize('command,force', [(1, 2 * config.Thruster.MAX_FORWARD),
                                             (-1, -2 * config.Thruster.MAX_REVERSE), (0, 0)])
 def test_actual_forward_reverse_acceleration(command, force):
-    world, robot = make_robot()
+    world, robot = make_robot(EXACT_STEP)
     robot.set_command(command)
     advance(world)
     assert _com_velocity(world, robot)[0] / world.model.opt.timestep == pytest.approx(force / config.Hull.MASS)
 
 
 def test_yaw_ninety_forward_accelerates_world_y():
-    world, robot = make_robot()
+    world, robot = make_robot(EXACT_STEP)
     address = world.model.jnt_qposadr[robot.joint_id]
     world.data.qpos[address + 3:address + 7] = [2**-.5, 0, 0, 2**-.5]
     robot.set_command(1)
@@ -332,12 +341,17 @@ def test_explicit_trial_placement_and_tow_site_do_not_change_main_default():
 # ── 구명환 윈치 (짧게 끌고 가다가 줄을 풀어 건네줌) ─────────────────
 
 def _winch_world():
-    """물·중력 없이 배 + 독립 구명환 + 처음부터 연결된 로프. 환은 선미 뒤 0.5 m."""
+    """물·중력 없이 배 + 독립 구명환 + 처음부터 연결된 로프. 환은 누워서 앞 테두리가 선미 뒤 5 cm.
+
+    2026-11-30: 줄 묶는 점이 홈 앞끝 높이 가운데로 바뀜. 환을 발사대 자세(로프 점이 앞)로 눕혀 선미 뒤에 두면
+    로프 점 ↔ 줄 묶는 점 거리가 감은 길이(1 m)보다 조금 짧아 처음엔 느슨하다
+    """
     from sim.world.lifebuoy import Lifebuoy
     from sim.world.tether import Tether
     robot = Robot(winch=True)
-    stern = np.asarray(Hull.TOW_POINT_B)
-    ring = Lifebuoy(attached=False, position=stern - (0.5 + config.Lifebuoy.TOW_POINT_B[0], config.Lifebuoy.TOW_POINT_B[1], 0))
+    outer = config.Lifebuoy.CENTERLINE_RADIUS + config.Lifebuoy.TUBE_RADIUS
+    ring = Lifebuoy(attached=False, position=(-Hull.LENGTH / 2 - 0.05 - outer, 0., 0.),
+                    quat=config.Launcher.MOUNT_QUAT_B)
     rope = Tether(enabled=True, attached=True)
     world = build_world(parts=[robot, ring, rope], gravity=0)
     return world, robot, ring, rope
@@ -372,7 +386,8 @@ def test_short_rope_pulls_ring_and_payout_releases_tension():
     world, robot, ring, rope = _winch_world()
     model, data = world.model, world.data
     robot.set_command(1.0)
-    for _ in range(round(1.5 / model.opt.timestep)):
+    # 0.5 초: 물·중력이 없어 가벼운 배(12 kg)는 1 초쯤부터 추진선(바닥)과 무게중심 높이 차로 앞이 들려 돈다
+    for _ in range(round(0.5 / model.opt.timestep)):
         advance(world)
     assert rope.tension(model, data) > 0
     assert data.qvel[model.jnt_dofadr[model.body_jntadr[ring.body_id]]] > 0.05   # 환이 +x 로 끌려옴
@@ -383,7 +398,7 @@ def test_short_rope_pulls_ring_and_payout_releases_tension():
         advance(world)
     assert robot.delivery_ready
     mujoco.mj_forward(model, data)
-    assert rope.tension(model, data) == 0.0   # 간격(약 1 m) < 푼 길이 3 m
+    assert rope.tension(model, data) == 0.0   # 간격 < 푼 길이 3 m
 
 
 def test_reset_winch_restores_stowed_length():
@@ -406,56 +421,97 @@ def test_winch_requires_rope_and_flag():
 # ─────────────────────────────────────────────────────────────
 # A형 선체 (2026-11-19)
 # ─────────────────────────────────────────────────────────────
-from sim.robot.robot import A_FRAME_GEOMS  # noqa: E402
+from sim.robot.robot import A_FRAME_GEOMS, U_SAFE_GEOMS  # noqa: E402
+
+HULL_GEOMS = {"a_frame": A_FRAME_GEOMS, "u_safe": U_SAFE_GEOMS}
 
 
-def test_a_frame_collision_geoms_replace_box():
-    # 감싸는 상자는 부력 기준일 뿐 부딪히지 않고, 다리·연결부·뱃머리가 실제로 부딪힌다
-    if Hull.SHAPE != "a_frame":
-        pytest.skip("A형 선체 시험")
+def test_shaped_hull_collision_geoms_replace_box():
+    # 감싸는 상자는 부력 기준일 뿐 부딪히지 않고, 모양대로 나눈 조각(다리·아치 등)이 실제로 부딪힌다
+    if Hull.SHAPE == "box":
+        pytest.skip("모양 있는 선체 시험")
     model, _ = _compile()
     box = _id(model, mujoco.mjtObj.mjOBJ_GEOM, Names.HULL_GEOM)
     assert (model.geom_contype[box], model.geom_conaffinity[box]) == (0, 0)
     assert model.geom_group[box] == config.Groups.VISUAL
-    for name in A_FRAME_GEOMS:
+    for name in HULL_GEOMS[Hull.SHAPE]:
         g = _id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
         assert model.geom_group[g] == config.Groups.PHYSICS
         assert (model.geom_contype[g], model.geom_conaffinity[g]) == (config.Contacts.BOAT, config.Contacts.BOAT_AFFINITY)
 
 
-def test_a_frame_collision_geoms_cover_hull_shape():
+def _inside_convex_xy(points, corners):
+    """위에서 본 볼록 다각형(꼭짓점 순서 무관) 안인지."""
+    center = corners.mean(0)
+    corners = corners[np.argsort(np.arctan2(*(corners - center).T[::-1]))]
+    edges = np.roll(corners, -1, 0) - corners
+    rel = points[:, None, :] - corners[None]
+    return np.all(edges[None, :, 0] * rel[..., 1] - edges[None, :, 1] * rel[..., 0] >= -1e-9, axis=1)
+
+
+def test_collision_geoms_cover_hull_shape():
     # 충돌 형상(위에서 본 모양)과 물이 쓰는 모양(hull_contains)이 같아야 함: 격자 점마다 비교
-    if Hull.SHAPE != "a_frame":
-        pytest.skip("A형 선체 시험")
+    if Hull.SHAPE == "box":
+        pytest.skip("모양 있는 선체 시험")
     model, data = _compile()
     xs = np.linspace(-Hull.LENGTH / 2 + .01, Hull.LENGTH / 2 - .01, 60)
     ys = np.linspace(-Hull.BEAM / 2 + .01, Hull.BEAM / 2 - .01, 50)
     points = np.array([(x, y, 0.) for x in xs for y in ys])
-    geoms = [_id(model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in A_FRAME_GEOMS]
-    # 몸체 원점이 월드 원점·회전 없음이 되도록 옮긴 뒤 점-형상 거리로 안/밖 판정 (작은 구를 점으로 사용)
+    geoms = [_id(model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in HULL_GEOMS[Hull.SHAPE]]
+    # 몸체 원점이 월드 원점·회전 없음이 되도록 옮긴 뒤 형상마다 안/밖 판정
     data.qpos[:3], data.qpos[3:7] = 0, (1, 0, 0, 0)
     mujoco.mj_forward(model, data)
-    inside_geoms = []
-    for p in points:
-        local = False
-        for g in geoms:
-            size, pos = model.geom_size[g], data.geom_xpos[g]
-            if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
-                local |= bool(np.all(np.abs(p - pos) <= size))
-            else:   # 뱃머리 사다리꼴: x 구간 안에서 반폭이 선형으로 줄어듦
-                t = (p[0] - Hull.BOW_START_X) / (Hull.LENGTH / 2 - Hull.BOW_START_X)
-                half = Hull.BEAM / 2 - t * (Hull.BEAM / 2 - Hull.BOW_TIP_HALF_BEAM)
-                local |= bool(0 <= t <= 1 and abs(p[1]) <= half)
-        inside_geoms.append(local)
-    np.testing.assert_array_equal(np.array(inside_geoms), config.hull_contains(points))
+    inside = np.zeros(len(points), dtype=bool)
+    for g in geoms:
+        size, pos = model.geom_size[g], data.geom_xpos[g]
+        if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
+            inside |= np.all(np.abs(points - pos) <= size, axis=1)
+        elif Hull.SHAPE == "u_safe":   # 아치 조각: 메시 꼭짓점(위에서 본 볼록 다각형)
+            mesh = model.geom_dataid[g]
+            start, count = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
+            rotation = data.geom_xmat[g].reshape(3, 3)
+            verts = model.mesh_vert[start:start + count] @ rotation.T + pos
+            inside |= _inside_convex_xy(points[:, :2], verts[:, :2])
+        else:   # A형 뱃머리 사다리꼴: x 구간 안에서 반폭이 선형으로 줄어듦
+            t = (points[:, 0] - Hull.BOW_START_X) / (Hull.LENGTH / 2 - Hull.BOW_START_X)
+            half = Hull.BEAM / 2 - t * (Hull.BEAM / 2 - Hull.BOW_TIP_HALF_BEAM)
+            inside |= (0 <= t) & (t <= 1) & (np.abs(points[:, 1]) <= half)
+    np.testing.assert_array_equal(inside, config.hull_contains(points))
+
+
+def test_u_safe_outline_by_hand():
+    # 홈 앞끝 = 안쪽 아치 꼭대기 = 바깥 아치 시작, 안쪽은 반원(반지름 = 홈 반폭이면), 앞끝 x = LENGTH/2
+    if Hull.SHAPE != "u_safe":
+        pytest.skip("U-Safe 선체 시험")
+    L, B, slot_w, slot_d, inner = Hull.LENGTH, Hull.BEAM, Hull.SLOT_WIDTH, Hull.SLOT_DEPTH, Hull.U_INNER_ARCH_DEPTH
+    slot_front = -L / 2 + slot_d
+    assert not config.hull_contains(np.array([slot_front - .01, 0., 0.]))
+    assert config.hull_contains(np.array([slot_front + .01, 0., 0.]))
+    assert config.hull_contains(np.array([L / 2 - .02, 0., 0.]))
+    assert not config.hull_contains(np.array([L / 2 - .02, B / 4, 0.]))     # 앞 모서리는 둥글게 비어 있음
+    # 안쪽 반타원: 중심 (slot_front − inner, 0). 중심에서 inner/2 앞이면 홈 반폭 × √(1 − 0.25)
+    x = slot_front - inner / 2
+    half = slot_w / 2 * math.sqrt(.75)
+    assert not config.hull_contains(np.array([x, half - .02, 0.]))
+    assert config.hull_contains(np.array([x, half + .02, 0.]))
+    # 넓이 손 계산: 선미~홈 앞끝 직사각형 − 홈 곧은 구간 − 안쪽 반타원 + 바깥 반타원
+    #   WATERPLANE_AREA 는 물 복셀 칸 계단 근사. tube 는 다리 폭 = 칸 폭이라 2 % 안 (아치 계단만),
+    #   no_tube 는 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 약 6 % 작게 잡힘
+    area = (slot_d * B - (slot_d - inner) * slot_w - math.pi * inner * slot_w / 4
+            + math.pi * (L - slot_d) * B / 4)
+    assert Hull.WATERPLANE_AREA == pytest.approx(area, rel=2e-2 if config.ROBOT_VARIANT == "tube" else 7e-2)
 
 
 def test_slot_fits_lifebuoy_and_tow_point_is_at_slot_front():
     # 홈 폭 > 구명환 바깥지름, 줄 묶는 점 = 홈 앞끝 가운데 (구명환이 홈 가운데로 끌려 나감)
-    if Hull.SHAPE != "a_frame":
-        pytest.skip("A형 선체 시험")
+    if Hull.SHAPE == "box" or config.ROBOT_VARIANT != "tube":
+        pytest.skip("구명환을 싣는 배 시험")
     outer = 2 * (config.Lifebuoy.CENTERLINE_RADIUS + config.Lifebuoy.TUBE_RADIUS)
     assert Hull.SLOT_WIDTH > outer
+    # 2026-11-30: 환은 홈 안 높이 가운데에 들어감 → 환 두께 < 배 높이, 환 둘레가 안쪽 반원 안
+    assert 2 * config.Lifebuoy.TUBE_RADIUS < Hull.HEIGHT
+    assert config.Launcher.MOUNT_B[2] == 0.0
+    assert outer / 2 < Hull.U_INNER_ARCH_DEPTH and outer / 2 < Hull.SLOT_WIDTH / 2
     slot_front = -Hull.LENGTH / 2 + Hull.SLOT_DEPTH
     assert Hull.TOW_POINT_B[:2] == pytest.approx((slot_front, 0.))
     assert not config.hull_contains(np.array([slot_front - .01, 0., 0.]))   # 바로 뒤는 비어 있음 (홈)
@@ -470,7 +526,7 @@ def test_center_of_mass_sits_over_center_of_buoyancy():
 
 def test_camera_sits_on_bridge_center():
     # 카메라는 연결부 가운데 (뱃머리보다 덜 흔들림, 2026-11-19 실험)
-    if Hull.SHAPE != "a_frame":
+    if Hull.SHAPE == "box":
         pytest.skip("A형 선체 시험")
     x, y, z = Sensors.CAMERA_POS_B
     assert -Hull.LENGTH / 2 + Hull.SLOT_DEPTH < x < Hull.BOW_START_X and y == 0

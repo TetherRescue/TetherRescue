@@ -1,6 +1,8 @@
 """2 로봇: 구명환 발사대 (담당: 동경).
 
-발사 전: 구명환을 배 홈 위 발사대(config.Launcher.MOUNT_B)에 weld 로 고정한다.
+발사 전: 구명환을 배 홈 안 발사대(config.Launcher.MOUNT_B, 높이 가운데)에 weld 로 고정한다.
+  홈은 위아래가 뚫려 있어 배가 뒤집혀도 같은 방법으로 쏜다 (2026-11-30, U-Safe 크기 배).
+  홈 안 레일이 환을 잡아 주는 것으로 보고 배 몸체 ↔ 환 충돌은 뺀다 (홈 여유 3.5 cm 라 비스듬히 쏘면 벽에 걸림).
 발사: weld 를 풀고 PUSH_SECONDS 동안 일정한 힘으로 민다. 같은 크기의 반동은 배가 받는다.
   힘은 ForceAccumulator 로만 넣는다 (계약). 위치·속도를 직접 바꾸지 않는다.
 겨누기: 공기 저항 없는 포물선. 잡는 점(Lifebuoy.GRIP_L)이 목표(사람 손)에 떨어지도록 환 중심을 겨눈다.
@@ -67,6 +69,8 @@ class Launcher:
         eq.data[6:10] = Cfg.MOUNT_QUAT_B
         eq.data[10] = 1
         eq.solref[:] = [.02, 1]
+        # 홈 안 발사 레일: 배 몸체 ↔ 환 접촉을 뺀다 (사람·물·다른 물체와는 그대로 부딪힘)
+        spec.add_exclude(bodyname1=Names.BOAT_BODY, bodyname2=Names.LIFEBUOY_BODY)
 
     def bind(self, model):
         try:

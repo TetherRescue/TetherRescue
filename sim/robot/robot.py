@@ -15,6 +15,8 @@ FRAME_MASS, FRAME_COM, FRAME_INERTIA = config._mass_properties(
     shell_center=(Hull.WATERPLANE_CENTER_X, 0.0, 0.0))
 # A형 선체 충돌 형상 이름 (왼쪽 다리, 오른쪽 다리, 연결부, 뱃머리). config.Hull.SHAPE == "a_frame" 일 때 생김
 A_FRAME_GEOMS = ("hull_leg_l", "hull_leg_r", "hull_bridge", "hull_bow")
+# U-Safe 선체 충돌 형상 이름: 곧은 다리 2개 + 아치 조각(볼록 기둥) config.Hull.U_ARCH_SAMPLES + 1 개
+U_SAFE_GEOMS = ("hull_leg_l", "hull_leg_r") + tuple(f"hull_arch_{k:02d}" for k in range(Hull.U_ARCH_SAMPLES + 1))
 
 # 윈치 상태: 감음(짧게 끌고 감) → 푸는 중 → 다 풀림(= 건네줌). delivery_ready 는 PAID_OUT 일 때만 True
 STOWED, PAYING_OUT, PAID_OUT = 'STOWED', 'PAYING_OUT', 'PAID_OUT'
@@ -121,8 +123,10 @@ class Robot:
             contype=config.Contacts.BOAT if box else 0,
             conaffinity=config.Contacts.BOAT_AFFINITY if box else 0,
         )
-        if not box:
+        if Hull.SHAPE == "a_frame":
             self._add_a_frame(spec, body)
+        elif Hull.SHAPE == "u_safe":
+            self._add_u_safe(spec, body)
 
         body.add_site(name=Names.THRUSTER_L_SITE, pos=Thruster.POS_L_B, size=SITE_SIZE)
         body.add_site(name=Names.THRUSTER_R_SITE, pos=Thruster.POS_R_B, size=SITE_SIZE)
@@ -144,6 +148,10 @@ class Robot:
         cam.alt.xyaxes = (0.0, -1.0, 0.0, np.sin(pitch), 0.0, np.cos(pitch))
         if Sensors.CAMERA_FOVY is not None:   # 합의 전엔 MuJoCo 기본 45°
             cam.fovy = Sensors.CAMERA_FOVY
+        if Hull.SHAPE == "u_safe":
+            # 겉모습은 U-Safe 모양 (그림 전용, 충돌·질량 없음). 물리 형상(U_SAFE_GEOMS)은 투명하게 둔다
+            from sim.robot.hull_visual import add_usafe_visual
+            add_usafe_visual(spec, body, camera_arm=arm)
         return body
 
     @staticmethod
@@ -172,6 +180,30 @@ class Robot:
         mesh = spec.add_mesh()
         mesh.name, mesh.uservert = A_FRAME_GEOMS[3] + "_mesh", verts
         body.add_geom(name=A_FRAME_GEOMS[3], type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name, **common)
+
+    @staticmethod
+    def _add_u_safe(spec, body):
+        """U-Safe 선체의 충돌 형상: config.hull_u_pairs 의 이웃한 짝 사이 볼록 기둥 (투명). 겉모습은 hull_visual."""
+        H = Hull.HEIGHT
+        pairs = config.hull_u_pairs()
+        common = dict(rgba=HULL_RGBA[:3] + (0.0,), group=config.Groups.PHYSICS,
+                      contype=config.Contacts.BOAT, conaffinity=config.Contacts.BOAT_AFFINITY)
+        # 곧은 다리: 첫 두 짝(왼쪽), 마지막 두 짝(오른쪽) 사이 상자
+        for name, (a, b) in zip(U_SAFE_GEOMS[:2], ((pairs[0], pairs[1]), (pairs[-1], pairs[-2]))):
+            (x0, y_out), (_, y_in) = a
+            x1 = b[0][0]
+            body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, pos=((x0 + x1) / 2, (y_out + y_in) / 2, 0.0),
+                          size=(abs(x1 - x0) / 2, abs(y_out - y_in) / 2, H / 2), **common)
+        # 아치: 짝 1 ~ 끝에서 둘째 사이의 사각형(첫·끝은 삼각형) 기둥
+        for name, (a, b) in zip(U_SAFE_GEOMS[2:], zip(pairs[1:-2], pairs[2:-1])):
+            corners = []
+            for point in (a[0], b[0], b[1], a[1]):
+                if not any(np.allclose(point, c) for c in corners):
+                    corners.append(point)
+            verts = [(x, y, z) for z in (-H / 2, H / 2) for x, y in corners]
+            mesh = spec.add_mesh()
+            mesh.name, mesh.uservert = name + "_mesh", np.ravel(verts).tolist()
+            body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name, **common)
 
     def bind(self, model):
         """이름 → id 를 한 번만 찾아 캐시한다. 없으면 assert 로 멈춘다.
