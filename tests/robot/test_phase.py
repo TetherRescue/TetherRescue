@@ -6,7 +6,7 @@ import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
-from sim.robot.phase_manager import ApproachSettings, Phase, PhaseManager
+from sim.robot.phase_manager import ApproachSettings, Phase, PhaseManager, WindowMean
 from sim.world.view_approach import build_approach_demo
 
 
@@ -173,3 +173,40 @@ def test_approach_does_not_zigzag(start, yaw, target):
 def test_reverse_angles_need_a_gap():
     with pytest.raises(ValueError):
         ApproachSettings(reverse_enter_angle=math.radians(60), reverse_exit_angle=math.radians(60))
+
+
+def test_window_mean_cancels_wave_oscillation():
+    # 파도처럼 제자리에서 왔다 갔다 하는 속도(진폭 0.15 m/s, 주기 2 s)는 순간값이 허용값(0.05)을 자주 넘지만
+    # 주기보다 긴 평균은 허용값 안이다. 평균 시간이 주기의 배수가 아니면 진폭 × 약 0.21 은 남는다 (여기선 0.032).
+    window = WindowMean(3.0)
+    dt, tolerance = .02, .05
+    over = 0
+    for i in range(int(6 / dt)):
+        t = i * dt
+        value = .15 * math.sin(2 * math.pi * t / 2.0)
+        over += abs(value) > tolerance
+        window.add(t, (value,))
+        if t >= 3.0:
+            assert abs(window.mean()[0]) < tolerance
+    assert over > 100   # 순간값은 절반 넘게 허용값 밖
+
+
+def test_window_mean_waits_until_full_and_resets_when_time_goes_back():
+    window = WindowMean(1.0)
+    window.add(0.0, (1.0, 2.0))
+    window.add(0.5, (3.0, 4.0))
+    assert window.mean() is None   # 아직 1 초가 안 쌓임
+    window.add(1.0, (5.0, 6.0))
+    assert window.mean() == pytest.approx((3.0, 4.0))
+    window.add(1.5, (7.0, 8.0))     # 0.0 샘플은 1 초 밖이라 빠짐 → 0.5·1.0·1.5
+    assert window.mean() == pytest.approx((5.0, 6.0))
+    window.add(1.6, (9.0, 9.0))     # 0.5 도 빠짐 → 1.0~1.6 은 0.6 초뿐이라 다시 '안 참'
+    assert window.mean() is None
+    window.add(0.2, (9.0, 9.0))     # 시간이 되돌아감 = 월드 리셋 → 처음부터
+    assert window.mean() is None
+
+
+@pytest.mark.parametrize("seconds", [0.0, -1.0, math.inf, math.nan])
+def test_window_mean_rejects_invalid_seconds(seconds):
+    with pytest.raises(ValueError):
+        WindowMean(seconds)

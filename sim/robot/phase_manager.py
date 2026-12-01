@@ -3,6 +3,7 @@
 구조 대상 접근·로프 연결·견인 단계는 아직 포함하지 않는다.
 """
 
+from collections import deque
 from dataclasses import dataclass, fields
 from enum import Enum
 import math
@@ -41,6 +42,10 @@ class ApproachSettings:
     heading_tolerance: float = math.radians(8)
     yaw_speed_tolerance: float = .03
     arrival_hold_seconds: float = 1.0
+    # 파도 속 도착 판정 (2026-11-30 동경): 순간 속도가 아니라 최근 이 시간 [s] 의 평균으로도 판정한다.
+    #   파도에 흔들리는 배는 제자리에서도 순간 속도가 허용값을 오가서, 도착했는데도 판정을 못 내렸다.
+    #   기본 파도의 가장 긴 주기(파장 8 m) 약 2.3 초, WAVES_THREE(12 m) 약 2.8 초보다 길게. [제안 / 시험값]
+    average_seconds: float = 3.0
     # 목표가 선수에서 이 각보다 뒤에 있으면 후진, 이 각 안으로 들어오면 전진 복귀
     reverse_enter_angle: float = math.radians(120)
     reverse_exit_angle: float = math.radians(60)
@@ -67,6 +72,44 @@ class ApproachSettings:
 
 def _angle(value):
     return math.atan2(math.sin(value), math.cos(value))
+
+
+class WindowMean:
+    """최근 seconds 초 동안 넣은 값(숫자 또는 배열)의 평균.
+
+    파도에 흔들리는 순간값(속도·장력 등) 대신 판정에 쓴다. 파도 한 주기보다 길게 평균하면
+    왔다 갔다 하는 흔들림은 지워지고, 실제로 떠밀려 가는 몫만 남는다.
+    시간이 seconds 만큼 쌓이기 전(full=False)에는 mean() 이 None 이다.
+    시간이 되돌아가면(월드 리셋) 처음부터 다시 쌓는다.
+    """
+
+    def __init__(self, seconds):
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("평균 시간은 유한한 양수여야 합니다.")
+        self.seconds = float(seconds)
+        self.reset()
+
+    def reset(self):
+        self._samples = deque()
+        self._sum = None
+
+    def add(self, time, value):
+        value = np.array(value, dtype=float)
+        if self._samples and time < self._samples[-1][0]:
+            self.reset()
+        self._samples.append((float(time), value))
+        self._sum = value.copy() if self._sum is None else self._sum + value
+        while time - self._samples[0][0] > self.seconds + 1e-9:
+            _, old = self._samples.popleft()
+            self._sum -= old
+
+    @property
+    def full(self):
+        # 샘플 간격만큼은 모자랄 수 있어 95% 를 넘으면 찼다고 본다
+        return len(self._samples) > 1 and self._samples[-1][0] - self._samples[0][0] >= .95 * self.seconds
+
+    def mean(self):
+        return self._sum / len(self._samples) if self.full else None
 
 
 class PhaseManager:
@@ -107,6 +150,7 @@ class PhaseManager:
         """월드 리셋 또는 새 접근 시험 시작 후 호출한다. 물리 상태는 바꾸지 않는다."""
         self.phase = Phase.APPROACH
         self.arrival_seconds = 0.0
+        self._recent = WindowMean(self.settings.average_seconds)   # (거리, vx, vy, 방향 오차, 회전 속도)
         self.reversing = False
         self._last_control_time = None
         self._next_control_time = float(self.world.data.time)
@@ -199,11 +243,15 @@ class PhaseManager:
         torque = settings.yaw_speed_gain * (yaw_speed - state['yaw_speed'])
         self._set_force(float(np.clip(force, -settings.max_brake_force, settings.max_force)),
                         float(np.clip(torque, -settings.max_yaw_torque, settings.max_yaw_torque)))
-        stable = (self.phase != Phase.APPROACH
-                  and state['distance'] <= settings.position_tolerance
-                  and state['speed'] <= settings.speed_tolerance
-                  and abs(state['heading_error']) <= settings.heading_tolerance
-                  and abs(state['yaw_speed']) <= settings.yaw_speed_tolerance)
+        stable = self.phase != Phase.APPROACH and self._within(
+            state['distance'], state['speed'], state['heading_error'], state['yaw_speed'])
+        # 파도 속: 순간값이 허용값을 오가도 최근 average_seconds 평균이 허용 안이면 멈춘 것으로 본다
+        self._recent.add(float(self.world.data.time), (state['distance'], *state['velocity'],
+                                                        state['heading_error'], state['yaw_speed']))
+        recent = self._recent.mean()
+        if not stable and recent is not None and self.phase != Phase.APPROACH:
+            distance, vx, vy, heading_error, yaw_speed = recent
+            stable = self._within(distance, math.hypot(vx, vy), heading_error, yaw_speed)
         self.arrival_seconds = self.arrival_seconds + elapsed if stable else 0.0
         if self.arrival_seconds + 1e-12 >= settings.arrival_hold_seconds:
             self.phase = Phase.ARRIVED
@@ -248,6 +296,12 @@ class PhaseManager:
         speed = float(np.linalg.norm(desired_velocity))
         speed = min(speed, max(avoid.min_speed, avoid.slow_gain * (ahead - avoid.clearance)))
         return speed * np.array([math.cos(heading), math.sin(heading)])
+    def _within(self, distance, speed, heading_error, yaw_speed):
+        """위치·속도·방향·회전 속도가 모두 도착 허용 범위 안인지."""
+        settings = self.settings
+        return (distance <= settings.position_tolerance and speed <= settings.speed_tolerance
+                and abs(heading_error) <= settings.heading_tolerance
+                and abs(yaw_speed) <= settings.yaw_speed_tolerance)
 
     def step(self):
         """위치 갱신 → 주기적 명령 → reset/add/apply → mj_step. 월드를 리셋하지 않는다."""

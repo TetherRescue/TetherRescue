@@ -18,7 +18,7 @@ import numpy as np
 from sim import config
 from sim.frames import body_velocity_w
 from sim.robot.launcher import Launcher, LOADED
-from sim.robot.phase_manager import ApproachSettings
+from sim.robot.phase_manager import ApproachSettings, WindowMean
 from sim.robot.rescue_approach import RescueApproach, RescueApproachSettings, RescueStage
 from sim.world.rescue_mission import RescueMissionSettings
 from sim.world.watchdog import FailureCode, MissionWatchdog, WatchdogSettings
@@ -72,6 +72,10 @@ class LaunchSettings:
     #   0.005 m 라 늘 5 초를 다 기다린 뒤 쏘았다 → 잔잔한 물 높이보다 조금 더 잠긴 정도까지 허용
     fire_max_submerge: float = .008
     fire_wait_seconds: float = 5.
+    # 견인 완료 판정의 평균 시간 [s] (2026-11-30 동경). 사람 속도·줄 장력을 순간값 또는 최근 이 시간 평균으로 판정한다.
+    #   이유 (기본 파도 2배·만조 측정): 57 초에 이미 8 m 끌려와 목표 0.33 m 안이었는데, 파도에 흔들린 사람 속도가
+    #   0.04~0.18 m/s 를 오가 "0.05 m/s 이하 1 초 유지"를 못 채우고 125 초에 견인 시간 초과. [제안 / 시험값]
+    completion_average_seconds: float = 3.
 
     def __post_init__(self):
         for value in vars(self).values():
@@ -177,6 +181,7 @@ class LaunchMission:
         self._human_start = None
         self._complete_since = None
         self._fire_wait_since = None
+        self._tow_recent = WindowMean(self.launch.completion_average_seconds)   # (사람 vx, vy, 장력)
         self.watchdog.reset(data.time, self.stage.value)
 
     def readings(self):
@@ -308,6 +313,7 @@ class LaunchMission:
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.launch.tow_speed_gain,
             capture_radius=tolerance, reapproach_radius=tolerance + self.launch.tow_reapproach_margin)
         self.controller.reset()
+        self._tow_recent.reset()
         self.stage = LaunchStage.TOW
 
     def _step_active(self):
@@ -341,10 +347,17 @@ class LaunchMission:
         self.controller.step()
         if self.stage in (LaunchStage.TOW, LaunchStage.COMPLETE):
             state = self.readings()
+            velocity, _ = body_velocity_w(model, data, self.human_body)
+            self._tow_recent.add(float(data.time), (velocity[0], velocity[1], state['tension']))
+            settled = (state['human_speed'] <= self.settings.human_speed_tolerance
+                       and state['tension'] <= self.settings.residual_tension)
+            # 파도 속: 순간값이 허용값을 오가도 최근 completion_average_seconds 평균이 허용 안이면 멈춘 것으로 본다
+            recent = self._tow_recent.mean()
+            if not settled and recent is not None:
+                settled = (math.hypot(recent[0], recent[1]) <= self.settings.human_speed_tolerance
+                           and recent[2] <= self.settings.residual_tension)
             complete = (self.controller.arrived and state['held']
-                        and state['tow_progress'] >= self.settings.minimum_tow_progress
-                        and state['human_speed'] <= self.settings.human_speed_tolerance
-                        and state['tension'] <= self.settings.residual_tension)
+                        and state['tow_progress'] >= self.settings.minimum_tow_progress and settled)
             if complete:
                 if self._complete_since is None:
                     self._complete_since = float(data.time)
