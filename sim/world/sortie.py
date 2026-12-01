@@ -28,6 +28,9 @@ def _long_range_approach():
         position_tolerance=5.0,
         reapproach_radius=8.0,
         arrival_hold_seconds=1.0,
+        # 항로 한가운데 암초(coast_map REEF_CENTER)를 배 카메라로 보고 돌아간다 (sim/robot/obstacle.py).
+        #   꺼 두면 GPS 로 곧장 가다 암초에 박혀 멈춘다.
+        avoid_obstacles=True,
     )
 
 
