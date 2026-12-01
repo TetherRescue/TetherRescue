@@ -11,6 +11,10 @@ from sim.robot.person_camera import (BodyPrior, PersonCamera, PersonCameraSettin
                                      StereoRange)
 from sim.world.launch_mission import LaunchSettings, build_launch_mission
 
+# 발사 구조(발사대·윈치)는 구명환 있는 배(tube)만 있다 → TETHER_ROBOT=no_tube 로 돌리면 건너뛴다 (2026-12-01)
+tube_only = pytest.mark.skipif(config.ROBOT_VARIANT != 'tube',
+                               reason='발사 구조는 구명환 있는 배(TETHER_ROBOT=tube)만')
+
 
 def _can_render():
     try:
@@ -39,6 +43,7 @@ def _hand(mission):
     return mission.world.data.site_xpos[mission.grasp.hand_site, :2]
 
 
+@tube_only
 @needs_camera
 def test_gimbal_pose_matches_rendered_camera():
     mission, camera = _camera_at((10., 3.), frames=1)
@@ -54,6 +59,7 @@ def test_gimbal_pose_matches_rendered_camera():
     camera.close()
 
 
+@tube_only
 @needs_camera
 def test_detector_finds_only_the_victim_and_its_head():
     mission, camera = _camera_at((10., 3.), frames=3)
@@ -68,6 +74,7 @@ def test_detector_finds_only_the_victim_and_its_head():
     camera.close()
 
 
+@tube_only
 @needs_camera
 @pytest.mark.parametrize('start', [(6., .5), (.5, 6.), (-5., -3.), (10., 3.)])
 def test_hand_found_within_ten_centimetres_without_stereo_noise(start):
@@ -85,6 +92,7 @@ def test_stereo_error_grows_with_distance_squared():
     assert StereoRange(EXACT).sigma(30., 672.) == 0
 
 
+@tube_only
 @needs_camera
 def test_body_prior_places_hand_exactly_from_true_head_and_yaw():
     mission = build_launch_mission(start=(10., 3.))
@@ -107,6 +115,7 @@ def test_tracker_keeps_moving_estimate_when_measurements_stop():
     assert tracker.position(4.9) == pytest.approx((4.9 * .5, 2.), abs=.05)
 
 
+@tube_only
 @needs_camera
 def test_gimbal_keeps_looking_at_person_while_boat_turns_around():
     mission, camera = _camera_at((10., 3.), frames=5)
@@ -139,6 +148,7 @@ def _run(mission, limit=120.):
     return mission
 
 
+@tube_only
 @needs_camera
 def test_launch_rescue_with_camera_only():
     """사람 위치를 정답 대신 카메라로: 신고 위치(3 m 어긋남)를 보고 출발해 찾고, 쏘고, 끌고 온다."""

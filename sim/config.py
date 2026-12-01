@@ -240,7 +240,7 @@ class Hull:
     #   소나는 팀 결정(11/27, 소나·열화상 안 씀)으로 무게 0, 자리(site)만 남김. 카메라는 일반 카메라 하나.
     #   배터리 x 는 무게중심이 부력 중심(WATERPLANE_CENTER_X)에 오도록 맞춘 값
     BATTERY_X_TUBE = 0.415     # 무게중심 x = 부력 중심 x 가 되도록 맞춘 값 (tube)
-    BATTERY_X_NO_TUBE = 0.266  # (no_tube)
+    BATTERY_X_NO_TUBE = 0.223  # (no_tube). 0.266 → 0.223 (2026-12-01): 미현 부분 복셀로 부력 중심 0.094 → 0.069
     PARTS = {
         "tube": {
             "battery_l":   (1.3, (BATTERY_X_TUBE, 0.25, -0.07)),   # 배터리 둘로 나눠 앞 아치 바닥 좌우
