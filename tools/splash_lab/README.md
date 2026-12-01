@@ -1,5 +1,8 @@
 # 철썩 효과 시험 맵 (조사 1)
 
+> **이전 단계 시험 맵입니다.** 지금은 `python tools/my_lab/irregular_lab.py` 를 쓰세요 (불규칙 파도·둥근 바위·바위 넘침·해변 효과).
+> 이 폴더의 `sprites.py`·`sprites/*.png` 는 그 실험실의 물보라 그림으로 계속 쓰이므로 지우지 마세요.
+
 파도가 지형(바위·해안)에 부딪힐 때 흰 물보라·거품이 이는 **화면 전용 효과**를 시험하고 렉을 재는 도구입니다.
 MuJoCo에는 물을 입자로 계산하는 기능(SPH)이 없어서, 물리 대신 화면에 그림만 덧그립니다.
 ([MuJoCo 유체 모델 문서](https://mujoco.readthedocs.io/en/stable/computation/fluid.html): 물체에 걸리는 유체 저항만 있음)
