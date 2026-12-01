@@ -67,6 +67,16 @@ class Struggle:
     LEAN = math.radians(20)  # 발버둥 중 몸을 앞으로 기울이는 각 (헤엄치려는 자세, 시험용 가정값)
     LOOK = .45              # 도움을 찾아 좌우로 두리번거리는 몸 돌림 [rad]
     CALM_DISTANCE = (.6, 1.8)   # 구명환-손 거리가 이 범위 [m] 안으로 들어오면 발버둥이 1 → 0으로 잦아든다
+    # 팔 뻗기 (2026-12-01 가영: 하나개에서 카메라 조준이 0.58 m 빗나가 잡는 거리 0.45 m 밖에 떨어져 STAGE_TIMEOUT).
+    #   물에 떨어진 구명환이 손에서 REACH_RANGE [m] 안이면 그쪽으로 잡는 팔을 뻗고, 몸을 천천히 헤엄쳐 다가간다.
+    #   다가가는 속도는 가까울수록 줄인다 (잡기 상대 속도 조건 0.25 m/s 를 지키려고). 시험용 가정값.
+    REACH_RANGE = 2.0       # [m] 이 거리 안에 떨어진 구명환에 손을 뻗는다
+    REACH_FADE = .3         # [m] REACH_RANGE 바깥쪽 끝에서 뻗는 정도가 0 → 1로 바뀌는 폭
+    REACH_SPEED = .3        # 다가가는 최대 수평 속도 [m/s] (지친 사람의 헤엄)
+    REACH_SLOW = .4         # 다가가는 속도 = min(REACH_SPEED, REACH_SLOW × 거리) [1/s]
+    REACH_DAMPING = 150.0   # 목표 속도를 따라가는 힘 [N/(m/s)]
+    REACH_MAX = 60.0        # 헤엄치는 힘 상한 [N]
+    LANDED_HEIGHT = .15     # 구명환 중심이 수면 위 이 높이 [m] 아래면 물에 떨어졌다고 본다 (날아오는 중엔 안 뻗음)
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
     ARM_REST = dict(lift=.05, swing=.35, bend=.35)
     LIMBS = ('arm_l', 'arm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
@@ -85,6 +95,8 @@ class Struggle:
         self._hidden = False
         self._home = None
         self._held_since = None
+        self._model = None
+        self._mount_eq = -1   # 배 발사대 weld (없으면 -1): 켜져 있으면 구명환이 아직 배에 실려 있다
 
     # ── 조립 ──────────────────────────────────────────────
     def build(self, spec):
@@ -119,6 +131,24 @@ class Struggle:
                 'leg_l': names.HUMAN_LEG_L_GEOM, 'leg_r': names.HUMAN_LEG_R_GEOM}
         self.limb_geoms = {limb: model.geom(full.get(limb, f"{detail}_{limb}")).id for limb in self.LIMBS}
         self._rgba = {gid: model.geom_rgba[gid].copy() for gid in self.limb_geoms.values()}
+        import mujoco
+        self._model = model
+        self._mount_eq = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, names.LAUNCHER_MOUNT_EQ)
+
+    def reach(self, data):
+        """(뻗는 정도 0~1, 손 → 구명환 잡는 점 벡터 [월드]). 구명환이 물에 떠 있고 손에서 REACH_RANGE 안일 때만 뻗는다.
+        잡았거나, 배에 실려 있거나, 아직 날아오는 중이면 0."""
+        if self.grasp is None or self._model is None or self._held(data):
+            return 0., None
+        if self._mount_eq >= 0 and data.eq_active[self._mount_eq]:
+            return 0., None
+        ring = data.site_xpos[self.grasp.ring_site]
+        if ring[2] > config.WaterParams.SURFACE_Z + self.LANDED_HEIGHT:
+            return 0., None
+        gap = ring - data.site_xpos[self.grasp.hand_site]
+        distance = float(np.linalg.norm(gap[:2]))
+        x = float(np.clip((self.REACH_RANGE - distance) / self.REACH_FADE, 0., 1.))
+        return x * x * (3 - 2 * x), gap
 
     # ── 물리 ──────────────────────────────────────────────
     def panic(self, t):
@@ -231,6 +261,20 @@ class Struggle:
             if size > self.POSE_MAX:
                 pose *= self.POSE_MAX / size
             torque = u * pose
+        r, gap = self.reach(data)
+        if r > 0:
+            # 팔 뻗기: 손이 구명환 잡는 점에 가까워지도록 수평으로 천천히 헤엄친다 (가까울수록 느리게).
+            distance = float(np.linalg.norm(gap[:2]))
+            ring_velocity = np.zeros(6)
+            mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE, self.grasp.ring_site, ring_velocity, 0)
+            want = ring_velocity[3:5].copy()
+            if distance > 1e-6:
+                want += min(self.REACH_SPEED, self.REACH_SLOW * distance) * gap[:2] / distance
+            swim = self.REACH_DAMPING * (want - linear[:2])
+            size = np.linalg.norm(swim)
+            if size > self.REACH_MAX:
+                swim *= self.REACH_MAX / size
+            force[:2] = (1 - r) * force[:2] + r * swim
         acc.add(body, force, torque_w=torque)
 
     def _hold_head_up(self, model, data, acc):
@@ -292,6 +336,12 @@ class Struggle:
         def world(point):
             return origin + rotation @ point
 
+        reach_weight, _ = self.reach(data)
+        reach_side = None
+        if reach_weight > 0:
+            reach_side = 'l' if self.grasp.hand == 'left' else 'r'
+            ring = data.site_xpos[self.grasp.ring_site]
+
         segments = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):
             # 팔: 위로 높이 들었다가 수면을 세게 내리친다(lift). 박자가 다른 사인을 섞어 불규칙하게, 두 팔은 어긋나게.
@@ -314,6 +364,15 @@ class Struggle:
             swing = (1 - sink) * swing + sink * .25
             bend = (1 - sink) * bend + sink * .3
             shoulder, elbow, wrist, d_fore = self._arm_points(side, s, lift, swing, bend)
+            if side == reach_side and reach_weight > 0:
+                # 팔 뻗기: 잡는 팔을 구명환 쪽으로 곧게 편다 (어깨 → 구명환 방향, 몸 좌표)
+                aim = rotation.T @ (ring - world(shoulder))
+                aim /= max(np.linalg.norm(aim), 1e-9)
+                upper, fore = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
+                elbow = (1 - reach_weight) * elbow + reach_weight * (shoulder + upper * aim)
+                wrist = (1 - reach_weight) * wrist + reach_weight * (shoulder + (upper + fore) * aim)
+                d_fore = (1 - reach_weight) * d_fore + reach_weight * aim
+                d_fore /= max(np.linalg.norm(d_fore), 1e-9)
             segments += [(world(shoulder), world(elbow), cfg.ARM_RADIUS * g, self.SHIRT),
                          (world(elbow), world(wrist), cfg.ARM_RADIUS * .78 * g, self.SKIN),
                          (world(wrist), world(wrist + .06 * s * d_fore), .045 * s, self.SKIN)]
