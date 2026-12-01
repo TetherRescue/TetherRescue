@@ -154,12 +154,33 @@ def make_voxels(size=None, res=None):
 
 
 def make_hull_voxels(size=None, res=None):
-    """make_voxels 와 같지만 선체 모양(config.hull_contains) 밖의 칸을 뺀다. 칸 중심이 안이면 그 칸 전체를 씀.
+    """선체 모양(config.hull_contains)에 맞춘 부분 복셀. 돌려주는 값은 make_voxels 와 같은 (중심, 칸 크기, 칸 부피)지만
+    칸 부피가 칸마다 다른 배열이다 (2026-12-01).
 
-    VOXEL_RES 는 홈·다리 경계가 칸 경계와 맞게 골라 둠 → 상자 부분은 정확, 뱃머리 비스듬한 면만 계단 근사.
+    칸을 위에서 보고 선체가 덮는 비율(0~1)만큼만 부피를 주고, 중심은 덮인 부분의 가운데로 옮긴다.
+    선체를 하나도 안 덮는 칸은 버린다. 벽이 곧은 선체라 비율은 위에서 본 모양으로만 정하고 모든 층에 같게 쓴다.
+    → 다리·곡선이 칸 경계와 안 맞아도 넓이·부력 중심이 실제 모양과 맞음 (칸 중심 하나로 정하면 no_tube 넓이 −6%).
     """
+    if size is None:
+        size = (config.Hull.LENGTH, config.Hull.BEAM, config.Hull.HEIGHT)
+    if res is None:
+        res = config.WaterParams.VOXEL_RES
     centers_b, cell_size, cell_volume = make_voxels(size=size, res=res)
-    return centers_b[config.hull_contains(centers_b)], cell_size, cell_volume
+    cx, cy, cover = config.hull_cell_cover(size[:2], res[:2])
+    # make_voxels 는 (x, y, z) 순서로 펼침 → x·y 칸 값을 z 층 수만큼 반복하면 칸 순서와 맞음
+    nz = int(res[2])
+    cover = np.repeat(cover.ravel(), nz)
+    centers_b = centers_b.copy()
+    centers_b[:, 0] = np.repeat(cx.ravel(), nz)
+    centers_b[:, 1] = np.repeat(cy.ravel(), nz)
+    keep = cover > 0
+    return centers_b[keep], cell_size, cell_volume * cover[keep]
+
+
+def total_voxel_volume(voxels):
+    """복셀 부피 합 [m³]. 칸 부피가 숫자 하나(사람·환)든 칸마다 다른 배열(선체 부분 복셀)이든 같게 센다."""
+    centers_b, _, cell_volume = voxels
+    return float(np.sum(np.broadcast_to(cell_volume, (len(centers_b),))))
 
 
 def voxel_buoyancy(data, body_id, t=None, waves=config.WaterParams.WAVES_DEFAULT, voxels=None,
@@ -170,6 +191,7 @@ def voxel_buoyancy(data, body_id, t=None, waves=config.WaterParams.WAVES_DEFAULT
     body_id : body 번호. bind 때 한 번 찾아 둔 값
     t       : 시각 [s] (파도 계산용). 안 주면 data.time (시뮬레이션 현재 시각)
     voxels  : (칸 중심(몸체 좌표), 칸 크기, 칸 부피). 안 주면 선체 make_hull_voxels().
+              칸 부피는 숫자 하나 또는 칸마다 다른 배열 (선체 부분 복셀)
               배 모양은 안 변하니 bind 때 한 번 만들어 넘기면 됨
     gravity : 중력 크기 [m/s²]. Water 는 MuJoCo model.opt.gravity 크기를 넘긴다
 
@@ -483,8 +505,11 @@ def wet_bottom(voxels, forces_w, gravity):
     centers_b, cell_size, cell_volume = voxels
     z_low = centers_b[:, 2].min()
     bottom = np.isclose(centers_b[:, 2], z_low)
-    wet_depth = forces_w[bottom, 2] / (config.Physics.RHO_WATER * gravity * cell_volume) * cell_size[2]
-    weight = np.clip(wet_depth / config.WaterParams.PLANING_WET_DEPTH, 0.0, 1.0)
+    # 부분 복셀은 칸마다 부피가 다르다 → 칸 자기 부피로 나눠 잠긴 깊이를 구하고, 덮는 비율만큼 넓이를 센다
+    volume = np.broadcast_to(cell_volume, (len(centers_b),))[bottom]
+    cover = volume / float(np.prod(cell_size))
+    wet_depth = forces_w[bottom, 2] / (config.Physics.RHO_WATER * gravity * volume) * cell_size[2]
+    weight = np.clip(wet_depth / config.WaterParams.PLANING_WET_DEPTH, 0.0, 1.0) * cover
     if weight.sum() <= 0:
         return None
     xs = centers_b[bottom, 0][weight > 0]
@@ -831,7 +856,7 @@ class Water:
                 raise ValueError("현재 선체 부력은 body 축과 정렬된 box hull만 지원합니다.")
             size = 2 * model.geom_size[geom_id]
             # 선체 상자를 VOXEL_RES 칸으로 자른 뒤 (make_voxels: 중심, 칸 크기, 칸 부피)
-            # 선체 모양(config.hull_contains: A형 홈·뱃머리 양옆) 밖의 칸을 버린다
+            # 선체 모양(config.hull_contains)이 덮는 비율만큼 칸 부피를 주고, 안 덮는 칸은 버린다 (부분 복셀)
             self.body_id = body_id
             self.voxels = make_hull_voxels(size=size)
             centers_b, cell_size, cell_volume = self.voxels
@@ -894,7 +919,7 @@ class Water:
                 acc.add(body_id, [0.0, 0.0, lift.sum()], point_w=center_w)
 
             # 평형 잠김량에서는 감쇠비 계약값이 그대로 적용되고, 물 밖에서는 사라진다.
-            wet_ratio = volume / (len(points_w) * target['voxels'][2])
+            wet_ratio = volume / total_voxel_volume(target['voxels'])
             damping_scale = min(1.0, volume * config.Physics.RHO_WATER / model.body_subtreemass[body_id])
             coeffs = wetted_drag(target['coeffs'], wet_ratio, damping_scale)
             force_w, torque_w = water_drag(model, data, body_id, coeffs,
