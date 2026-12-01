@@ -7,7 +7,8 @@ import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
-from sim.run_sim import MAPS, SceneSetup, _build_panel, _request_stop, apply_controls, open_session
+from sim.run_sim import (BOAT_SPEED_MAX, MAPS, WAVE_HEIGHT_MAX, WAVE_HEIGHT_ON, SceneSetup, _build_panel,
+                         _request_stop, _scene, apply_controls, open_session)
 
 
 def _args():
@@ -101,15 +102,25 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         assert '모래' in tips()[0].winfo_children()[0].cget('text')
         next(widget for widget in buttons if text_of(widget) == 'Pause').invoke()
         assert state['paused'] is True
-        next(widget for widget in buttons if text_of(widget) == '출렁임').invoke()
-        assert state['setup'].waves is True
-        next(widget for widget in buttons if text_of(widget) == '월미도').invoke()
         scales = [widget for widget in walk(root) if isinstance(widget, tk.Scale)]
         assert len(scales) == 2
+        assert state['wave_height'] == 0.0
+        # 출렁임을 고르면 파도 높이 슬라이더가 올라가고, 창은 다시 열지 않는다
+        next(widget for widget in buttons if text_of(widget) == '출렁임').invoke()
+        assert state['setup'].waves is True
+        assert state['wave_height'] == pytest.approx(WAVE_HEIGHT_ON)
+        assert _scene(state['setup']) == _scene(SceneSetup('hanagae', waves=False))
+        # 슬라이더를 0으로 내리면 잔잔으로 돌아간다
+        scales[0].set(0.0)
+        root.update()
+        assert state['setup'].waves is False
+        next(widget for widget in buttons if text_of(widget) == '월미도').invoke()
         scales[0].set(0.4)
-        scales[1].set(2.0)
+        scales[1].set(BOAT_SPEED_MAX)
+        root.update()
         assert state['wave_height'] == pytest.approx(0.4)
-        assert state['boat_speed'] == pytest.approx(2.0)
+        assert state['setup'].waves is True
+        assert state['boat_speed'] == pytest.approx(BOAT_SPEED_MAX)
         next(widget for widget in buttons if text_of(widget) == '비').invoke()
         assert state['weather'] == 'rain'
         assert all(packed(frame) for frame in state['extra'])
@@ -118,17 +129,79 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         root.destroy()
 
 
+def _surface_range(session):
+    """화면에 그릴 수면 높이의 (최저, 최고) [m]. 하나개는 배 주변 메시, 월미도는 높이맵."""
+    model, data = session.world.model, session.world.data
+    if session.setup.map == 'hanagae':
+        water = session.sortie.water
+        mesh_id = water.update_surface_visual(model, data)
+        _id, start, _normal, rot, pos = water._wave_mesh
+        verts = model.mesh_vert[start:start + model.mesh_vertnum[mesh_id]] @ rot.T + pos
+        z = verts[:-4, 2]   # 끝 4개는 둘레 평평한 바다 모서리
+    else:
+        from sim.world.wave_visual import WaveSurface
+        wave = next(part for part in session.world.parts if isinstance(part, WaveSurface))
+        wave.update(model, data.time)
+        start = model.hfield_adr[wave.hfield_id]
+        cells = model.hfield_data[start:start + wave.count ** 2]
+        assert ((cells > 0) & (cells < 1)).mean() > .99, '높이맵 범위를 넘어 물결이 잘렸다'
+        z = cells * model.hfield_size[wave.hfield_id][2] + data.geom_xpos[model.geom(wave.NAME).id][2]
+    return float(z.min()), float(z.max())
+
+
 def test_wave_height_and_boat_speed_change_the_running_scene():
+    from sim.water.sea import Sea
     session = open_session(SceneSetup('hanagae', waves=False), _args())
+    assert session.sortie.water.waves == ()
     apply_controls(session, {'wave_height': 0.4, 'boat_speed': 2.0, 'weather': 'rain'})
-    amps = [amp for amp, *_rest in session.sortie.water.waves]
-    assert max(amps) == pytest.approx(0.4)
+    sea = session.sortie.water.waves
+    assert isinstance(sea, Sea)
+    assert float(np.max(sea.groups[0][1])) == pytest.approx(0.4)
     assert session.sortie.settings.approach.max_speed == pytest.approx(2.0)
     assert session._weather_box.name == 'rain'
     assert session.setup.waves is False
     apply_controls(session, {'wave_height': 0.0, 'boat_speed': 1.5, 'weather': 'clear'})
-    amps = [amp for amp, *_rest in session.sortie.water.waves]
-    assert max(amps) == pytest.approx(0.0)
+    assert session.sortie.water.waves == ()
+
+
+def test_boat_speed_slider_goes_to_10_and_uses_full_thrust():
+    from sim import config
+    session = open_session(SceneSetup('hanagae', waves=False), _args())
+    apply_controls(session, {'wave_height': 0.0, 'boat_speed': 25.0, 'weather': 'clear'})
+    approach = session.sortie.settings.approach
+    assert approach.max_speed == pytest.approx(BOAT_SPEED_MAX) == pytest.approx(10.0)
+    assert approach.max_force == pytest.approx(2 * config.Thruster.MAX_FORWARD)
+
+
+def test_wolmido_boat_speed_only_changes_the_tow():
+    session = open_session(SceneSetup('wolmido', waves=False, skip_launch=True), _args())
+    mission = session.mission
+    for _ in range(50):
+        session.step()
+    before = mission.controller.settings.max_speed
+    apply_controls(session, {'wave_height': 0.0, 'boat_speed': BOAT_SPEED_MAX, 'weather': 'clear'})
+    assert mission.settings.tow_speed == pytest.approx(BOAT_SPEED_MAX)
+    assert mission.controller.settings.max_speed == pytest.approx(before)
+
+
+@pytest.mark.parametrize('name', MAPS)
+@pytest.mark.parametrize('waves', [False, True])
+def test_wave_slider_moves_the_drawn_surface_on_every_map(name, waves):
+    """잔잔으로 시작해도 슬라이더를 올리면 화면 수면이 출렁인다. 최대 높이에서도 물결이 잘리지 않는다."""
+    session = open_session(SceneSetup(name, waves=waves, skip_launch=True), _args())
+    low, high = _surface_range(session)
+    if waves:
+        assert high - low > WAVE_HEIGHT_ON
+    else:
+        assert high - low == pytest.approx(0.0, abs=1e-6)
+    for meters in (.6, WAVE_HEIGHT_MAX):
+        apply_controls(session, {'wave_height': meters, 'boat_speed': 1.5, 'weather': 'clear'})
+        before = _surface_range(session)
+        for _ in range(25):
+            session.step()
+        after = _surface_range(session)
+        assert after[1] - after[0] > meters
+        assert after != pytest.approx(before)
 
 
 def test_two_maps_and_wolmido_settings_are_separate():
