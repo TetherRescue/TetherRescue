@@ -591,7 +591,6 @@ class PersonCamera:
         self.tracker = PersonTracker(self.settings)
         self.stereo = StereoRange(self.settings)
         self.detection = self.pose = None
-        self.last_render = None
         self.seen_points = {}
         self.keypoint_trackers = {}
         self.body_yaw = None
@@ -647,7 +646,6 @@ class PersonCamera:
         self._next_time = now + 1.0 / self.settings.update_hz
         segment, depth, pose = self.gimbal.render(data)
         self.pose, self.frames = pose, self.frames + 1
-        self.last_render = (now, segment, pose)   # 다른 사람들까지 보이는지 셀 때 쓴다 (hanagae_rescue)
         self.stereo.begin_frame()
         detection = self.detector.detect(segment, pose, data)
         self.detection = detection
