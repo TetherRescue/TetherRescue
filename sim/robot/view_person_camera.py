@@ -5,7 +5,8 @@
 기록은 results/person_camera/replay_<env>.npz 에 남으므로 다시 볼 때는 --replay 로 계산 없이 바로 본다.
   --live   예전처럼 계산하면서 바로 본다 (물 힘 계산이 실시간을 겨우 따라가 끊겨 보인다)
   --replay results/person_camera/replay_waves.npz   기록만 재생
-재생 키: Space 멈춤/계속, ←/→ 5초 앞뒤, ↑/↓ 배속 2배/절반, Home 처음부터.
+재생 키: Space 멈춤/계속, ←/→ 5초 앞뒤, ↑/↓ 배속 2배/절반, Home 처음부터, F9 파도 수면 움직임 켜기/끄기 (기본 끔:
+WSL 에서는 수면을 올릴 때마다 창이 약 0.1초 멈춰 끊겨 보인다).
 
 오른쪽 위 작은 화면 = 배 회전대 카메라가 본 영상:
   초록 상자 = 찾은 사람, 분홍 = 머리, 노랑 = 몸통, 하늘색 = 보인 손, 빨강 = 추정한 잡는 손 (물속이어도)
@@ -19,6 +20,7 @@ import os
 os.environ.setdefault("MUJOCO_GL", "egl")
 
 import argparse   # noqa: E402
+import faulthandler   # noqa: E402
 import pathlib   # noqa: E402
 import time   # noqa: E402
 
@@ -37,7 +39,9 @@ TIME_LIMIT = 300.      # 기록 상한 [시뮬 s]
 REPLAY_FRAME = 1 / 60  # 재생 화면 간격 [실제 s]
 REPLAY_WAVE_INTERVAL = 1 / 30   # 재생 때 파도 수면 올리는 최소 간격 [실제 s] (계산이 없어 --live 의 0.2초보다 자주)
 REPLAY_INSET_INTERVAL = 1 / 15  # 재생 때 작은 화면 다시 그리는 최소 간격 [실제 s]
-KEY_SPACE, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP, KEY_HOME = 32, 262, 263, 264, 265, 268   # GLFW 키 코드
+KEY_SPACE, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP, KEY_HOME, KEY_F9 = 32, 262, 263, 264, 265, 268, 298   # GLFW 키 코드
+UPLOAD_TIMEOUT = 3.   # 수면 올리기가 이보다 오래 걸리면 창이 닫힌 것 [실제 s] (평소 약 0.1초)
+CLOSE_TIMEOUT = 3.    # 창을 닫은 뒤 정리를 기다리는 최대 시간 [실제 s]
 RESULTS = pathlib.Path("results/person_camera")
 
 
@@ -195,6 +199,40 @@ def record(env, struggle):
     return recording, mission
 
 
+def _watchdog(seconds):
+    """seconds 안에 cancel 안 하면 프로세스를 끝내는 감시 타이머 (파이썬 밖 C 스레드라 GIL 이 막혀도 동작)."""
+    global _DEVNULL
+    if _DEVNULL is None:
+        _DEVNULL = open(os.devnull, 'w')
+    faulthandler.dump_traceback_later(seconds, exit=True, file=_DEVNULL)
+
+
+_DEVNULL = None
+
+
+def upload_hfield(viewer, hfield_id):
+    """파도 수면을 화면에 올린다. 창이 이미 닫혔으면 False.
+
+    viewer.update_hfield 는 화면 스레드가 올릴 때까지 GIL 을 쥔 채 기다린다. WSL 에서는 화면을 CPU(llvmpipe)가 그려
+    한 번에 약 0.1초 걸리는데 (2026-12-01 측정, 201×201 수면), 그 사이 X 버튼으로 창이 닫히면 영영 안 끝나서
+    파이썬 전체가 멈췄다 (스레드·타이머도 못 돈다, 재현함). 그래서 파이썬 밖 감시 타이머를 걸어 두고,
+    UPLOAD_TIMEOUT 안에 안 끝나면 프로세스를 끝낸다. 기록 파일은 이미 저장돼 있다.
+    """
+    if not viewer.is_running():
+        return False
+    _watchdog(UPLOAD_TIMEOUT)
+    try:
+        viewer.update_hfield(hfield_id)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+    return True
+
+
+def _closing():
+    """창이 닫혀 루프를 나올 때: 창 정리(close)·파이썬 종료가 멈춰도 CLOSE_TIMEOUT 뒤에는 끝나게 한다."""
+    _watchdog(CLOSE_TIMEOUT)
+
+
 def _keys():
     pressed = []
     return pressed, pressed.append
@@ -221,6 +259,9 @@ def replay(recording, mission, speed):
         viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
         viewer.cam.azimuth, viewer.cam.elevation = 20., -35.
         play_time, paused = 0., False
+        # 파도 수면 움직임: 기본 끔. 올릴 때마다 창이 약 0.1초 멈춰 (CPU 그리기) 0.2초마다 끊겨 보인다. F9 로 켠다.
+        # 꺼도 배·사람이 파도에 흔들리는 움직임은 기록 그대로 보인다.
+        waves_on = False
         last = time.monotonic()
         wave_due = inset_due = 0.
         shown_marks = inset = None
@@ -238,6 +279,8 @@ def replay(recording, mission, speed):
                     speed = float(np.clip(speed * (2. if key == KEY_UP else .5), 1 / 8, 16.))
                 elif key == KEY_HOME:
                     play_time, paused = 0., False
+                elif key == KEY_F9:
+                    waves_on, wave_due = not waves_on, 0.
             if not paused:
                 play_time += (started - last) * speed
                 if play_time >= end:
@@ -250,7 +293,7 @@ def replay(recording, mission, speed):
                 recording.apply(data, frame)   # 뷰어가 키(→ 등)로 data 를 바꿔도 매번 기록 상태로 되돌린다
                 follow(viewer.cam, mission)
                 recording.draw(viewer.user_scn, frame)
-                wave_now = wave is not None and started >= wave_due
+                wave_now = wave is not None and waves_on and started >= wave_due
                 if wave_now:
                     wave.update(model, data.time)
                 if marks_index is not None and marks_index != shown_marks and started >= inset_due:
@@ -261,7 +304,8 @@ def replay(recording, mission, speed):
                     inset = _inset(draw_marks(image.copy(), marks, pose))
             if wave_now:
                 before = time.monotonic()
-                viewer.update_hfield(wave.hfield_id)
+                if not upload_hfield(viewer, wave.hfield_id):
+                    break
                 wave_due = started + max(REPLAY_WAVE_INTERVAL, (time.monotonic() - before) / .5)
             if inset is not None:
                 viewport = viewer.viewport
@@ -273,9 +317,11 @@ def replay(recording, mission, speed):
                  f'Replay - {env} (x{speed:g}){state}\n{LABELS}',
                  f"{play_time:.1f} / {end:.1f} s" + ('' if text_index is None else str(recording.extra['text'][text_index]))),
                 (mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT,
-                 'Space pause   Left/Right 5 s   Up/Down speed   Home restart', '')])
+                 'Space pause   Left/Right 5 s   Up/Down speed   Home restart   '
+                 f"F9 wave surface {'on (choppy)' if waves_on else 'off'}", '')])
             viewer.sync()
             time.sleep(max(0., REPLAY_FRAME - (time.monotonic() - started)))
+        _closing()   # 창이 닫혀 루프를 나왔다
 
 
 def run_live(env, struggle, speed):
@@ -284,7 +330,7 @@ def run_live(env, struggle, speed):
 
     from sim.world.rope_visual import draw_rope
     from sim.world.view_launch import FRAME, TEXT_INTERVAL, Playback
-    from sim.world.view_wolmido import upload_wave
+    from sim.world.view_wolmido import WAVE_INTERVAL, WAVE_SHARE
 
     mission = build(env, struggle)
     world = mission.world
@@ -315,8 +361,11 @@ def run_live(env, struggle, speed):
                 if started >= camera_due:
                     camera_due = started + CAMERA_INTERVAL
                     inset = _inset(camera_image(mission))
-            if wave_now:
-                wave_due = upload_wave(viewer, wave, started)
+            if wave_now:   # view_wolmido.upload_wave 와 같은 간격 계산, 올리기만 창 닫힘을 본다
+                before = time.monotonic()
+                if not upload_hfield(viewer, wave.hfield_id):
+                    break
+                wave_due = started + max(WAVE_INTERVAL, (time.monotonic() - before) / WAVE_SHARE)
             if inset is not None:
                 viewport = viewer.viewport
                 width = viewport.width if viewport is not None else 1280
@@ -327,6 +376,7 @@ def run_live(env, struggle, speed):
                                    f'Camera rescue - {env} (x{speed:g})\n{LABELS}', status_text(mission))])
             viewer.sync()
             time.sleep(max(0., FRAME - (time.monotonic() - started)))
+        _closing()   # 창이 닫혀 루프를 나왔다
 
 
 def main():
@@ -341,7 +391,7 @@ def main():
     args = parser.parse_args()
     if args.live:
         run_live(args.env, args.struggle, args.speed)
-        return
+        return None
     if args.replay is not None:
         meta = Recording.read_meta(args.replay)
         mission = build(meta['env'], meta['struggle'])
@@ -358,4 +408,9 @@ def main():
 
 
 if __name__ == '__main__':
+    import sys
+
     main()
+    # 창을 닫으면 바로 끝낸다: 닫힐 때 수면 올리기를 기다리던 스레드가 남아 있으면 정리 단계에서 다시 멈출 수 있다
+    sys.stdout.flush()
+    os._exit(0)
