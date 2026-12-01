@@ -220,12 +220,19 @@ def test_voxels_fill_the_hull():
     centers_b, cell_size, cell_volume = water.make_voxels()
     assert len(centers_b) == np.prod(WaterParams.VOXEL_RES)  # 감싸는 상자 전체 30×8×4 = 960 칸
     np.testing.assert_allclose(centers_b.mean(axis=0), 0.0, atol=1e-12)  # 칸들의 가운데 = 원점(상자 중심)
-    # 선체 모양 밖(홈·뱃머리 양옆)을 버린 칸: 부피 합 = 선체 부피, 가운데 x = 넓이 중심
-    hull_b, _, _ = water.make_hull_voxels()
-    assert cell_volume * len(hull_b) == pytest.approx(HULL_VOLUME)
-    # 뱃머리 비스듬한 면은 칸 계단 근사라 넓이 중심이 1 mm 안쪽으로 어긋날 수 있음
-    assert hull_b[:, 0].mean() == pytest.approx(config.Hull.WATERPLANE_CENTER_X, abs=1e-3)
-    assert config.hull_contains(hull_b).all()
+    # 부분 복셀: 칸마다 선체가 덮는 비율만큼 부피 → 부피 합 = 선체 부피, 부피 가중 가운데 x = 넓이 중심
+    hull_b, _, hull_volume = water.make_hull_voxels()
+    assert hull_volume.sum() == pytest.approx(HULL_VOLUME)
+    assert np.average(hull_b[:, 0], weights=hull_volume) == pytest.approx(config.Hull.WATERPLANE_CENTER_X, abs=1e-6)
+    assert np.all((hull_volume > 0) & (hull_volume <= cell_volume * (1 + 1e-12)))
+
+
+def test_partial_voxels_match_exact_waterplane():
+    # 칸 경계와 안 맞는 다리·곡선도 넓이·부력 중심이 실제 모양(촘촘한 격자)과 맞아야 함 (2026-12-01)
+    #   칸 중심 하나로 안/밖을 정하던 때 no_tube 는 넓이 −6%, 부력 중심 +25 mm 였음
+    exact_area, exact_x, _ = config._waterplane(step=0.001)
+    assert config.Hull.WATERPLANE_AREA == pytest.approx(exact_area, rel=2e-3)
+    assert config.Hull.WATERPLANE_CENTER_X == pytest.approx(exact_x, abs=1e-3)
 
 
 def test_out_of_water_no_buoyancy():
