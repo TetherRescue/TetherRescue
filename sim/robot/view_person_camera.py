@@ -22,9 +22,10 @@ from sim import config   # noqa: E402
 
 GREEN, MAGENTA, YELLOW, CYAN, RED = (0, 255, 0), (255, 0, 255), (255, 255, 0), (0, 255, 255), (255, 40, 40)
 CAMERA_INTERVAL = .2   # 작은 화면 갱신 간격 [실제 s]
+INSET_STEP = 2         # 작은 화면은 카메라 영상을 2칸마다 1픽셀만 써서 절반 크기로 (큰 화면을 덜 가리게)
 
 
-def _square(image, u, v, color, radius=3):
+def _square(image, u, v, color, radius=4):
     height, width, _ = image.shape
     if not (np.isfinite(u) and np.isfinite(v)):
         return
@@ -36,8 +37,9 @@ def _box(image, box, color):
     height, width, _ = image.shape
     u0, v0, u1, v1 = (int(x) for x in box)
     u0, v0, u1, v1 = max(0, u0 - 2), max(0, v0 - 2), min(width - 1, u1 + 1), min(height - 1, v1 + 1)
-    image[v0, u0:u1 + 1] = image[v1, u0:u1 + 1] = color
-    image[v0:v1 + 1, u0] = image[v0:v1 + 1, u1] = color
+    # 두께 2픽셀: 작은 화면이 2칸마다 1픽셀만 써도 선이 남는다
+    image[v0:v0 + 2, u0:u1 + 1] = image[v1 - 1:v1 + 1, u0:u1 + 1] = color
+    image[v0:v1 + 1, u0:u0 + 2] = image[v0:v1 + 1, u1 - 1:u1 + 1] = color
 
 
 def camera_image(mission):
@@ -56,7 +58,7 @@ def camera_image(mission):
     if hand is not None:
         u, v, ahead = pose.project(np.array([hand[0], hand[1], config.WaterParams.SURFACE_Z]))
         if ahead:
-            _square(image, u, v, RED, 4)
+            _square(image, u, v, RED, 6)
     return image   # 위쪽이 첫 줄 그대로 (viewer.set_images 가 화면 창 순서로 뒤집는다)
 
 
@@ -78,12 +80,21 @@ def run(env, struggle, speed):
     wave = next((part for part in world.parts if isinstance(part, WaveSurface)), None)
     struggle_part = next((part for part in world.parts if isinstance(part, Struggle)), None)
     settings = mission.person_camera.settings
-    inset_w, inset_h = settings.image_width // 2 * 2, settings.image_height // 2 * 2
+    inset_w, inset_h = -(-settings.image_width // INSET_STEP), -(-settings.image_height // INSET_STEP)
+
+    def follow(camera):
+        # 큰 화면은 배와 사람을 둘 다 보이게 따라간다. 바다 쪽에서 해변을 보는 방향이라 대관람차 같은 육지 물체가 앞을 가리지 않는다.
+        # 방향(azimuth·elevation)은 처음에만 정하므로 마우스로 돌려 볼 수 있다.
+        boat = world.data.xipos[mission.robot.body_id]
+        person = world.data.site_xpos[mission.grasp.hand_site]
+        camera.lookat[:] = (boat + person) / 2
+        camera.lookat[2] = .5
+        camera.distance = max(10., .9 * float(np.linalg.norm(boat[:2] - person[:2])) + 6.)
 
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
         viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
-        viewer.cam.lookat[:] = (-12., 8., 1.)
-        viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 55., 140., -28.
+        viewer.cam.azimuth, viewer.cam.elevation = 20., -35.
+        follow(viewer.cam)
         playback = Playback(speed, world.model.opt.timestep)
         text_due = camera_due = wave_due = 0.
         inset = None
@@ -92,6 +103,7 @@ def run(env, struggle, speed):
             with viewer.lock():
                 if not mission.failed and not mission.arrived:
                     playback.advance(mission.step)
+                follow(viewer.cam)
                 viewer.user_scn.ngeom = 0
                 draw_rope(viewer.user_scn, world.model, world.data, mission.rope)
                 if struggle_part is not None:
@@ -101,7 +113,7 @@ def run(env, struggle, speed):
                     wave.update(world.model, world.data.time)
                 if started >= camera_due:
                     camera_due = started + CAMERA_INTERVAL
-                    inset = camera_image(mission)
+                    inset = np.ascontiguousarray(camera_image(mission)[::INSET_STEP, ::INSET_STEP])
             if wave_now:
                 wave_due = upload_wave(viewer, wave, started)
             if inset is not None:
