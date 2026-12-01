@@ -15,6 +15,10 @@ from sim.world.launch_mission import LaunchStage, build_launch_mission
 from sim.world.view_launch import COMPUTE_PER_FRAME, Playback
 from sim.world.world import advance_world
 
+# 발사 구조(발사대·윈치)는 구명환 있는 배(tube)만 있다 → TETHER_ROBOT=no_tube 로 돌리면 건너뛴다 (2026-12-01)
+tube_only = pytest.mark.skipif(config.ROBOT_VARIANT != 'tube',
+                               reason='발사 구조는 구명환 있는 배(TETHER_ROBOT=tube)만')
+
 
 def _mount_error(mission):
     """발사대 자리와 실제 환 중심 사이 거리 [m]."""
@@ -32,6 +36,7 @@ def test_ballistic_speed_by_hand():
         ballistic_speed(1.0, 1.0, math.radians(35))
 
 
+@tube_only
 def test_ring_starts_on_mount_and_rides_with_boat():
     mission = build_launch_mission()
     assert mission.launcher.state == LOADED
@@ -44,6 +49,7 @@ def test_ring_starts_on_mount_and_rides_with_boat():
     assert mission.minimum_observed_clearance > .5
 
 
+@tube_only
 def test_fire_reaches_aim_velocity_with_recoil_and_frees_winch():
     mission = build_launch_mission()
     world, launcher, robot = mission.world, mission.launcher, mission.robot
@@ -69,12 +75,14 @@ def test_fire_reaches_aim_velocity_with_recoil_and_frees_winch():
     assert (boat_after - boat_before)[:2] @ velocity[:2] < 0
 
 
+@tube_only
 def test_release_winch_never_reels_in():
     mission = build_launch_mission()
     with pytest.raises(ValueError):
         mission.robot.release_winch(config.Winch.STOW_LENGTH - .1)
 
 
+@tube_only
 def test_launch_mission_lands_at_hand_grabs_and_tows():
     # ★ 발사 구조 완료 기준: 발사 → 잡는 점이 손 근처에 떨어짐 → 사람이 잡음 → 견인 완료, 사람과 안 부딪힘
     mission = build_launch_mission()
@@ -91,6 +99,7 @@ def test_launch_mission_lands_at_hand_grabs_and_tows():
     assert data.time - mission.grab_time < 35         # 견인 약 28 초 (속도 이득 60 일 때 46 초)
 
 
+@tube_only
 def test_tow_uses_its_own_gain_and_reapproaches_outside_tolerance():
     mission = build_launch_mission()
     model, data, controller = mission.world.model, mission.world.data, mission.controller
@@ -109,6 +118,7 @@ def test_tow_uses_its_own_gain_and_reapproaches_outside_tolerance():
         assert controller.phase == phase
 
 
+@tube_only
 def test_reset_reloads_launcher():
     mission = build_launch_mission()
     data = mission.world.data
@@ -184,6 +194,7 @@ def test_ring_in_slot_fires_the_same_when_boat_is_upside_down(inverted):
     assert mission.landing['grip_to_hand'] < .25
 
 
+@tube_only
 def test_calm_water_fires_without_waiting_for_a_wave_trough():
     """잔잔한 물에서는 환이 수면 근처라도 바로 쏜다 (2026-11-30 고침 전엔 늘 5 초를 기다렸다)."""
     mission = build_launch_mission(start=(8., 3.))
