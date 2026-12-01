@@ -3,9 +3,14 @@ import mujoco
 import numpy as np
 import pytest
 
+from sim import config
 from sim.robot.recording import Recording
 from sim.world.launch_mission import build_launch_mission
 from sim.world.rope_visual import draw_rope
+
+# 발사 구조(발사대·윈치)는 구명환 있는 배(tube)만 있다 → TETHER_ROBOT=no_tube 로 돌리면 건너뛴다 (2026-12-01)
+tube_only = pytest.mark.skipif(config.ROBOT_VARIANT != 'tube',
+                               reason='발사 구조는 구명환 있는 배(TETHER_ROBOT=tube)만')
 
 
 def _record(seconds=14.):
@@ -36,6 +41,7 @@ def recorded():
     return _record()
 
 
+@tube_only
 def test_replay_restores_positions_and_drawings(recorded, tmp_path):
     mission, recording, truth = recorded
     assert any(t['drawn'] for t in truth), '줄이 한 번도 안 그려졌다 (발사 전에 끝남?)'
@@ -59,6 +65,7 @@ def test_replay_restores_positions_and_drawings(recorded, tmp_path):
             np.testing.assert_allclose(scene.geoms[0].pos, want['first'], atol=1e-5)
 
 
+@tube_only
 def test_frame_at_picks_last_frame_not_after_time(recorded):
     _, recording, _ = recorded
     times = recording.times
@@ -68,6 +75,7 @@ def test_frame_at_picks_last_frame_not_after_time(recorded):
     assert recording.frame_at(1e9) == len(recording) - 1
 
 
+@tube_only
 def test_load_rejects_other_model(recorded, tmp_path):
     _, recording, _ = recorded
     path = tmp_path / 'replay.npz'
