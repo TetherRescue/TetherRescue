@@ -361,26 +361,63 @@ def _inside_polygon(x, y, polygon):
     return inside
 
 
+def hull_cell_cover(size_xy, cells_xy, sub=None):
+    """선체 상자 (길이, 폭)를 cells_xy = (nx, ny) 칸으로 나눠, 칸마다 위에서 본 선체가 덮는 비율과 덮인 부분의 중심.
+
+    부분 복셀(2026-12-01): 칸 중심 하나로 "안/밖"을 정하면 칸보다 좁거나 칸 경계와 안 맞는 다리가
+    통째로 빠지거나 더해진다 (no_tube 다리 0.14 m vs 칸 0.0975 m → 수면 넓이 6% 작음).
+    그래서 칸 하나를 sub × sub 점으로 나눠 선체 안 점의 비율(0~1)과 그 점들의 가운데를 센다.
+    물(make_hull_voxels)과 WATERPLANE_* 계산이 같은 점을 세므로 흘수 정답값과 물 부력이 정확히 같다.
+
+    돌려주는 값 (모두 (nx, ny) 배열, 몸체 좌표, 원점 = 상자 중심)
+      cx, cy : 덮인 부분의 가운데 (안 덮인 칸은 칸 중심)
+      cover  : 덮는 비율 0 ~ 1
+    """
+    import numpy as np
+    if sub is None:
+        sub = WaterParams.VOXEL_COVER_SUBSAMPLES
+    (length, beam), (nx, ny) = size_xy, cells_xy
+    dx, dy = length / nx, beam / ny
+    xs = (np.arange(nx) + 0.5) * dx - length / 2
+    ys = (np.arange(ny) + 0.5) * dy - beam / 2
+    offsets = (np.arange(sub) + 0.5) / sub - 0.5          # 칸 안 점 위치 (칸 크기에 대한 비율)
+    px = xs[:, None, None, None] + offsets[None, None, :, None] * dx
+    py = ys[None, :, None, None] + offsets[None, None, None, :] * dy
+    px, py = np.broadcast_arrays(px, py)                   # (nx, ny, sub, sub)
+    inside = hull_contains(np.stack([px, py, np.zeros_like(px)], axis=-1))
+    count = inside.sum(axis=(2, 3))
+    cover = count / sub ** 2
+    safe = np.maximum(count, 1)
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    cx = np.where(count > 0, (px * inside).sum(axis=(2, 3)) / safe, gx)
+    cy = np.where(count > 0, (py * inside).sum(axis=(2, 3)) / safe, gy)
+    return cx, cy, cover
+
+
 def _waterplane(step=0.005, cells=None):
     """수면에 닿는 넓이 [m²], 그 중심 x̄ [m], 2차 모멘트 (roll: ∫y², pitch: ∫(x−x̄)²) [m⁴].
 
     hull_contains 를 촘촘한 격자(step)로 세어 구한다. 상자면 L·B, L·B³/12, B·L³/12 와 같다.
     물의 흘수·복원력 손 계산에 쓴다 (직육면체 공식 L·B 대신).
-    cells=(nx, ny) 면 넓이·중심만 그 칸 격자(물 복셀과 같은 칸 중심)로 센다. 2차 모멘트는 늘 촘촘한 격자.
+    cells=(nx, ny) 면 넓이·중심만 물 부분 복셀과 같은 방식(hull_cell_cover: 칸마다 덮는 비율)으로 센다.
+    2차 모멘트는 늘 촘촘한 격자.
     """
     import numpy as np
 
-    def grid(nx, ny):
-        xs = (np.arange(nx) + 0.5) * (Hull.LENGTH / nx) - Hull.LENGTH / 2
-        ys = (np.arange(ny) + 0.5) * (Hull.BEAM / ny) - Hull.BEAM / 2
-        gx, gy = np.meshgrid(xs, ys, indexing="ij")
-        mask = hull_contains(np.stack([gx, gy, np.zeros_like(gx)], axis=-1))
-        return gx, gy, mask, (Hull.LENGTH / nx) * (Hull.BEAM / ny)
-
-    gx, gy, mask, da = grid(round(Hull.LENGTH / step), round(Hull.BEAM / step))
-    cx, cy, cmask, cda = (gx, gy, mask, da) if cells is None else grid(*cells)
-    area = float(cmask.sum() * cda)
-    xc = float((cx * cmask).sum() * cda / area)
+    nx, ny = round(Hull.LENGTH / step), round(Hull.BEAM / step)
+    xs = (np.arange(nx) + 0.5) * (Hull.LENGTH / nx) - Hull.LENGTH / 2
+    ys = (np.arange(ny) + 0.5) * (Hull.BEAM / ny) - Hull.BEAM / 2
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    mask = hull_contains(np.stack([gx, gy, np.zeros_like(gx)], axis=-1))
+    da = (Hull.LENGTH / nx) * (Hull.BEAM / ny)
+    if cells is None:
+        area = float(mask.sum() * da)
+        xc = float((gx * mask).sum() * da / area)
+    else:
+        cx, _, cover = hull_cell_cover((Hull.LENGTH, Hull.BEAM), cells)
+        cda = (Hull.LENGTH / cells[0]) * (Hull.BEAM / cells[1])
+        area = float(cover.sum() * cda)
+        xc = float((cx * cover).sum() / cover.sum())
     i_roll = float((gy ** 2 * mask).sum() * da)
     i_pitch = float(((gx - xc) ** 2 * mask).sum() * da)
     return area, xc, (i_roll, i_pitch)
@@ -596,6 +633,10 @@ class WaterParams:
     # 2026-11-19 A형으로 바꾸며 (8, 4, 4) → (30, 8, 4): 칸 0.05 × 0.15 m 라 홈(x +0.15, y ±0.45)·
     #   뱃머리 시작(x +0.45) 경계가 칸 경계와 맞음. 남는 칸 약 460개 (상자 전체 960개 중)
     VOXEL_RES = (30, 8, 4)
+    # 부분 복셀: 칸 하나를 위에서 보고 이 수 × 이 수 점으로 나눠 선체가 덮는 비율을 센다 (config.hull_cell_cover).
+    # 2026-12-01 미현: 칸 중심 하나로 안/밖을 정하면 no_tube 다리(0.14 m, 칸 0.0975 m)가 70%만 잡혀
+    #   수면 넓이 −6%, 부력 중심 +25 mm, 앞뒤 복원력 −18%. 16 이면 넓이 오차 0.1% 안 (시작 때 한 번만 계산)
+    VOXEL_COVER_SUBSAMPLES = 16
     # 선체를 속이 꽉 찬 덩어리로 본다 (갑판 위로 물이 들어차는 침수는 계산하지 않음).  [미현 / 제안]
     HULL_IS_SOLID = True
 
@@ -706,8 +747,9 @@ class WaterParams:
 # 무엇: 수면에 닿는 넓이 [m²], 2차 모멘트 (roll, pitch) [m⁴]. 모양(SHAPE)에서 계산 (pitch 는 넓이 중심 기준)
 # 사용: 물(흘수·위아래 출렁임 세기·복원력), Expect.DRAFT
 # 무엇: 수면에 닿는 넓이 중심 x [m] = 똑바로 뜬 배의 부력 중심 x. 무게중심 x 가 여기와 같아야 수평으로 뜸
-# 넓이·중심은 물과 같은 칸 격자(WaterParams.VOXEL_RES 의 x·y 칸 중심)로 센다 (2026-11-30, U자 곡선):
-#   물 부력이 실제로 보는 넓이와 흘수 정답값이 같아짐. 곡선 칸 계단 근사로 다각형 넓이 0.922 보다 0.7 % 작음
+# 넓이·중심은 물 부분 복셀과 같은 방식(VOXEL_RES 칸마다 덮는 비율, hull_cell_cover)으로 센다:
+#   물 부력이 실제로 보는 넓이와 흘수 정답값이 같아짐. 2026-12-01 부분 복셀로 바꿔 실제 모양 넓이와 0.1 % 안
+#   (전에는 칸 중심만 봐서 no_tube 는 다리가 칸과 안 맞아 6% 작게 잡혔음)
 Hull.WATERPLANE_AREA, Hull.WATERPLANE_CENTER_X, Hull.WATERPLANE_INERTIA = _waterplane(cells=WaterParams.VOXEL_RES[:2])
 # 껍데기는 모양 전체에 고르게 퍼져 있다고 봄 → 껍데기 무게중심 = 모양 중심 (z 는 상자 가운데)
 Hull.MASS, Hull.COM, Hull.INERTIA = _mass_properties(

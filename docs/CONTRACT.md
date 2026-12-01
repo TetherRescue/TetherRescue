@@ -239,7 +239,8 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
 ## 부력·물 저항·수상 견인 시험 (2026-11-13)
 
 - `Water.bind`는 boat의 hull 크기를 모델에서 읽고 `VOXEL_RES`로 복셀화한 뒤,
-  `config.hull_contains` 밖(A형의 홈·뱃머리 양옆) 칸을 버립니다 (2026-11-19).
+  칸마다 `config.hull_contains`가 덮는 비율만큼만 부피를 주고 중심을 덮인 부분 가운데로 옮깁니다 (부분 복셀, 2026-12-01).
+  하나도 안 덮는 칸은 버립니다. 그래서 선체 복셀의 칸 부피(`voxels[2]`)는 숫자 하나가 아니라 칸마다 다른 배열입니다.
   선체 질량·관성을 수정하지 않습니다. 부가질량은 surge·sway만 구현되어 있고 기본값은 꺼져 있습니다
   (`WaterParams.ADDED_MASS_ENABLED = False`, 켤지는 계수 근거 확인 후 팀 회의에서 결정).
 - 부력은 `rho * |model.opt.gravity| * 잠긴 부피`입니다. 각 복셀의 부분 침수와
@@ -481,9 +482,10 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
 - 외곽은 `config.hull_u_pairs()` 한 곳(바깥 반타원 아치 + 안쪽 반타원, 아치 `Hull.U_ARCH_SAMPLES`=25점 꺾은선).
   물 `config.hull_contains`는 그 다각형, 로봇 충돌 형상은 곧은 다리 상자 `hull_leg_l/r` + 볼록 기둥 `hull_arch_00`~`25`
   (투명, PHYSICS·`Contacts.BOAT`), 겉모습은 `sim/robot/hull_visual.py`(VISUAL, 충돌·질량 없음)입니다.
-- `WATERPLANE_AREA`·`WATERPLANE_CENTER_X`는 물 복셀과 같은 칸 격자(`WaterParams.VOXEL_RES` x·y 칸 중심)로 셉니다
-  (`config._waterplane(cells=...)`) → 물 부력이 실제로 보는 넓이와 `Expect.DRAFT`가 같습니다. tube 는 다리 폭 = 폭/8 이라
-  칸과 맞아 다각형 넓이와 2% 안, no_tube 는 다리가 칸과 안 맞아 약 6% 작게 잡힙니다 (물 칸을 늘릴지는 물 담당 판단).
+- `WATERPLANE_AREA`·`WATERPLANE_CENTER_X`는 물 부분 복셀과 같은 방식(`config.hull_cell_cover`: `VOXEL_RES` 칸마다
+  `WaterParams.VOXEL_COVER_SUBSAMPLES`² 점으로 덮는 비율)으로 셉니다 (`config._waterplane(cells=...)`)
+  → 물 부력이 실제로 보는 넓이와 `Expect.DRAFT`가 같고, 실제 모양 넓이·중심과도 0.1%·1 mm 안입니다 (2026-12-01).
+  전에는 칸 중심만 봐서 no_tube 는 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 넓이 −6%, 부력 중심 +25 mm 였습니다.
 - 배터리 x 를 무게중심 = 부력 중심이 되게 맞춥니다 (`BATTERY_X_TUBE`·`BATTERY_X_NO_TUBE`). 소나는 팀 결정(11/27)으로 무게 0, 자리만.
 - 자리: 줄 묶는 점 `TOW_POINT_B` = 홈 앞끝 가운데 **높이 가운데(z 0)**, 추진기 = 선미 5cm 앞·다리 가운데·바닥,
   흡입구 = 선미 0.30m 앞·바닥 아래 6cm, 카메라 = 앞 아치 윗면 위 7cm.
