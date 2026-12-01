@@ -22,6 +22,7 @@ MuJoCo 깊이 영상에 실제 스테레오 오차를 더한다: 시차 오차 �
 """
 
 from dataclasses import dataclass, fields
+import contextlib
 import math
 
 import numpy as np
@@ -76,6 +77,10 @@ class PersonCameraSettings:
     disparity_sigma_px: float = 0.25
     # 이 거리 [m] 보다 멀면 거리를 믿지 않는다 (방향만 보고 고개를 돌린다)
     max_range: float = 80.0
+    # 그리는 가까운·먼 자르기 거리 [m]. MuJoCo 기본은 모델 크기 비율(znear 0.01 × extent)이라 넓은 맵일수록 가까운 것이
+    # 안 보였다: 하나개(extent 418 m)는 4.2 m 안의 사람이 통째로 사라져 발사 전에 놓쳤다 (2026-12-01). 월미도 1.2 m.
+    clip_near: float = 0.05
+    clip_far: float = 200.0
     # 이 화소 수보다 작게 보이면 못 찾은 것으로 본다
     min_pixels: int = 4
     # 이 시간 동안 못 찾으면 마지막 추정 주변을 좌우로 훑는다
@@ -103,6 +108,8 @@ class PersonCameraSettings:
             raise ValueError("disparity_sigma_px는 0 이상이어야 합니다.")
         if not self.tilt_min_deg < 0 < self.tilt_max_deg:
             raise ValueError("tilt_min_deg < 0 < tilt_max_deg 가 필요합니다.")
+        if not self.clip_near < self.max_range < self.clip_far:
+            raise ValueError("clip_near < max_range < clip_far 가 필요합니다.")
 
 
 @dataclass
@@ -224,39 +231,49 @@ class GimbalCamera:
         st = self.settings
         return CameraPose(mount, forward, up, right, self.focal, int(st.image_width), int(st.image_height))
 
+    @contextlib.contextmanager
+    def _projection(self):
+        """그리는 동안만 시야각·자르기 거리를 이 카메라 값으로 바꾸고 되돌린다 (모델 전체 설정이라 화면 창과 같이 쓴다).
+        깊이 영상을 m 로 바꿀 때도 자르기 거리를 쓰므로 update_scene 과 render 를 모두 이 안에서 한다."""
+        visual, extent = self.model.vis, float(self.model.stat.extent)
+        saved = float(visual.global_.fovy), float(visual.map.znear), float(visual.map.zfar)
+        visual.global_.fovy = self.settings.fovy_deg
+        visual.map.znear = self.settings.clip_near / extent
+        visual.map.zfar = self.settings.clip_far / extent
+        try:
+            yield
+        finally:
+            visual.global_.fovy, visual.map.znear, visual.map.zfar = saved
+
     def _update_scene(self, data, pose):
         cam = self._camera
         cam.lookat[:] = pose.position + pose.forward
         cam.distance = 1.0
         cam.azimuth = math.degrees(self.pan)
         cam.elevation = math.degrees(self.tilt)
-        # 자유 카메라 시야각은 모델 전체 설정(vis.global_.fovy) → 그리는 동안만 바꾸고 되돌린다
-        visual = self.model.vis.global_
-        saved = float(visual.fovy)
-        visual.fovy = self.settings.fovy_deg
-        try:
-            self.renderer.update_scene(data, cam, self._option)
-        finally:
-            visual.fovy = saved
+        self.renderer.update_scene(data, cam, self._option)
 
     def render(self, data):
         """(구분 영상 (H, W, 2), 깊이 영상 (H, W) [m, 카메라 축 방향], 카메라 자세)."""
         pose = self.pose(data)
-        self._update_scene(data, pose)
         renderer = self.renderer
-        renderer.enable_segmentation_rendering()
-        segment = renderer.render().copy()
-        renderer.disable_segmentation_rendering()
-        renderer.enable_depth_rendering()
-        depth = renderer.render().copy()
-        renderer.disable_depth_rendering()
+        with self._projection():
+            self._update_scene(data, pose)
+            renderer.enable_segmentation_rendering()
+            segment = renderer.render().copy()
+            renderer.disable_segmentation_rendering()
+            renderer.enable_depth_rendering()
+            depth = renderer.render().copy()
+            renderer.disable_depth_rendering()
         return segment, depth, pose
 
     def render_color(self, data):
         """사람이 보는 색 영상 (H, W, 3). 그림 확인·학습 데이터용."""
         pose = self.pose(data)
-        self._update_scene(data, pose)
-        return self.renderer.render().copy(), pose
+        with self._projection():
+            self._update_scene(data, pose)
+            image = self.renderer.render().copy()
+        return image, pose
 
     def close(self):
         self.renderer.close()
@@ -333,6 +350,9 @@ class BodyPrior:
       몸 방향: 머리 가운데에 맞춘 몸 틀(몸통·양다리)을 돌려, 보이는 몸통·다리 점들과 가장 잘 겹치는 방향.
     몸통 가운데를 기준으로 쓰지 않는 이유 (2026-11-30 측정): 몸이 길어서 머리 쪽에서 보면 보이는 부분 가운데가
     6 m 에서 0.5 m 카메라 쪽으로 치우친다 (머리는 0.09 m). 머리·몸통 두 점으로 방향을 잡으면 손 오차 0.31 m.
+    간격은 사람 모델의 처음 자세 그대로 월드 수평면에서 잰다. yaw = 처음 자세에서 수직축으로 돈 각.
+    → 누워 뜬 사람이든 서서 허우적대는 사람이든 처음 자세를 유지하면 맞다. 예전엔 몸 좌표 xy 를 수평면으로 봐서
+    서 있는 사람(몸 x 가 하늘)에서 손 추정이 어긋나 하나개 발사가 손에서 0.63 m 빗나갔다 (2026-12-01).
     """
 
     def __init__(self, world, yaw_step_deg=10.0):
@@ -342,10 +362,10 @@ class BodyPrior:
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         body = model.body(config.Names.HUMAN_BODY).id
-        origin, rotation = data.xpos[body], data.xmat[body].reshape(3, 3)
+        origin = data.xpos[body].copy()
 
-        def local(point):
-            return rotation.T @ (np.asarray(point) - origin)
+        def local(point):   # 처음 자세의 월드 축 그대로 (몸 원점 기준)
+            return np.asarray(point) - origin
 
         head = model.geom(config.Names.HUMAN_HEAD_GEOM).id
         self.points = {"head": local(data.geom_xpos[head]),
@@ -362,8 +382,8 @@ class BodyPrior:
             center, half = model.geom_aabb[g][:3], model.geom_aabb[g][3:]
             rotation_g = data.geom_xmat[g].reshape(3, 3)
             centers.append(local(data.geom_xpos[g] + rotation_g @ center)[:2] - self.points["head"][:2])
-            # geom 경계 상자의 세 축을 몸 xy 에 투영 → 가장 긴 쪽을 길이 방향으로 하는 직사각형
-            in_body = rotation.T @ rotation_g
+            # geom 경계 상자의 세 축을 수평면에 투영 → 가장 긴 쪽을 길이 방향으로 하는 직사각형
+            in_body = rotation_g
             vectors = [in_body[:2, i] * half[i] for i in range(3)]
             main = max(vectors, key=np.linalg.norm)
             axis_xy = main / max(np.linalg.norm(main), 1e-9)
@@ -571,6 +591,7 @@ class PersonCamera:
         self.tracker = PersonTracker(self.settings)
         self.stereo = StereoRange(self.settings)
         self.detection = self.pose = None
+        self.last_render = None
         self.seen_points = {}
         self.keypoint_trackers = {}
         self.body_yaw = None
@@ -626,6 +647,7 @@ class PersonCamera:
         self._next_time = now + 1.0 / self.settings.update_hz
         segment, depth, pose = self.gimbal.render(data)
         self.pose, self.frames = pose, self.frames + 1
+        self.last_render = (now, segment, pose)   # 다른 사람들까지 보이는지 셀 때 쓴다 (hanagae_rescue)
         self.stereo.begin_frame()
         detection = self.detector.detect(segment, pose, data)
         self.detection = detection
