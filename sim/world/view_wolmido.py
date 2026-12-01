@@ -124,10 +124,32 @@ def _play_shore(mission, timeout):
         shore.arm(mission.world, mission.robot, mission)
     data = mission.world.data
     while not shore.done and data.time < timeout:
-        shore.play_step(mission.world, mission.robot)
+        _shore_step(shore, mission)
         if data.warning.number.any() or not np.isfinite(data.qpos).all():
             raise RuntimeError('발견 연출 중 물리 상태가 비정상입니다.')
     return shore
+
+
+def _shore_step(shore, mission):
+    """출항 연출 한 스텝 + 배에 달린 관절(카메라 회전 팔 등) 속도를 0으로.
+
+    2026-12-01 가영 "구명환이 날아갔다": 연출은 매 스텝 배를 순간이동시키며 배 몸통 속도만 0으로 둔다.
+    그 사이 카메라 회전 팔(camera_arm_hinge)이 -1626 rad/s 까지 빨라져, 연출이 끝나고 물리가 다시 도는 첫 스텝에
+    배가 구명환을 실은 채 24 m 높이로 튀어 올랐다 (calm, 14.8 s). 연출 중엔 배가 물리로 움직이지 않으므로
+    배 안 관절도 멈춰 둔다. shore_call.py(태수)는 고치지 않고 이 장면에서만 막는다.
+    """
+    model, data = mission.world.model, mission.world.data
+    shore.play_step(mission.world, mission.robot)
+    root = mission.robot.body_id
+    for joint in range(model.njnt):
+        body = int(model.jnt_bodyid[joint])
+        if body != root and int(model.body_rootid[body]) == root:
+            start = int(model.jnt_dofadr[joint])
+            count = {int(mujoco.mjtJoint.mjJNT_FREE): 6, int(mujoco.mjtJoint.mjJNT_BALL): 3}.get(
+                int(model.jnt_type[joint]), 1)
+            data.qvel[start:start + count] = 0.
+    if shore.done:
+        mujoco.mj_forward(model, data)
 
 
 def run_headless(mission, timeout):
@@ -200,7 +222,7 @@ def run_viewer(mission, title, speed=1.):
         wave_due = 0.   # 파도 수면은 upload_wave 가 정한 간격마다만 다시 올린다
         def step_once():
             if shore is not None and not shore.done:
-                shore.play_step(world, mission.robot)
+                _shore_step(shore, mission)
                 return True
             return mission.step()
 
