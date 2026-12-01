@@ -77,6 +77,11 @@ class Struggle:
     REACH_DAMPING = 150.0   # 목표 속도를 따라가는 힘 [N/(m/s)]
     REACH_MAX = 60.0        # 헤엄치는 힘 상한 [N]
     LANDED_HEIGHT = .15     # 구명환 중심이 수면 위 이 높이 [m] 아래면 물에 떨어졌다고 본다 (날아오는 중엔 안 뻗음)
+    # 손으로 쥐기 (2026-12-01 가영: "자석처럼 얼굴에 탁 붙는다"). HumanGrasp 는 손에서 0.45 m 안이면 그 순간 자리
+    #   그대로 몸에 고정한다 → 하나개에서 구명환 잡는 점이 얼굴 앞 0.24 m, 손에서 0.45 m 떨어진 채 끌려갔다.
+    #   잡은 뒤 GRIP_PULL_SECONDS 동안 고정 위치(weld 상대 위치)를 옮겨 구명환 잡는 점을 손 잡기 점으로 끌어온다.
+    #   구명환 기울기는 잡은 순간 그대로. grasp.py(공용)는 고치지 않고 여기서 weld 값만 옮긴다.
+    GRIP_PULL_SECONDS = .5
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
     ARM_REST = dict(lift=.05, swing=.35, bend=.35)
     LIMBS = ('arm_l', 'arm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
@@ -95,6 +100,7 @@ class Struggle:
         self._hidden = False
         self._home = None
         self._held_since = None
+        self._grip_from = None
         self._model = None
         self._mount_eq = -1   # 배 발사대 weld (없으면 -1): 켜져 있으면 구명환이 아직 배에 실려 있다
 
@@ -182,6 +188,7 @@ class Struggle:
         토크를 그대로 두어 누운 채 끌려간다 (풀면 다리가 가라앉아 몸이 다시 서고 견인이 느려진다)."""
         if not self._held(data):
             self._held_since = None
+            self._grip_from = None
             return 0., 1.
         if self._held_since is None:
             self._held_since = data.time
@@ -212,6 +219,7 @@ class Struggle:
         lay, u = self.pose_schedule(data)
         held = self._held(data)
         if held:
+            self._pull_ring_to_hand(model, data)
             self._hold_head_up(model, data, acc)
         if k <= 0 and u <= 0:
             return
@@ -276,6 +284,24 @@ class Struggle:
                 swim *= self.REACH_MAX / size
             force[:2] = (1 - r) * force[:2] + r * swim
         acc.add(body, force, torque_w=torque)
+
+    def _pull_ring_to_hand(self, model, data):
+        """잡은 뒤 GRIP_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 구명환 잡는 점이 손 잡기 점에 오게 한다."""
+        import mujoco
+
+        grasp = self.grasp
+        if self._held_since is None or grasp.grasp_body != self.human.body_id:
+            return   # 관절 팔 등 손이 다른 몸체에 붙은 모델은 그대로 둔다
+        eq = grasp.eq_id
+        if self._grip_from is None:   # 잡은 순간의 상대 위치 (HumanGrasp.try_grab 이 넣은 값)
+            self._grip_from = model.eq_data[eq, 3:6].copy()
+        x = float(np.clip((data.time - self._held_since) / self.GRIP_PULL_SECONDS, 0., 1.))
+        u = x * x * (3 - 2 * x)
+        rotation = np.empty(9)
+        mujoco.mju_quat2Mat(rotation, model.eq_data[eq, 6:10])
+        # 구명환 원점 = 손 잡기 점 − (구명환 기울기 × 구명환 안의 잡는 점), 사람 몸 좌표
+        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ model.site_pos[grasp.ring_site]
+        model.eq_data[eq, 3:6] = (1 - u) * self._grip_from + u * target
 
     def _hold_head_up(self, model, data, acc):
         """구명환을 잡은 뒤: 머리 중심이 HELD_HEAD_Z 아래로 내려가면 머리 점을 위로 받친다 (위로만, 상한 HELD_MAX)."""
