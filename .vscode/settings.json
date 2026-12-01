@@ -1,0 +1,10 @@
+{
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda",
+    "github.copilot.chat.commitMessageGeneration.instructions": [
+        {
+            "text": "커밋 메시지는 반드시 한국어로 작성한다. 첫 줄은 무엇을 바꿨는지 한 줄로 요약하고, 빈 줄 다음에 바꾼 내용과 이유, 영향을 받는 맵·단계를 다른 팀원이 읽고 바로 알 수 있게 항목으로 적는다. 코드 식별자·파일 이름은 원문 그대로 쓴다."
+        }
+    ],
+    "github.copilot.chat.localeOverride": "ko"
+}

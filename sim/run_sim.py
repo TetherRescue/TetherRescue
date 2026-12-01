@@ -2,10 +2,12 @@
 
 기본은 MuJoCo 창과 설정 창을 함께 엽니다. 로그만 보려면 --headless.
 설정 창은 맵과 파도만 먼저 보여 준다. 물때·날씨는 월미도를 고른 뒤에 나타난다.
+모든 맵은 출렁이는 수면을 처음부터 만들어 둔다. '잔잔'은 파도 높이 0에서 시작할 뿐이라,
+파도 높이 슬라이더를 올리면 어느 맵에서든 창을 다시 열지 않고 바로 출렁인다.
 """
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 import signal
@@ -23,6 +25,13 @@ from sim.world.sortie import RescueSortie, SortieSettings
 MAPS = ('hanagae', 'wolmido')
 TIDES = ('high', 'low')
 WEATHERS = ('clear', 'rain', 'fog')
+# 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 WAVE_HEIGHT_ON으로 올린다 (WAVES_THREE 가장 큰 물결과 같은 높이).
+WAVE_HEIGHT_MAX = 1.5
+WAVE_HEIGHT_ON = 0.2
+# 배 속도 슬라이더 [m/s]. 실제 최고 속도는 추진기 힘(config.Thruster.MAX_FORWARD)이 정한다.
+BOAT_SPEED_MIN = 0.2
+BOAT_SPEED_MAX = 10.0
+BOAT_SPEED_DEFAULT = 1.5
 
 
 @dataclass(frozen=True)
@@ -73,17 +82,30 @@ def main():
 
 
 def open_session(setup, args):
+    """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 WAVE_HEIGHT_ON).
+
+    파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
+    """
     if setup.map == 'hanagae':
-        waves = () if setup.waves else config.WaterParams.WAVES_CALM
         settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range)
-        return HanagaeSession(setup, RescueSortie(
-            waves=waves, settings=settings, splash_sea=setup.waves, skip_intro=setup.skip_launch))
-    from sim.world.view_wolmido import build_wolmido
-    waves = config.WaterParams.WAVES_THREE if setup.waves else ()
-    tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
-    mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
-                                  wave_set=waves, tide_drop=tide)
-    return WolmidoSession(setup, mission)
+        session = HanagaeSession(setup, RescueSortie(
+            waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
+    else:
+        from sim.world.view_wolmido import build_wolmido
+        tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
+        mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
+                                      wave_set=_full_scale_waves(), tide_drop=tide)
+        session = WolmidoSession(setup, mission)
+    _apply_wave_height(session, WAVE_HEIGHT_ON if setup.waves else 0.0)
+    return session
+
+
+def _full_scale_waves():
+    """슬라이더 최대 높이로 키운 WAVES_THREE. 월미도 수면 높이맵은 조립할 때의 진폭으로 표시 범위가 정해져서,
+    작은 파도로 만들면 슬라이더를 올렸을 때 물결 꼭대기·골이 잘려 평평하게 보인다."""
+    base = config.WaterParams.WAVES_THREE
+    scale = WAVE_HEIGHT_MAX / max(abs(amp) for amp, *_rest in base)
+    return tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in base)
 
 
 class HanagaeSession:
@@ -231,13 +253,17 @@ class WolmidoSession:
 def apply_controls(session, state):
     """파도 높이·배 속도·날씨를 지금 시뮬레이션에 바로 반영한다. 창을 다시 열지 않는다."""
     _apply_wave_height(session, state.get('wave_height', 0.0))
-    _apply_boat_speed(session, state.get('boat_speed', 1.5))
+    _apply_boat_speed(session, state.get('boat_speed', BOAT_SPEED_DEFAULT))
     return _apply_weather(session, state.get('weather', session.setup.weather))
 
 
 def _apply_wave_height(session, meters):
     """가장 큰 물결의 평균 대비 높이 [m]. 0이면 수면이 평평하다."""
-    meters = max(0.0, float(meters))
+    meters = float(np.clip(meters, 0.0, WAVE_HEIGHT_MAX))
+    # 매 프레임 불린다. 값이 같으면 건너뛴다 (Sea는 배율을 바꿀 때마다 진폭 캐시를 비워 느려진다).
+    if getattr(session, '_wave_height', None) == meters:
+        return
+    session._wave_height = meters
     for part in session.world.parts:
         if getattr(part, 'waves', None) is None:
             continue
@@ -251,7 +277,7 @@ def _scale_part_waves(part, meters):
         waves = part.waves
         if isinstance(waves, Sea):
             peak = float(np.max(np.abs(waves.groups[0][1]))) if waves.groups[0][1].size else 0.2
-            part._wave_base = ('sea', None, peak or 0.2)
+            part._wave_base = ('sea', waves, peak or 0.2)
         elif waves:
             peak = max(abs(amp) for amp, *_rest in waves) or 0.2
             part._wave_base = ('tuple', tuple(waves), peak)
@@ -262,29 +288,45 @@ def _scale_part_waves(part, meters):
         base = part._wave_base
     kind, data, peak = base
     scale = 0.0 if peak <= 0 else meters / peak
-    if kind == 'sea':
-        part.waves.scaled(scale)
+    if scale <= 0:
+        # 높이 0이면 파도 계산 자체를 뺀다. 진폭 0인 바다도 부력 복셀마다 반사파까지 계산해 하나개가 두 배 느렸다.
+        # 해안 물보라(WaveImpact)는 바다 객체를 따로 들고 있으므로 진폭을 0으로 맞춰 둔다.
+        if kind == 'sea':
+            data.scaled(0.0)
+        part.waves = ()
+    elif kind == 'sea':
+        part.waves = data.scaled(scale)
     else:
         part.waves = tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in data)
 
 
 def _apply_boat_speed(session, speed):
-    """자동 항해 최고 속도 [m/s]."""
-    from dataclasses import replace
-    speed = float(np.clip(speed, 0.2, 3.0))
+    """슬라이더 배 속도 [m/s]. 하나개는 사람 쪽으로 가는 항해 속도, 월미도는 사람을 끌고 오는 견인 속도다.
+
+    실제 속도는 추진기 힘이 정한다. 하나개 잔잔한 물에서 약 4 m/s가 한계이고(config.Thruster),
+    월미도 견인은 사람을 끄는 저항 때문에 그보다 훨씬 느리다.
+    """
+    speed = float(np.clip(speed, BOAT_SPEED_MIN, BOAT_SPEED_MAX))
     sortie = getattr(session, 'sortie', None)
     if sortie is not None:
-        sortie.settings = replace(
-            sortie.settings, approach=replace(sortie.settings.approach, max_speed=speed))
+        # 기본 제어 힘(60 N)으로는 슬라이더를 올려도 약 2.4 m/s에서 멈췄다 → 항해 중에는 추진기 두 대의 힘을 다 쓴다.
+        # 목표 속도에 가까우면 힘이 작아지므로 느린 설정에서는 전과 같이 움직인다.
+        approach = replace(sortie.settings.approach, max_speed=speed,
+                           max_force=max(sortie.settings.approach.max_force, 2 * config.Thruster.MAX_FORWARD))
+        sortie.settings = replace(sortie.settings, approach=approach)
         if sortie.controller is not None:
-            sortie.controller.settings = replace(sortie.controller.settings, max_speed=speed)
+            sortie.controller.settings = replace(sortie.controller.settings, max_speed=speed,
+                                                 max_force=approach.max_force)
         return
     mission = getattr(session, 'mission', None)
     if mission is None:
         return
     mission.settings = replace(mission.settings, tow_speed=speed)
+    # 견인 단계에서만 바꾼다. 접근·후진 정렬 같은 정밀 단계까지 덮어쓰면 슬라이더를 올렸을 때 배를 대는 동작이 흔들린다.
+    from sim.world.launch_mission import LaunchStage
     controller = getattr(mission, 'controller', None)
-    if controller is not None and getattr(controller, 'settings', None) is not None:
+    if (getattr(mission, 'stage', None) == LaunchStage.TOW and controller is not None
+            and getattr(controller, 'settings', None) is not None):
         controller.settings = replace(controller.settings, max_speed=speed)
 
 
@@ -352,7 +394,7 @@ def run_with_panel(setup, args):
         while not state['quit']:
             _arm_interrupt()
             session = open_session(current, args)
-            print(f'맵 {session.title}: 파도 {"on" if current.waves else "off"}')
+            print(f'맵 {session.title}: 파도 {state.get("wave_height", 0.0):.2f} m')
             nxt = run_viewer(session, root, state)
             if nxt is None:
                 break
@@ -668,8 +710,8 @@ def _build_panel(root, state):
 
     state.setdefault('paused', False)
     state.setdefault('reset', False)
-    state.setdefault('wave_height', 0.2 if setup.waves else 0.0)
-    state.setdefault('boat_speed', 1.5)
+    state.setdefault('wave_height', WAVE_HEIGHT_ON if setup.waves else 0.0)
+    state.setdefault('boat_speed', BOAT_SPEED_DEFAULT)
     state.setdefault('weather', setup.weather)
     status = tk.Label(root, text='지금', anchor='w', bg='#efeae2')
     status.pack(fill='x', padx=12, pady=(10, 0))
@@ -697,10 +739,29 @@ def _build_panel(root, state):
         _hover(scale, help_text)
         return variable
 
-    slider('파도 높이  0–1.5 m', 'wave_height', 0.0, 1.5, 0.05,
-           '수면이 평균보다 올라가는 높이입니다. 0이면 잔잔하고, 올릴수록 물결이 커집니다.')
-    slider('배 속도  0.2–3 m/s', 'boat_speed', 0.2, 3.0, 0.1,
-           '배가 사람 쪽으로 가는 최고 속도입니다. 바로 반영되고, 창을 다시 열지 않습니다.')
+    wave_height = slider(f'파도 높이  0–{WAVE_HEIGHT_MAX:g} m', 'wave_height', 0.0, WAVE_HEIGHT_MAX, 0.05,
+                         '수면이 평균보다 올라가는 높이입니다. 0이면 잔잔하고, 올릴수록 물결이 커집니다. '
+                         '모든 맵에 바로 반영되고, 창을 다시 열지 않습니다.')
+    slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s', 'boat_speed', BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.1,
+           '배가 사람 쪽으로 가는 최고 속도입니다. 바로 반영되고, 창을 다시 열지 않습니다. '
+           '추진기 힘에 한계가 있어 실제 속도는 약 4 m/s에서 더 오르지 않습니다.')
+
+    def sync_wave_choice(*_args):
+        """슬라이더를 움직이면 잔잔·출렁임 표시도 따라간다."""
+        # trace는 나중에 단 것부터 불리므로 state가 아니라 슬라이더 변수에서 읽는다
+        shown = 'on' if wave_height.get() > 0 else 'off'
+        if picks['waves'].get() != shown:
+            picks['waves'].set(shown)
+            refresh()
+
+    def pick_waves(value):
+        """잔잔이면 파도 높이 0, 출렁임이면 0일 때만 기본 높이로 올린다. 창은 다시 열지 않는다."""
+        if value == 'off':
+            wave_height.set(0.0)
+        elif wave_height.get() <= 0:
+            wave_height.set(WAVE_HEIGHT_ON)
+
+    wave_height.trace_add('write', sync_wave_choice)
     weather_row = tk.Frame(root, bg='#efeae2')
     weather_caption = tk.Label(weather_row, text='날씨', anchor='w', bg='#efeae2')
     weather_caption.pack(fill='x', padx=12, pady=(8, 2))
@@ -740,9 +801,9 @@ def _build_panel(root, state):
         ('wolmido', '월미도', '산책로의 사람이 익수자를 보고 모래 위 배를 물에 띄운 뒤 구조를 시작합니다. 물때는 이 맵을 고른 뒤에 아래에 나옵니다.'),
     )).pack(fill='x')
     group('파도', 'waves', (
-        ('off', '잔잔', '수면이 평평합니다. 해안이나 바위에 철썩이지 않습니다.'),
-        ('on', '출렁임', '수면이 움직입니다. 하나개에서는 모래와 돌섬에 닿으면 물보라가 납니다.'),
-    )).pack(fill='x')
+        ('off', '잔잔', '파도 높이를 0으로 둡니다. 수면이 평평하고 해안이나 바위에 철썩이지 않습니다.'),
+        ('on', '출렁임', f'파도 높이를 {WAVE_HEIGHT_ON:g} m로 올립니다. 하나개에서는 모래와 돌섬에 닿으면 물보라가 납니다.'),
+    ), on_pick=pick_waves).pack(fill='x')
     extra = [
         group('물때', 'tide', (
             ('high', '만조', '월미도만. 물이 방파제 높이까지 차 있습니다.'),
@@ -751,6 +812,11 @@ def _build_panel(root, state):
     ]
     state['extra'] = extra
     refresh()
+
+
+def _scene(setup):
+    """창을 다시 열어야 하는 설정만. 파도(잔잔·출렁임)는 슬라이더로 바로 바뀌므로 뺀다."""
+    return replace(setup, waves=False)
 
 
 def run_viewer(session, root, state):
@@ -799,7 +865,7 @@ def _drive_viewer(viewer, session, root, state, world):
             state['reset'] = False
             state['paused'] = False
             return session.setup
-        if state['setup'] != session.setup:
+        if _scene(state['setup']) != _scene(session.setup):
             return state['setup']
         started = time.monotonic()
         # 물리와 화면 갱신을 나눠 잠가서, 그 사이에 휠·드래그가 들어온다.
@@ -822,7 +888,8 @@ def _drive_viewer(viewer, session, root, state, world):
             viewer.update_hfield(hfield_id)
         if texture is not None:
             viewer.update_texture(texture)
-        waves = f"wave {state.get('wave_height', 0):.2f}m  boat {state.get('boat_speed', 1.5):.1f}m/s  {state.get('weather', 'clear')}"
+        waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {state.get('boat_speed', BOAT_SPEED_DEFAULT):.1f}m/s"
+                 f"  {state.get('weather', 'clear')}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'
         viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
                            f'{session.title}   {waves}{sky}\n{session.lines()}', '')])
