@@ -29,7 +29,7 @@ import numpy as np
 
 from sim import config
 
-KEYPOINTS = ("head", "torso", "hand_l", "hand_r")
+KEYPOINTS = ("head", "torso", "hand_l", "hand_r", "arm_l", "arm_r")
 # 몸 방향을 맞출 때 쓰는 부위 (몸통·목·다리). 팔은 벌리거나 휘저어 방향을 흐리므로 뺀다
 AXIS_PART_WORDS = ("neck", "leg", "shin", "foot")
 
@@ -44,6 +44,13 @@ def _axis_geoms(model, root):
         name = model.geom(g).name or ""
         if g == torso or any(word in name for word in AXIS_PART_WORDS):
             keep.append(g)
+    return np.asarray(keep, int)
+
+
+def _arm_geoms(model, root, side):
+    """팔 관절점으로 보는 geom 번호 (그 쪽 위팔·아래팔: 이름이 arm_{side} 로 끝나는 사람 geom)."""
+    keep = [g for g in range(model.ngeom)
+            if model.body_rootid[model.geom_bodyid[g]] == root and (model.geom(g).name or "").endswith(f"arm_{side}")]
     return np.asarray(keep, int)
 
 
@@ -287,8 +294,9 @@ class TruthPersonDetector:
     빠진 사람 / 수영하는 사람 구분(자세 추정)이 필요해진다.
 
     관절점 (화소, 보임 여부): 그 부위 geom 의 보이는 화소 가운데. 안 보이면 보임 = False
-      head 머리, torso 몸통, hand_l/_r 손 모양 geom
+      head 머리, torso 몸통, hand_l/_r 손 모양 geom, arm_l/_r 그 쪽 위팔·아래팔
       (물에 뜬 사람은 손이 수면 아래라 보통 안 보인다 → PersonCamera 가 머리와 몸 방향으로 추정)
+      좌우 팔을 따로 아는 것은 학습한 자세 추정(어깨·팔꿈치 관절점)과 같은 수준이다.
     몸 방향용 화소(body_rows/cols): 몸통·목·다리 (팔 뺌).
     """
 
@@ -307,6 +315,9 @@ class TruthPersonDetector:
             geom = _hand_geoms(model, side)
             if geom is not None:
                 self._parts[f"hand_{side}"] = geom
+            arm = _arm_geoms(model, root, side)
+            if len(arm):
+                self._parts[f"arm_{side}"] = arm
         self._axis = np.zeros(model.ngeom, bool)
         self._axis[_axis_geoms(model, root)] = True
 
@@ -329,7 +340,7 @@ class TruthPersonDetector:
         body_rows, body_cols = np.nonzero(body)
         keypoints, parts = {}, {}
         for name, geom in self._parts.items():
-            part = geoms & (ids == geom)
+            part = geoms & np.isin(ids, geom)
             r, c = np.nonzero(part)
             if len(r):
                 keypoints[name] = (float(c.mean()) + .5, float(r.mean()) + .5, True)
@@ -401,6 +412,13 @@ class BodyPrior:
                 continue
             self.hand_radius[name] = float(np.mean(model.geom_size[geom][:2]))
             self.grip_offsets[name] = self.points[name][:2] - local(data.geom_xpos[geom])[:2]
+        # 팔 방향: 머리 가운데 → 그 쪽 팔 geom 들 가운데의 수평 각 (몸통·다리가 물에 잠겨 안 보일 때 몸 방향)
+        self.arm_angles = {}
+        for side in ("l", "r"):
+            arm = _arm_geoms(model, model.body_rootid[body], side)
+            if len(arm):
+                offset = local(data.geom_xpos[arm].mean(0))[:2] - self.points["head"][:2]
+                self.arm_angles[f"arm_{side}"] = math.atan2(offset[1], offset[0])
         self._yaws = np.radians(np.arange(0.0, 360.0, yaw_step_deg))
 
     @staticmethod
@@ -448,6 +466,27 @@ class BodyPrior:
         best = coarse[int(np.argmin(self._score(rel, coarse)))]
         fine = best + np.radians(np.arange(-10.0, 10.5, 1.0))
         return float(fine[int(np.argmin(self._score(rel, fine)))])
+
+    def yaw_from_arms(self, head_center_xy, arms, min_offset=0.1):
+        """보이는 팔 점들 {arm_l/arm_r: 월드 xy} 과 머리 가운데로 몸 yaw [rad]. 쓸 팔이 없으면 None.
+
+        서서 허우적대는 사람(하나개)은 몸통·다리가 물에 잠겨 fit_yaw 할 점이 없고 머리·팔만 보인다 (2026-12-02 측정:
+        보이는 사람 화소의 약 10 % 가 팔). 왼팔·오른팔을 따로 알아서 좌우가 뒤바뀌지 않는다.
+        팔 점이 머리에서 min_offset [m] 보다 가까우면 방향이 흔들려 안 쓴다. 두 팔이면 단위 벡터로 평균.
+        """
+        vectors = []
+        for name, point in arms.items():
+            if name not in self.arm_angles:
+                continue
+            offset = np.asarray(point, float)[:2] - np.asarray(head_center_xy, float)
+            if np.linalg.norm(offset) < min_offset:
+                continue
+            yaw = math.atan2(offset[1], offset[0]) - self.arm_angles[name]
+            vectors.append((math.cos(yaw), math.sin(yaw)))
+        if not vectors:
+            return None
+        x, y = np.mean(vectors, axis=0)
+        return math.atan2(y, x)
 
     def place(self, name, head_center_xy, yaw):
         """머리 가운데 (월드 xy) 와 몸 yaw 로 관절점 name 의 월드 xy."""
@@ -677,7 +716,11 @@ class PersonCamera:
         rows = detection.rows if detection.body_rows is None else detection.body_rows
         cols = detection.cols if detection.body_cols is None else detection.body_cols
         body = self.stereo.cloud(depth, pose, rows, cols)
-        yaw = self.prior.fit_yaw(self.prior.head_center(head[:2], pose.position), body[:, :2])
+        head_center = self.prior.head_center(head[:2], pose.position)
+        yaw = self.prior.fit_yaw(head_center, body[:, :2])
+        if yaw is None:   # 몸통·다리가 안 보이면 (물에 잠김) 머리 → 왼팔·오른팔 방향으로
+            arms = {name: point[:2] for name, point in self.seen_points.items() if name.startswith("arm_")}
+            yaw = self.prior.yaw_from_arms(head_center, arms)
         if yaw is None:
             return
         vector = np.array([math.cos(yaw), math.sin(yaw)])

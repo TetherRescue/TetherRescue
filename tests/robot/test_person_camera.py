@@ -106,6 +106,33 @@ def test_body_prior_places_hand_exactly_from_true_head_and_yaw():
     assert prior.place('hand_l', head, yaw) == pytest.approx(_hand(mission), abs=1e-6)
 
 
+@tube_only
+@needs_camera
+def test_body_yaw_from_arms_when_torso_and_legs_are_under_water():
+    """몸통·다리가 안 보여도 (하나개 서서 허우적대는 사람) 머리 → 왼팔·오른팔 방향으로 몸 yaw 를 찾는다."""
+    from sim.robot.person_camera import _arm_geoms
+    mission = build_launch_mission(start=(10., 3.))
+    world = mission.world
+    prior = BodyPrior(world)
+    model, data = world.model, world.data
+    body = model.body(config.Names.HUMAN_BODY).id
+    rotation = data.xmat[body].reshape(3, 3)
+    yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+    head = data.geom_xpos[model.geom(config.Names.HUMAN_HEAD_GEOM).id, :2]
+    arms = {f'arm_{side}': data.geom_xpos[_arm_geoms(model, model.body_rootid[body], side)].mean(0)[:2]
+            for side in ('l', 'r')}
+    for turn in (0., 1.2, -2.5):   # 사람을 머리 둘레로 turn 만큼 더 돌린 것처럼
+        c, s = math.cos(turn), math.sin(turn)
+        turned = {name: head + np.array([[c, -s], [s, c]]) @ (point - head) for name, point in arms.items()}
+        found = prior.yaw_from_arms(head, turned)
+        assert math.cos(found - (yaw + turn)) == pytest.approx(1., abs=1e-6)
+        # 한 팔만 보여도 같고, 좌우를 바꾸면 다른 방향 (뒤바뀌지 않는다)
+        assert math.cos(prior.yaw_from_arms(head, {'arm_l': turned['arm_l']}) - (yaw + turn)) == pytest.approx(1., abs=1e-6)
+    swapped = prior.yaw_from_arms(head, {'arm_l': arms['arm_r']})
+    assert math.cos(swapped - yaw) < 0.
+    assert prior.yaw_from_arms(head, {}) is None
+
+
 def test_tracker_keeps_moving_estimate_when_measurements_stop():
     tracker = PersonTracker(PersonCameraSettings(measure_sigma=.01))
     for k in range(30):

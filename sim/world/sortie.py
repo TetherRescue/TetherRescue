@@ -88,9 +88,10 @@ class SortieSettings:
     #   초당 5번 그린다 (10번이면 WSL 에서 눈에 띄게 느려진다)
     person_camera: PersonCameraSettings = field(default_factory=lambda: PersonCameraSettings(update_hz=5.0))
     # 발사 조준: 'camera' = 회전대 카메라로 추정한 손, 'truth' = 손 위치 정답 (카메라는 화면용으로만 돈다)
-    #   기본 'truth' (2026-12-02 측정): 'camera' 는 구명환이 머리 옆에 떨어져도 잡는 손과 0.45 m 넘게 떨어져
-    #   잡기 20 초 시간 초과로 실패했다 (손 추정 오차, 남은 과제)
-    aim: str = 'truth'
+    #   기본 'camera' (2026-12-02 측정): 서서 허우적대는 사람은 머리·팔만 물 위라 머리 → 왼팔·오른팔 방향으로
+    #   몸 방향을 잡는다 (person_camera.BodyPrior.yaw_from_arms). 하나개 40·60·120·200 m 잔잔, 40·120·200 m 파도 0.2 m
+    #   모두 COMPLETE. 구명환이 떨어진 곳 → 손: 잔잔 0.15~0.19 m, 파도 0.69~1.36 m (파도에 밀려 와서 잡음)
+    aim: str = 'camera'
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
