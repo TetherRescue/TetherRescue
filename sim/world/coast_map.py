@@ -263,7 +263,36 @@ def _set_boat_pose(world, robot, position, yaw):
     world.data.qpos[address:address + 3] = position
     world.data.qpos[address + 3:address + 7] = quat
     world.data.qvel[:] = 0
+    carry_loaded_ring(world.model, world.data, robot, initial=True)
     mujoco.mj_forward(world.model, world.data)
+
+
+def carry_loaded_ring(model, data, robot, *, initial=False):
+    """발사대에 실린 구명환을 배 자세 그대로 발사대 자리에 둔다 (배를 순간 이동·연출로 옮길 때).
+
+    weld 가 끌어오게 두면 배가 한 번에 크게 움직일 때 환이 튕긴다. 구명환이 없거나 이미 쏜 뒤면 아무것도 안 한다.
+    initial=True 면 리셋 자세(qpos0)도 같이 맞춘다.
+    """
+    from sim.config import Launcher as Cfg, Names
+
+    try:
+        joint = model.joint(Names.LIFEBUOY_FREE).id
+        eq = model.equality(Names.LAUNCHER_MOUNT_EQ).id
+    except KeyError:
+        return
+    if not data.eq_active[eq]:
+        return
+    boat = int(model.jnt_qposadr[robot.joint_id])
+    boat_pos, boat_quat = data.qpos[boat:boat + 3], data.qpos[boat + 3:boat + 7]
+    offset, quat = np.empty(3), np.empty(4)
+    mujoco.mju_rotVecQuat(offset, np.asarray(Cfg.MOUNT_B, dtype=float), boat_quat)
+    mujoco.mju_mulQuat(quat, boat_quat, np.asarray(Cfg.MOUNT_QUAT_B, dtype=float))
+    ring, dof = int(model.jnt_qposadr[joint]), int(model.jnt_dofadr[joint])
+    data.qpos[ring:ring + 3] = boat_pos + offset
+    data.qpos[ring + 3:ring + 7] = quat
+    data.qvel[dof:dof + 6] = 0.0   # 옮기는 동안 배 속도도 0 (연출·순간 이동)
+    if initial:
+        model.qpos0[ring:ring + 7] = data.qpos[ring:ring + 7]
 
 
 def hanagae_splash_sea():
@@ -278,8 +307,13 @@ def hanagae_splash_sea():
     return sea
 
 
-def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_RANGE, splash_sea=False):
-    """동쪽 육지 + 서쪽 바다에 배·익수자를 조립한다."""
+def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_RANGE, splash_sea=False,
+                        rescue_kit=None):
+    """동쪽 육지 + 서쪽 바다에 배·익수자를 조립한다.
+
+    rescue_kit: LaunchSettings 를 주면 구조 장비(윈치 달린 배, 발사대에 실린 구명환, 줄, 사람 잡기)를 함께 싣는다
+      (2026-12-02 동경, 하나개 발사·견인). world.parts 에서 Launcher·HumanGrasp·Tether 로 찾는다.
+    """
     from sim.robot.robot import Robot
     from sim.water.water import Water, wave_amplitude
     from sim.world.victim import make_victim
@@ -291,17 +325,29 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
         waves = hanagae_splash_sea()
     position, yaw = land_boat_pose() if boat_on_land else water_launch_pose()
     # Water의 50m 기본 평면은 끈다. 잔잔하면 맵이 넓은 수면 판을, 파도가 있으면 Water가 배 주변 패치와 평평한 둘레를 한 겹으로 그린다.
+    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if rescue_kit is not None else [])
     water = Water(waves=waves, surface_visual=False, wave_visual=True, sea_bounds=SEA_BOUNDS, sea_rgba=SEA_RGBA,
-                  floating_bodies=[config.Names.HUMAN_BODY])
+                  floating_bodies=floating)
     if splash_sea:
         from sim.world.wave_impact import WaveImpact
         water.impact = WaveImpact(waves)
-    robot = Robot(surface_height=water.wave_height, position=position)
-    # 익수자는 해안(동쪽)을 본다. 구명환은 아직 없으므로 발버둥만 켠다.
+    robot = Robot(surface_height=water.wave_height, position=position, winch=rescue_kit is not None)
+    # 익수자는 해안(동쪽)을 본다. 구조 장비가 없으면 발버둥만 켠다.
     victim_xy = victim_spawn_position(range_m=victim_range)
-    human, victim = make_victim(victim_xy[:2], 0.0)
+    kit = []
+    grasp = None
+    if rescue_kit is not None:
+        from sim.robot.launcher import Launcher
+        from sim.world.grasp import GraspSettings, HumanGrasp
+        from sim.world.lifebuoy import Lifebuoy
+        from sim.world.tether import Tether
+        grasp = HumanGrasp(settings=GraspSettings(max_distance=rescue_kit.reach,
+                                                  max_relative_speed=rescue_kit.grab_relative_speed))
+        kit = [Lifebuoy(grip_sites=True), Tether(enabled=True, attached=True), grasp,
+               Launcher(ring_site=grasp.ring_name)]
+    human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp)
     coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height)
-    parts = [water, coast, robot, human, victim]
+    parts = [water, coast, robot, human, *kit, victim]
     if boat_on_land:
         from sim.world.shore_call import hanagae_shore_call
         parts.append(hanagae_shore_call(victim_xy[:2]))

@@ -41,7 +41,7 @@ def test_sortie_reaches_short_range_victim_gps():
                                 position_tolerance=4.0, reapproach_radius=6.0,
                                 arrival_hold_seconds=.5)
     sortie = RescueSortie(settings=SortieSettings(
-        launch_delay=.05, launch_hold=.05, victim_range=25., approach=approach))
+        launch_delay=.05, launch_hold=.05, victim_range=25., approach=approach, rescue=False))
     for _ in range(80000):
         sortie.step()
         if sortie.arrived:
@@ -49,3 +49,39 @@ def test_sortie_reaches_short_range_victim_gps():
         assert np.isfinite(sortie.world.data.qpos).all()
     assert sortie.arrived
     assert sortie.readings()['distance_to_gps'] <= 4.0 + 1e-6
+
+
+def test_ring_stays_loaded_while_passerby_carries_the_boat():
+    # 연출 동안 배는 사람이 옮긴다 (순간 이동). 실린 구명환이 발사대 자리를 따라가야 한다 (안 그러면 weld 가 튕긴다)
+    from sim import config
+    sortie = RescueSortie(settings=SortieSettings(launch_delay=.2, launch_hold=.1, victim_range=30.))
+    model, data = sortie.world.model, sortie.world.data
+    ring = model.body(config.Names.LIFEBUOY_BODY).id
+
+    def ring_offset():
+        offset = np.empty(3)
+        mujoco.mju_rotVecQuat(offset, np.asarray(config.Launcher.MOUNT_B, float), data.xquat[sortie.robot.body_id])
+        return float(np.linalg.norm(data.xpos[ring] - (data.xpos[sortie.robot.body_id] + offset)))
+
+    assert ring_offset() < .01
+    worst = 0.
+    while sortie.stage == SortieStage.STOWED:
+        sortie.step()
+        worst = max(worst, ring_offset())
+    assert worst < .05
+    assert not data.warning.number.any()
+
+
+def test_short_range_sortie_launches_ring_and_tows_to_shallow_water():
+    from sim.world.sortie import TOW_END_DEPTH, x_at_depth
+    sortie = RescueSortie(settings=SortieSettings(launch_delay=.05, launch_hold=.05, victim_range=40.),
+                          skip_intro=True)
+    data = sortie.world.data
+    while data.time < 200. and not sortie.done:
+        sortie.step()
+        assert np.isfinite(data.qpos).all()
+    assert sortie.stage == SortieStage.COMPLETE, sortie.readings()
+    state = sortie.readings()
+    assert state['held']
+    # 사람은 물 깊이 TOW_END_DEPTH 근처까지 해안 쪽으로 끌려왔다
+    assert state['victim_xy'][0] > x_at_depth(TOW_END_DEPTH) - 5.

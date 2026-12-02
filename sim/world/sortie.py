@@ -1,4 +1,8 @@
-"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 자동 표기 → 항해."""
+"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 자동 표기 → 항해 → 구명환 발사·견인.
+
+2026-12-02 동경: 도착 뒤 월미도와 같은 발사 구조(LaunchMission: 접근 → 선미 정렬 → 발사 → 잡기 → 견인)를 잇는다.
+견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지. 견인 중에도 배 카메라로 암초를 돌아간다.
+"""
 
 from dataclasses import dataclass, field
 from enum import Enum
@@ -6,9 +10,13 @@ import math
 
 import numpy as np
 
+from sim import config
+from sim.robot.obstacle import AvoidSettings
+from sim.robot.person_camera import PersonCamera, PersonCameraSettings
 from sim.robot.phase_manager import ApproachSettings, PhaseManager
 from sim.world.coast_map import (
-    SHORE_X, VICTIM_RANGE, build_hanagae_world, water_launch_pose, _set_boat_pose,
+    FLAT_WIDTH, SHORE_X, VICTIM_RANGE, build_hanagae_world, carry_loaded_ring, sand_toe_z, sand_top_xz,
+    water_launch_pose, _set_boat_pose,
 )
 from sim.world.shore_call import ShoreCall
 
@@ -17,12 +25,38 @@ class SortieStage(str, Enum):
     STOWED = 'STOWED'          # 지상에 대기
     LAUNCHING = 'LAUNCHING'    # 사람이 배를 물에 띄움
     TRANSIT = 'TRANSIT'        # GPS 목표로 항해
-    ARRIVED = 'ARRIVED'        # 익수자 근처 도착
+    ARRIVED = 'ARRIVED'        # 익수자 근처 도착 (구조 장비가 없으면 여기서 끝)
+    RESCUE = 'RESCUE'          # 발사 구조 (LaunchMission: 접근·정렬 → 발사 → 잡기 → 견인)
+    COMPLETE = 'COMPLETE'      # 얕은 물까지 견인 완료
+    FAILED = 'FAILED'          # 구조 실패 (watchdog)
+
+
+# 견인 끝 = 사람 위치 물 깊이 [m] (월미도 BEACH_TOW_END_DEPTH 와 같게, 2026-11-29 팀 결정)
+TOW_END_DEPTH = 1.2
+# 견인 속도 기본값 [m/s] (월미도와 같게). run_sim 배 속도 슬라이더가 견인 중에는 이 값을 바꾼다
+TOW_SPEED = .7
+
+
+def x_at_depth(depth):
+    """하나개 모래 경사에서 물 깊이가 depth [m] 인 x (모래 윗면은 x 에 대해 직선)."""
+    x_top, z_top = sand_top_xz()
+    x_toe, z_toe = SHORE_X - FLAT_WIDTH, sand_toe_z()
+    z = config.WaterParams.SURFACE_Z - depth
+    if not z_toe <= z <= z_top:
+        raise ValueError(f'물 깊이 {depth} m 는 모래 경사 밖입니다.')
+    return x_top + (z - z_top) / (z_toe - z_top) * (x_toe - x_top)
+
+
+# 항해 최고 속도 [m/s] = U-Safe 공식 최고 속도 15 km/h (config.Thruster 추력을 이 속도에 맞춤).
+#   2026-12-02 동경: 1.5 m/s(5.4 km/h) 는 너무 느렸다. 실측 잔잔한 물 최고 약 3.9 m/s.
+CRUISE_SPEED = 15 / 3.6
 
 
 def _long_range_approach():
     return ApproachSettings(
-        max_speed=1.5,
+        max_speed=CRUISE_SPEED,
+        # 기본 제어 힘 60 N 으로는 약 2.4 m/s 에서 멈춘다 → 추진기 두 대의 힘을 다 쓴다
+        max_force=2 * config.Thruster.MAX_FORWARD,
         distance_gain=.25,
         capture_radius=3.0,
         position_tolerance=5.0,
@@ -40,6 +74,23 @@ class SortieSettings:
     launch_hold: float = 1.0        # 출항 후 GPS 찍기 전 수면 안정 [s]
     victim_range: float = VICTIM_RANGE
     approach: ApproachSettings = field(default_factory=_long_range_approach)
+    # 암초를 돌아갈 때도 감속하지 않는다 (full_speed)
+    avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(full_speed=True))
+    # 도착 뒤 구명환 발사·견인까지 한다. False 면 구조 장비 없이 도착에서 끝난다
+    rescue: bool = True
+    # 익수자 GPS 까지 이 거리 [m] 안에 들어오면 발사 구조로 넘긴다. 구조 접근은 사람 둘레 경로(반지름 4.5 m)
+    #   밖에서 시작해야 해서, 항해 도착(5 m 안 정지)까지 기다리지 않는다
+    rescue_range: float = 12.0
+    # 견인 중 암초 돌아가기. 사람이 줄 끝에서 안쪽으로 따라오므로 항해(1.6 m)보다 넓게 비켜 간다 [시험값]
+    #   견인은 약 0.5 m/s 라 0.5 초에 25 cm 움직인다 → 초당 2번만 본다 (10번이면 계산 시간의 약 1/3 이 카메라)
+    tow_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(clearance=4.0, scan_hz=2.0))
+    # 사람 추적 회전대 카메라 (person_camera.py). 항해 시작부터 GPS 쪽을 보고, 찾으면 계속 따라 고개를 돌린다.
+    #   초당 5번 그린다 (10번이면 WSL 에서 눈에 띄게 느려진다)
+    person_camera: PersonCameraSettings = field(default_factory=lambda: PersonCameraSettings(update_hz=5.0))
+    # 발사 조준: 'camera' = 회전대 카메라로 추정한 손, 'truth' = 손 위치 정답 (카메라는 화면용으로만 돈다)
+    #   기본 'truth' (2026-12-02 측정): 'camera' 는 구명환이 머리 옆에 떨어져도 잡는 손과 0.45 m 넘게 떨어져
+    #   잡기 20 초 시간 초과로 실패했다 (손 추정 오차, 남은 과제)
+    aim: str = 'truth'
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
@@ -48,19 +99,31 @@ class SortieSettings:
             raise ValueError('launch_hold는 0 이상이어야 합니다.')
         if not math.isfinite(self.victim_range) or self.victim_range <= 0:
             raise ValueError('victim_range는 유한한 양수여야 합니다.')
+        if self.aim not in ('camera', 'truth'):
+            raise ValueError("aim은 'camera' 또는 'truth'입니다.")
+        if not isinstance(self.rescue, bool):
+            raise ValueError('rescue는 True/False여야 합니다.')
+        if not math.isfinite(self.rescue_range) or self.rescue_range <= 6.0:
+            raise ValueError('rescue_range는 6 m보다 커야 합니다 (사람 둘레 접근 경로 밖에서 넘긴다).')
 
 
 class RescueSortie:
     """전체 틀의 한 에피소드. GPS 입력은 생략하고 익수자 좌표를 자동으로 찍는다."""
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
+        from sim.world.launch_mission import LaunchSettings
+
         self.settings = SortieSettings() if settings is None else settings
+        self.launch = LaunchSettings() if self.settings.rescue else None
         self.world, self.robot, self.water, self.human = build_hanagae_world(
             waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
-            splash_sea=splash_sea)
+            splash_sea=splash_sea, rescue_kit=self.launch)
         self.stage = SortieStage.STOWED
         self.gps_fix = None
         self.controller = None
+        self.mission = None
+        self.person_camera = None   # 항해 시작 때 켠다
+        self.tow_goal = None   # 견인할 거리 [m] (구조 시작 때 정함)
         self.shore = next((part for part in self.world.parts if isinstance(part, ShoreCall)), None)
         if self.shore is None:
             raise RuntimeError('육지 출항에는 발견 연출이 필요합니다.')
@@ -72,7 +135,15 @@ class RescueSortie:
 
     @property
     def arrived(self):
-        return self.stage == SortieStage.ARRIVED
+        """익수자 GPS 에 도착했는지 (그 뒤 구조 단계 포함)."""
+        return self.stage in (SortieStage.ARRIVED, SortieStage.RESCUE, SortieStage.COMPLETE, SortieStage.FAILED)
+
+    @property
+    def done(self):
+        """에피소드가 끝났는지: 구조를 하면 완료·실패, 안 하면 도착."""
+        if not self.settings.rescue:
+            return self.stage == SortieStage.ARRIVED
+        return self.stage in (SortieStage.COMPLETE, SortieStage.FAILED)
 
     def readings(self):
         boat = self.world.data.xpos[self.robot.body_id]
@@ -86,12 +157,20 @@ class RescueSortie:
             nav = self.controller.readings()
             state.update(distance_to_gps=nav['distance'], phase=nav['phase'],
                          forward=nav['forward'], steering=nav['steering'])
+        if self.mission is not None:
+            rescue = self.mission.readings()
+            state.update(rescue_phase=(self.mission.failure.code.value if self.mission.failed
+                                       else 'COMPLETE' if self.mission.arrived else rescue['phase']),
+                         tow_progress=rescue['tow_progress'], tow_goal=self.tow_goal,
+                         held=rescue['held'], tension=rescue['tension'])
         return state
 
     def step(self):
         world = self.world
         if self.stage == SortieStage.STOWED:
-            if self.shore.play_step(world, self.robot):
+            finished = self.shore.play_step(world, self.robot)
+            carry_loaded_ring(world.model, world.data, self.robot)   # 지나가던 사람이 옮기는 배에 실린 구명환
+            if finished:
                 self._launch()
             return True
 
@@ -106,12 +185,67 @@ class RescueSortie:
 
         if self.stage == SortieStage.TRANSIT:
             self.controller.step()
-            if self.controller.arrived:
+            self.person_camera.update(world.data)
+            if self.settings.rescue:
+                if self.controller.readings()['distance'] <= self.settings.rescue_range:
+                    self._start_rescue()
+            elif self.controller.arrived:
                 self.stage = SortieStage.ARRIVED
             return True
 
-        self.controller.step()
+        if self.stage == SortieStage.RESCUE:
+            self.mission.step()
+            if self.mission.person_camera is None:   # 정답 조준: 카메라는 화면용으로만 따라 돈다
+                self.person_camera.update(world.data)
+            if self.mission.failed:
+                self.stage = SortieStage.FAILED
+            elif self.mission.arrived:
+                self.stage = SortieStage.COMPLETE
+            return True
+
+        if self.stage == SortieStage.ARRIVED:
+            self.controller.step()
+            return True
+        # 완료·실패 뒤: 배는 멈추고 물리만 흐른다
+        from sim.world.world import advance_world
+        self.robot.set_command(0, 0)
+        advance_world(world)
         return True
+
+    def _start_rescue(self):
+        """도착한 자리에서 발사 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지."""
+        from sim.robot.launcher import Launcher
+        from sim.world.grasp import HumanGrasp
+        from sim.world.launch_mission import LaunchMission
+        from sim.world.rescue_mission import RescueMissionSettings
+        from sim.world.tether import Tether
+        from sim.world.watchdog import WatchdogSettings
+
+        parts = self.world.parts
+        find = lambda kind: next(part for part in parts if isinstance(part, kind))   # noqa: E731
+        victim_x = float(self.world.data.xpos[self.human.body_id, 0])
+        self.tow_goal = float(x_at_depth(TOW_END_DEPTH) - victim_x)
+        # 견인이 200 m 가까이 되므로 월미도(견인 100 초·전체 240 초)보다 넉넉히. [시험값]
+        watchdog = WatchdogSettings(attach_timeout=20., tow_timeout=600., mission_timeout=900.)
+        self.mission = LaunchMission(
+            self.world, self.robot, find(Launcher), find(HumanGrasp), find(Tether), tow_heading=0.,
+            settings=RescueMissionSettings(tow_distance=self.tow_goal, tow_speed=TOW_SPEED),
+            launch=self.launch, watchdog_settings=watchdog, tow_avoid=self.settings.tow_avoid,
+            person_camera=self.person_camera if self.settings.aim == 'camera' else None)
+        self.stage = SortieStage.RESCUE
+
+    def close(self):
+        """카메라 렌더러를 닫는다. 다음 에피소드 렌더러가 쓰이는 중에 늦게 지워지면 그 GL 자원을 지운다."""
+        cameras = [self.person_camera]
+        for controller in (self.controller, None if self.mission is None else self.mission.controller):
+            cameras.append(None if controller is None else controller.camera)
+        for camera in cameras:
+            if camera is not None:
+                camera.close()
+        self.person_camera = None
+        for controller in (self.controller, None if self.mission is None else self.mission.controller):
+            if controller is not None:
+                controller.camera = controller.memory = None
 
     def _skip_intro(self):
         """발견 연출 없이, 배가 이미 물가에 떠 있는 상태에서 시작한다."""
@@ -141,5 +275,9 @@ class RescueSortie:
         boat = self.world.data.xpos[self.robot.body_id, :2]
         heading = math.atan2(victim[1] - boat[1], victim[0] - boat[0])
         self.controller = PhaseManager(
-            self.world, self.robot, victim, target_heading=heading, settings=self.settings.approach)
+            self.world, self.robot, victim, target_heading=heading, settings=self.settings.approach,
+            avoid=self.settings.avoid)
+        if self.person_camera is None:
+            self.person_camera = PersonCamera(self.world, self.robot, settings=self.settings.person_camera,
+                                              initial_guess=victim)
         self.stage = SortieStage.TRANSIT

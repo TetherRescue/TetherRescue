@@ -85,9 +85,11 @@ class LaunchSettings:
 
 class LaunchMission:
     def __init__(self, world, robot, launcher, grasp, rope, *, tow_heading=0., settings=None, launch=None,
-                 watchdog_settings=None, person_camera=None):
+                 watchdog_settings=None, person_camera=None, tow_avoid=None):
         """person_camera: PersonCamera 를 주면 사람 손 위치를 정답 대신 카메라 추정으로 쓴다 (접근·발사 조준).
-        잡았는지·간격 판정은 그대로 물리 정답이다 (판정은 센서가 아니라 시뮬레이터 몫)."""
+        잡았는지·간격 판정은 그대로 물리 정답이다 (판정은 센서가 아니라 시뮬레이터 몫).
+        tow_avoid: AvoidSettings 를 주면 견인(TOW) 중에만 배 카메라로 고정 장애물을 돌아간다 (하나개 암초).
+          사람 둘레를 도는 접근·정렬 중에는 켜지 않는다 (갇힘 후진이 정밀 정렬을 방해할 수 있다)."""
         import mujoco
 
         if not robot.winch:
@@ -110,6 +112,7 @@ class LaunchMission:
                                           connection_gap=config.Launcher.STAGING_GAP - 1.)
         # 환은 배에 실려 있으므로 다가갈 기준은 사람 손, 선체 간격 검사 대상은 사람만
         self.person_camera = person_camera
+        self.tow_avoid = tow_avoid
         source = None if person_camera is None else self._camera_hand
         self.approach = RescueApproach(world, robot, tow_heading=tow_heading, settings=approach, navigation=navigation,
                                        target_site=grasp.hand_name, victim_bodies=(config.Names.HUMAN_BODY,),
@@ -176,6 +179,10 @@ class LaunchMission:
         if self.person_camera is not None:
             self.person_camera.reset()
         self.approach.reset()
+        if self.tow_avoid is not None and self.controller.camera is not None:
+            # 견인 때 붙인 장애물 카메라는 떼어 낸다 (접근·정렬 중에는 끈다)
+            self.controller.camera.close()
+            self.controller.camera = self.controller.memory = None
         self.stage = LaunchStage.APPROACH
         self.launch_time = self.landing = self.grab_time = None
         self._human_start = None
@@ -313,8 +320,19 @@ class LaunchMission:
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.launch.tow_speed_gain,
             capture_radius=tolerance, reapproach_radius=tolerance + self.launch.tow_reapproach_margin)
         self.controller.reset()
+        if self.tow_avoid is not None:
+            self._start_tow_avoidance()
         self._tow_recent.reset()
         self.stage = LaunchStage.TOW
+
+    def _start_tow_avoidance(self):
+        from sim.robot.obstacle import CameraObstacleSensor, ObstacleMemory
+
+        controller = self.controller
+        if controller.camera is None:
+            controller.camera = CameraObstacleSensor(self.world, self.robot, self.tow_avoid)
+            controller.memory = ObstacleMemory(self.tow_avoid.memory_seconds)
+        controller.memory.clear()
 
     def _step_active(self):
         import mujoco
