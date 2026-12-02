@@ -24,6 +24,10 @@ SHORE_SWASH = 0.35
 SHADOW_EDGE = 0.15    # 바위 바로 뒤 그늘 경계의 번짐 [m]
 SHADOW_BLUR = 0.35    # 멀어질수록 경계가 번지는 정도
 SHADOW_KEEP = 2.0     # 그늘이 유지되는 거리 = 이 값 x 바위 반폭 + 4 w0²/λ
+# 큰 격자 진폭 캐시에 남길 최대 개수 (가장 오래 안 쓴 것부터 버린다).
+# 화면 수면처럼 같은 격자를 되풀이하는 경우만 득이고, 부력 복셀처럼 매 스텝 자리가 바뀌는 점은
+# 다시 쓰이지 않는다. 제한이 없으면 하나개 출항에서 시뮬 1초당 약 30 MB씩 늘어 WSL 메모리가 바닥났다 (2026-12-01).
+STATIC_CACHE_MAX = 8
 
 
 class Sea:
@@ -173,8 +177,10 @@ class Sea:
         key = None
         if x.size > 1000:
             key = (gi, x.shape, float(x.flat[0]), float(x.flat[-1]), float(y.flat[0]), float(y.flat[-1]))
-            hit = getattr(self, '_cache', {}).get(key)
+            cache = self.__dict__.get('_cache', {})
+            hit = cache.pop(key, None)
             if hit is not None:
+                cache[key] = hit   # 맨 뒤로 = 방금 씀
                 return hit
         sh = (-1,) + (1,) * x.ndim
         amplitude = np.broadcast_to(amp.reshape(sh), (len(amp),) + x.shape)
@@ -185,7 +191,10 @@ class Sea:
         if self.shores:
             amplitude = amplitude * self._shore_factor(x, y)
         if key is not None:
-            self.__dict__.setdefault('_cache', {})[key] = amplitude
+            cache = self.__dict__.setdefault('_cache', {})
+            cache[key] = amplitude
+            while len(cache) > STATIC_CACHE_MAX:
+                del cache[next(iter(cache))]   # dict 는 넣은 순서 → 맨 앞이 가장 오래 안 쓴 것
         return amplitude
 
     def _sum(self, x, t, y, deriv):
