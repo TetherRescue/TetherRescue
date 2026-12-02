@@ -56,3 +56,19 @@ def test_wave_height_ignores_objects_that_only_look_like_a_sea():
 
     assert wave_height(0.0, 0.0, 0.0, _Fake()) == pytest.approx(
         wave_height(0.0, 0.0, 0.0, ((0.1, 8.0, 0.0, 0.0),)))
+
+
+def test_large_grid_cache_stays_bounded_and_still_hits():
+    """매 스텝 자리가 바뀌는 큰 점 묶음(부력 복셀)이 캐시를 끝없이 늘리지 않는다 (2026-12-01 하나개 메모리 누수)."""
+    from sim.water.sea import STATIC_CACHE_MAX
+
+    sea = Sea('team')
+    base = np.linspace(-5.0, 5.0, 2000)
+    for step in range(STATIC_CACHE_MAX * 5):          # 배가 움직이듯 매번 다른 자리
+        sea.eta(base + 0.01 * step, base, 0.1 * step)
+    assert 0 < len(sea._cache) <= STATIC_CACHE_MAX * len(sea.groups)
+    fixed = np.linspace(-3.0, 3.0, 1500)              # 화면 수면처럼 같은 격자 되풀이 → 캐시를 그대로 쓴다
+    first = sea.eta(fixed, fixed, 0.0)
+    kept = dict(sea._cache)
+    again = sea.eta(fixed, fixed, 0.0)
+    assert np.array_equal(first, again) and sea._cache.keys() == kept.keys()
