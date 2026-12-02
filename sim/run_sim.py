@@ -8,6 +8,7 @@
 
 import argparse
 from dataclasses import dataclass, replace
+import faulthandler
 import math
 import os
 import signal
@@ -32,6 +33,9 @@ WAVE_HEIGHT_ON = 0.2
 BOAT_SPEED_MIN = 0.2
 BOAT_SPEED_MAX = 10.0
 BOAT_SPEED_DEFAULT = 1.5
+# 창 닫힘 감시 [실제 s]. 화면 올리기는 평소 0.1초 안팎이라 이보다 오래 걸리면 창이 닫혀 영영 안 끝나는 것으로 본다.
+UPLOAD_TIMEOUT = 3.0
+CLOSE_TIMEOUT = 3.0    # 창을 닫은 뒤 정리를 기다리는 최대 시간
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,8 @@ def main():
     except Exception as error:
         parser.exit(1, f'화면을 열지 못했습니다: {error}\n'
                        f'DISPLAY={os.environ.get("DISPLAY")!r}, MUJOCO_GL={os.environ.get("MUJOCO_GL")!r}\n')
+    # 정상 종료. 파이썬 종료 정리(glfw.terminate)가 WSLg 에서 GLX 오류로 죽거나 멈출 때가 있어 바로 끝낸다.
+    _flush_and_exit(0)
 
 
 def open_session(setup, args):
@@ -825,12 +831,56 @@ def run_viewer(session, root, state):
     import mujoco.viewer
 
     world = session.world
-    with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
-        state['viewer'] = viewer
-        try:
-            return _drive_viewer(viewer, session, root, state, world)
-        finally:
-            state['viewer'] = None
+    try:
+        with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
+            state['viewer'] = viewer
+            try:
+                return _drive_viewer(viewer, session, root, state, world)
+            finally:
+                state['viewer'] = None
+                _watchdog(CLOSE_TIMEOUT)   # 창 정리(close)가 멈춰도 CLOSE_TIMEOUT 뒤에는 끝나게
+    finally:
+        faulthandler.cancel_dump_traceback_later()   # 정리가 끝났다 (설정 변경이면 새 창을 연다)
+
+
+_DEVNULL = None
+
+
+def _watchdog(seconds):
+    """seconds 안에 취소하지 않으면 프로세스를 끝내는 감시 타이머.
+
+    faulthandler 타이머는 파이썬 밖 C 스레드라, 메인 스레드가 GIL 을 쥔 채 멈춰도 동작한다.
+    (sim/robot/view_person_camera.py 와 같은 방식, e2c68d2)
+    """
+    global _DEVNULL
+    if _DEVNULL is None:
+        _DEVNULL = open(os.devnull, 'w')
+    faulthandler.dump_traceback_later(seconds, exit=True, file=_DEVNULL)
+
+
+def _guarded(viewer, upload, *args):
+    """화면 스레드를 기다리는 호출(update_mesh·update_hfield·update_texture·set_texts)을 안전하게 부른다.
+
+    이 호출들은 화면 스레드가 처리할 때까지 GIL 을 쥔 채 기다린다. WSL 은 화면을 CPU(llvmpipe)로 그려
+    한 번에 0.1초쯤 걸리는데, 그 사이 X 버튼으로 창이 닫히면 영영 안 끝나 설정 창까지 프로그램 전체가 멈췄다
+    (2026-12-01 재현: _drive_viewer 의 update_mesh 에서 멈춤). 창이 이미 닫혔으면 부르지 않고 False.
+    UPLOAD_TIMEOUT 안에 안 끝나면 감시 타이머가 프로세스를 끝낸다.
+    """
+    if not viewer.is_running():
+        return False
+    _watchdog(UPLOAD_TIMEOUT)
+    try:
+        upload(*args)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+    return True
+
+
+def _flush_and_exit(code):
+    import sys
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def _drive_viewer(viewer, session, root, state, world):
@@ -882,17 +932,19 @@ def _drive_viewer(viewer, session, root, state, world):
             mesh_id, hfield_id = session.sync_visuals(viewer)
         if state['quit']:
             return None
-        if mesh_id is not None:
-            viewer.update_mesh(mesh_id)
-        if hfield_id is not None:
-            viewer.update_hfield(hfield_id)
-        if texture is not None:
-            viewer.update_texture(texture)
+        # 화면 스레드를 기다리는 호출은 _guarded 로만 부른다 (창이 닫히면 False → 창 닫힘과 같게 끝낸다)
+        if mesh_id is not None and not _guarded(viewer, viewer.update_mesh, mesh_id):
+            return None
+        if hfield_id is not None and not _guarded(viewer, viewer.update_hfield, hfield_id):
+            return None
+        if texture is not None and not _guarded(viewer, viewer.update_texture, texture):
+            return None
         waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {state.get('boat_speed', BOAT_SPEED_DEFAULT):.1f}m/s"
                  f"  {state.get('weather', 'clear')}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'
-        viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                           f'{session.title}   {waves}{sky}\n{session.lines()}', '')])
+        if not _guarded(viewer, viewer.set_texts, [(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                                                    f'{session.title}   {waves}{sky}\n{session.lines()}', '')]):
+            return None
         viewer.sync()
         time.sleep(max(0.0, frame - (time.monotonic() - started)))
     return None
