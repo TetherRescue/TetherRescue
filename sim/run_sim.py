@@ -36,6 +36,11 @@ BOAT_SPEED_MAX = round(CRUISE_SPEED, 2)
 BOAT_SPEED_DEFAULT = BOAT_SPEED_MAX
 # 재생 배속. 물리 계산이 따라가는 만큼만 빨라진다 (화면에 실제 배속을 같이 표시).
 PLAY_SPEEDS = (1, 2, 4, 8)
+# 오른쪽 아래 카메라 화면 (하나만 보인다): (state 값, 버튼 글자, 설명)
+CAMERA_VIEWS = (
+    ('track', '추적 카메라', '사람 쪽으로 고개를 돌리는 회전대 카메라. 배가 어느 쪽을 보든 사람을 계속 비춥니다.'),
+    ('bow', '앞 카메라', '배 앞에 고정된 카메라. 바위(주황)·사람(빨강) 박스로 암초 회피가 무엇을 보는지 보여줍니다.'),
+)
 # 창 닫힘 감시 [실제 s]. 화면 올리기는 평소 0.1초 안팎이라 이보다 오래 걸리면 창이 닫혀 영영 안 끝나는 것으로 본다.
 UPLOAD_TIMEOUT = 3.0
 CLOSE_TIMEOUT = 3.0    # 창을 닫은 뒤 정리를 기다리는 최대 시간
@@ -739,6 +744,7 @@ def _build_panel(root, state):
     state.setdefault('wave_height', WAVE_HEIGHT_ON if setup.waves else 0.0)
     state.setdefault('boat_speed', BOAT_SPEED_DEFAULT)
     state.setdefault('play_speed', 1)
+    state.setdefault('camera_view', CAMERA_VIEWS[0][0])
     state.setdefault('weather', setup.weather)
     status = tk.Label(root, text='지금', anchor='w', bg='#efeae2')
     status.pack(fill='x', padx=12, pady=(10, 0))
@@ -796,6 +802,29 @@ def _build_panel(root, state):
         play_buttons.append((value, button))
     play_row.pack(fill='x')
     paint_play()
+    camera_row = tk.Frame(root, bg='#efeae2')
+    camera_caption = tk.Label(camera_row, text='카메라 화면', anchor='w', bg='#efeae2')
+    camera_caption.pack(fill='x', padx=12, pady=(8, 2))
+    _paint(camera_caption, '카메라 화면', bg='#efeae2')
+    camera_buttons = []
+
+    def paint_camera():
+        for value, button, label in camera_buttons:
+            selected = state.get('camera_view') == value
+            _paint(button, label, bg='#245c94' if selected else '#f7f4ef',
+                   fg='#ffffff' if selected else '#1c1c1c', pad_width=120)
+
+    def pick_camera(value):
+        state['camera_view'] = value
+        paint_camera()
+
+    for value, label, help_text in CAMERA_VIEWS:
+        button = tk.Button(camera_row, text=label, relief='flat', bd=0, command=lambda v=value: pick_camera(v))
+        button.pack(side='left', padx=4)
+        _hover(button, help_text)
+        camera_buttons.append((value, button, label))
+    camera_row.pack(fill='x')
+    paint_camera()
 
     def sync_wave_choice(*_args):
         """슬라이더를 움직이면 잔잔·출렁임 표시도 따라간다."""
@@ -971,8 +1000,8 @@ class BowCameraInset:
         self.human_body = human
         self._person = (root == model.body_rootid[human]) if human >= 0 else np.zeros(model.ngeom, bool)
 
-    def update(self, data, mesh_id=None, hfield_id=None):
-        """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다."""
+    def update(self, data, mesh_id=None, hfield_id=None, render=True):
+        """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다 (render=False 면 올리기만)."""
         import mujoco
         if self.renderer is None:
             return
@@ -983,6 +1012,9 @@ class BowCameraInset:
                 mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh_id)
             if hfield_id is not None:
                 mujoco.mjr_uploadHField(self.model, renderer._mjr_context, hfield_id)
+        if not render:   # 화면에 안 보이는 동안은 그리지 않는다 (다시 고르면 바로 그린다)
+            self.image = None
+            return
         now = float(data.time)
         # 마지막으로 그린 뒤 1/HZ 가 안 지났으면 건너뛴다 (시간이 되돌아가면 = 처음부터, 바로 그린다)
         if self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
@@ -1023,19 +1055,16 @@ class BowCameraInset:
             found.append(('ROCK', box, distance))
         return sorted(found, key=lambda item: item[2])
 
-    def show(self, viewer, above=None):
-        """오른쪽 아래에 이 화면, above(영상)가 있으면 그 위에 하나 더 (추적 카메라)."""
+    def show(self, viewer, image):
+        """오른쪽 아래에 영상 하나 (앞 카메라 또는 추적 카메라, 크기는 같다)."""
         import mujoco
-        images = [image for image in (self.image, above) if image is not None]
-        if not images:
+        if image is None:
             return
         port = viewer.viewport
-        need = len(images) * (self.HEIGHT + self.MARGIN) + self.MARGIN
-        if port is None or port.width < self.WIDTH + 2 * self.MARGIN or port.height < need:
+        if port is None or port.width < self.WIDTH + 2 * self.MARGIN or port.height < self.HEIGHT + 2 * self.MARGIN:
             return
         left = port.width - self.WIDTH - self.MARGIN
-        viewer.set_images([(mujoco.MjrRect(left, self.MARGIN + k * (self.HEIGHT + self.MARGIN), self.WIDTH, self.HEIGHT),
-                            image) for k, image in enumerate(images)])
+        viewer.set_images([(mujoco.MjrRect(left, self.MARGIN, self.WIDTH, self.HEIGHT), image)])
 
     def close(self):
         if self.renderer is not None:
@@ -1060,15 +1089,15 @@ class TrackingInset:
         self._camera = None
         self._last_time = 0.0
 
-    def update(self, data, camera, mesh_id=None):
+    def update(self, data, camera, mesh_id=None, render=True):
         import mujoco
-        if camera is None:
-            self.image, self.label, self._camera = None, '', None
-            return
-        renderer = camera.gimbal.renderer
-        if mesh_id is not None:   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
+        if camera is not None and mesh_id is not None:   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
+            renderer = camera.gimbal.renderer
             renderer._gl_context.make_current()
             mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh_id)
+        if camera is None or not render:
+            self.image, self.label, self._camera = None, '', None
+            return
         now = float(data.time)
         if camera is self._camera and self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
             return
@@ -1186,9 +1215,12 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
         if texture is not None and not _guarded(viewer, viewer.update_texture, texture):
             return None
         if inset is not None:
-            inset.update(world.data, mesh_id, hfield_id)
-            tracking.update(world.data, getattr(getattr(session, 'sortie', None), 'person_camera', None), mesh_id)
-            if not _guarded(viewer, inset.show, viewer, tracking.image):   # set_images 도 화면 스레드를 기다린다
+            # 화면은 하나: 고른 카메라만 그린다. 추적 카메라가 없으면(월미도 등) 앞 카메라
+            person_camera = getattr(getattr(session, 'sortie', None), 'person_camera', None)
+            track = state.get('camera_view') == 'track' and person_camera is not None
+            tracking.update(world.data, person_camera, mesh_id, render=track)
+            inset.update(world.data, mesh_id, hfield_id, render=not track)
+            if not _guarded(viewer, inset.show, viewer, tracking.image if track else inset.image):   # set_images 도 화면 스레드를 기다린다
                 return None
         boat = state.get('boat_speed', BOAT_SPEED_DEFAULT)
         # 실제 배속 = 이번 화면 동안 흐른 시뮬 시간 / 실제 시간 (부드럽게)
@@ -1199,10 +1231,10 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
                  f"  x{play:g} (now x{state['_rate']:.1f})  {state.get('weather', 'clear')}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'
         seen = ''
-        if inset is not None and inset.renderer is not None:
-            seen = '\nCamera ' + ('  '.join(inset.labels) if inset.labels else 'nothing')
-            if tracking.label:
-                seen += f'\n       {tracking.label}'
+        if inset is not None and tracking.image is not None:
+            seen = f'\nCamera {tracking.label}'
+        elif inset is not None and inset.image is not None:
+            seen = '\nCamera BOW ' + ('  '.join(inset.labels) if inset.labels else 'nothing')
         if not _guarded(viewer, viewer.set_texts, [(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
                                                     f'{session.title}   {waves}{sky}\n{session.lines()}{seen}', '')]):
             return None

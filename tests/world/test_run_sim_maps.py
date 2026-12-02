@@ -127,6 +127,10 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         assert state['play_speed'] == 1
         next(widget for widget in buttons if text_of(widget) == 'x4').invoke()
         assert state['play_speed'] == 4
+        # 카메라 화면은 하나: 기본 추적 카메라, 버튼으로 앞 카메라
+        assert state['camera_view'] == 'track'
+        next(widget for widget in buttons if text_of(widget) == '앞 카메라').invoke()
+        assert state['camera_view'] == 'bow'
         assert all(packed(frame) for frame in state['extra'])
         assert state['setup'].map == 'wolmido'
     finally:
