@@ -35,6 +35,9 @@ class Sea:
     irregular : Pierson–Moskowitz. 시드가 같으면 같은 바다.
     """
 
+    # 큰 격자(1000 점 넘게) 진폭을 기억해 두는 개수. 고정 격자(맵 수면 등)는 몇 개뿐이라 이 안에서 다시 쓴다
+    CACHE_SIZE = 8
+
     def __init__(self, kind='regular', hs=2 * REGULAR_AMP, tp=REGULAR_PERIOD, spread_deg=30.0, n=16, seed=0):
         self.kind = kind
         if kind in ('regular', 'three', 'team'):
@@ -185,7 +188,12 @@ class Sea:
         if self.shores:
             amplitude = amplitude * self._shore_factor(x, y)
         if key is not None:
-            self.__dict__.setdefault('_cache', {})[key] = amplitude
+            cache = self.__dict__.setdefault('_cache', {})
+            # 2026-12-02 동경: 움직이는 격자(배 부력 복셀)는 매 스텝 열쇠가 달라 끝없이 쌓였다
+            #   (하나개 파도 시뮬 1 초에 약 35 MB → 12~14 GB 에서 WSL 메모리 부족 강제 종료). 최근 것만 남긴다.
+            while len(cache) >= self.CACHE_SIZE:
+                cache.pop(next(iter(cache)))
+            cache[key] = amplitude
         return amplitude
 
     def _sum(self, x, t, y, deriv):
