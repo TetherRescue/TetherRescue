@@ -119,6 +119,7 @@ SEAM_BAND = 8.0                    # 패치 가장자리 이 폭에서 패치 �
 #   5 m 일 때는 잔물결이 좁은 띠에서 갑자기 사라져 경계가 보였다 → 8 m (안쪽 34 m 는 그대로 촘촘)
 # 바깥 법선은 파도 식을 미분해 구한다. 2 m 격자 높이 차이로 구하면 파장 5 m 파도의 기울기가 약 1/4 로 뭉개져
 #   바깥만 밋밋하고 어두워 패치 경계가 드러났다 (렌더 2026-12-01).
+HIDDEN_GROUP = 5                   # 팀 패치 geom 을 옮길 geom group (뷰어 기본 표시 0~2 + 선체 3 밖)
 _FLAT_FADE = None
 
 
@@ -158,6 +159,14 @@ class HanagaeWater(L.LabWater):
         idx = np.arange(nx * ny).reshape(ny, nx)
         a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
         faces = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
+        # 50 m 패치도 이 메시 뒤쪽에 붙인다 (꼭짓점 nx*ny 번부터). 두 메시를 따로 올리면 그 사이에 그려진 프레임에서
+        # 새 패치 + 옛 바깥 격자가 섞여 패치 경계가 깜빡였다 (2026-12-02). 팀 패치 메시는 계산에만 쓰고 숨긴다.
+        # 처음 높이는 1 m 아래로: 바깥 격자 꼭짓점과 같은 자리가 되면 컴파일 때 합쳐져 개수가 달라질 수 있다
+        patch_verts, _ = L.W.wave_surface_mesh((0.0, 0.0), 0.0, self.waves, None)
+        patch_verts = patch_verts - (0.0, 0.0, 1.0)
+        patch_faces = L.W.wave_surface_faces(False) + len(verts)
+        verts = np.vstack([verts, patch_verts])
+        faces = np.vstack([faces, patch_faces])
         spec.add_mesh(name='lab_far_sea', uservert=verts.ravel().tolist(), userface=faces.ravel().tolist(),
                       inertia=L.mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
         spec.worldbody.add_geom(name='lab_far_sea', type=L.mujoco.mjtGeom.mjGEOM_MESH, meshname='lab_far_sea',
@@ -173,7 +182,14 @@ class HanagaeWater(L.LabWater):
         geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, 'lab_far_sea')
         X, Y = self._far_xy
         x, y = X.ravel(), Y.ravel()
-        assert model.mesh_vertnum[mesh_id] == x.size and model.mesh_normalnum[mesh_id] == x.size
+        self._patch_n = len(L.W.wave_surface_grid()) ** 2
+        count = x.size + self._patch_n
+        assert model.mesh_vertnum[mesh_id] == count and model.mesh_normalnum[mesh_id] == count
+        face = slice(model.mesh_faceadr[mesh_id], model.mesh_faceadr[mesh_id] + model.mesh_facenum[mesh_id])
+        assert np.array_equal(model.mesh_facenormal[face], model.mesh_face[face])   # 법선 i = 꼭짓점 i
+        # 팀 패치 geom 은 숨긴다 (높이 계산·가장자리 맞추기는 그 메시 배열에서 하고, 그림은 이 메시가 그림)
+        patch_geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, config.Names.WAVE_SURFACE_GEOM)
+        model.geom_group[patch_geom] = HIDDEN_GROUP
         rot = np.zeros(9)
         mujoco.mju_quat2Mat(rot, model.geom_quat[geom_id])
         # 시간 무관 부분: eta = Σ A sin(kx x + ky y + 위상 − ω t) = Σ A [sin θ0 cos ωt − cos θ0 sin ωt]
@@ -212,7 +228,6 @@ class HanagaeWater(L.LabWater):
             self._far_swash_z = self.beach.fx.terrain_z(x[self._far_swash]) - 0.05
         self._far = (int(mesh_id), model.mesh_vertadr[mesh_id], model.mesh_normaladr[mesh_id],
                      rot.reshape(3, 3), model.geom_pos[geom_id].copy())
-        self.extra_meshes.append(int(mesh_id))
         if self.beach is not None and not getattr(self.beach, '_hanagae_wrapped', False):
             # 해변 물결의 물높이: 패치 안은 패치, 밖은 바깥 격자 (LabWater 는 패치 높이만 넘긴다)
             update = self.beach.update
@@ -243,7 +258,18 @@ class HanagaeWater(L.LabWater):
         if self._far is not None:
             self._join_patch_edge(model, center, far)
             self._update_far(model, center, far)
+            self._copy_patch(model)
+            return self._far[0]          # 바깥 격자 + 패치를 한 번에 올린다
         return mesh_id
+
+    def _copy_patch(self, model):
+        """팀 패치 메시에 계산해 둔 꼭짓점·법선을 합친 메시 뒤쪽(패치 자리)으로 옮긴다."""
+        _, vadr, nadr, rot, pos = self._wave_mesh
+        _, fvadr, fnadr, frot, fpos = self._far
+        n, off = self._patch_n, self._far_xy[0].size
+        world = model.mesh_vert[vadr:vadr + n] @ rot.T + pos
+        model.mesh_vert[fvadr + off:fvadr + off + n] = (world - fpos) @ frot
+        model.mesh_normal[fnadr + off:fnadr + off + n] = (model.mesh_normal[nadr:nadr + n] @ rot.T) @ frot
 
     def _patch_keep(self, center, x, y):
         """패치 높이를 쓰는 비율: 패치 안쪽 1 → 가장자리 SEAM_BAND 에서 0 (패치 밖도 0)."""
@@ -371,6 +397,40 @@ def _uploader_with_camera(self, viewer, water, model, data):
 L._MeshUploader.__init__ = _uploader_with_camera
 
 
+class FrameData:
+    """메시 계산용 data 사본 (시각·몸체 위치·자세).
+
+    메시는 뒤 스레드에서 물리와 동시에 계산된다. data 를 그대로 넘기면 계산 도중 data.time·배 위치가 바뀌어
+    바깥 격자·패치·물보라·해변 물결이 한 프레임 안에서 서로 다른 시각의 파도를 썼다 (2026-12-02).
+    물리가 멈춰 있는 메인 스레드(uploader.start)에서 한 번 찍어 둔다.
+    """
+
+    def __init__(self, data):
+        self.time = float(data.time)
+        self.xpos = data.xpos.copy()
+        self.xmat = data.xmat.copy()
+
+
+_uploader_start = L._MeshUploader.start
+
+
+def _uploader_start_snapshot(self):
+    self.frame = FrameData(self.data)
+    _uploader_start(self)
+
+
+def _uploader_work_snapshot(self):
+    mesh_id = self.water.update_surface_visual(self.model, self.frame)
+    if mesh_id is not None:
+        self.viewer.update_mesh(mesh_id)
+        for extra in self.water.extra_meshes:
+            self.viewer.update_mesh(extra)
+
+
+L._MeshUploader.start = _uploader_start_snapshot
+L._MeshUploader._work = _uploader_work_snapshot
+
+
 class BathersPart:
     """본 시뮬 하나개 물놀이 사람들 (sim/world/bathers.py) 을 그대로 세계 부품으로."""
 
@@ -390,6 +450,48 @@ class BathersPart:
         self.bathers.animate(model, data)
 
 
+class BoatReturn:
+    """배가 맵 끝(바다 서쪽·남북 끝에서 MARGIN 안)에 닿으면 출항 위치로 되돌린다 (이 실험 맵 전용).
+
+    이 맵에는 조종도 경계 벽도 없어 --throttle 을 주면 배가 바다 밖으로 계속 나갔다 (2026-12-02).
+    물리 스텝마다 다른 부품이 힘을 계산하기 전에 확인하도록 parts 맨 앞에 둔다.
+    """
+
+    REQUIRES = {}
+    MARGIN = 10.0     # 맵 끝에서 이만큼 안쪽에 오면 되돌림 [m]
+
+    def __init__(self):
+        self.count = 0
+
+    def build(self, spec):
+        pass
+
+    def bind(self, model):
+        mujoco = L.mujoco
+        self.body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, config.Names.BOAT_BODY)
+        self.joints = []   # (qpos 주소, qpos 길이, dof 주소, dof 길이): 배 자유 관절 + 카메라 팔 경첩
+        sizes = {mujoco.mjtJoint.mjJNT_FREE: (7, 6), mujoco.mjtJoint.mjJNT_HINGE: (1, 1)}
+        for name in (config.Names.BOAT_FREE, config.Names.CAMERA_ARM_JOINT):
+            j = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+            assert j >= 0, f'관절 {name} 없음'
+            nq, nv = sizes[mujoco.mjtJoint(model.jnt_type[j])]
+            self.joints.append((model.jnt_qposadr[j], nq, model.jnt_dofadr[j], nv))
+
+    def outside(self, x, y):
+        return x < SEA_WEST + self.MARGIN or abs(y) > HALF_Y - self.MARGIN
+
+    def add_forces(self, model, data, acc):
+        x, y = data.xpos[self.body_id][:2]
+        if not self.outside(x, y):
+            return
+        for qadr, nq, dadr, nv in self.joints:      # 처음 자세(qpos0) = 출항 위치·방향, 속도 0
+            data.qpos[qadr:qadr + nq] = model.qpos0[qadr:qadr + nq]
+            data.qvel[dadr:dadr + nv] = 0.0
+        L.mujoco.mj_forward(model, data)            # 뒤 부품들이 새 위치로 힘을 계산하게
+        self.count += 1
+        print(f'  배가 맵 끝 ({x:.0f}, {y:.0f}) m 에 닿아 출항 위치로 되돌림 ({self.count}번째)', flush=True)
+
+
 def build(args):
     """irregular_lab.build_lab 과 같은 조립 + 본 시뮬 하나개의 배 위치·익수자·물놀이 사람들."""
     from sim.robot.robot import Robot
@@ -405,7 +507,7 @@ def build(args):
                          sea_rgba=L.SEA_RGBA, floating_bodies=floating, flow='none')
     water.patch_follow = args.patch
     robot = Robot(position=position, yaw=yaw)
-    parts = [water, HanagaeMap(rock=not args.no_rock), robot]
+    parts = [BoatReturn(), water, HanagaeMap(rock=not args.no_rock), robot]
     if isinstance(waves, L.MySea) and not args.no_splash:
         rock_center = ROCK_CENTER if not args.no_rock else (SEA_WEST - 50.0, 0.0)
         water.impact = L.SplashFX(waves, shore_x=0.0, rock_center=rock_center,
