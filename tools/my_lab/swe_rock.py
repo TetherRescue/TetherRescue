@@ -22,6 +22,7 @@ import numpy as np
 G = 9.81
 DX = 0.25          # [m] cell size
 SPONGE = 2.0       # [m] relaxation band at the domain edge
+BLEND = 4.0        # [m] band where sampled water (wave mesh, buoyancy) fades from analytic sea to solver
 CFL = 0.7          # dt = CFL * dx / (sqrt(g h_max) + 1 m/s)
 DT_MAX = 0.04      # [s]
 THETA = 0.7        # flux smoothing (1 = none); <1 damps the checkerboard mode of the explicit scheme
@@ -221,6 +222,19 @@ class RockSWE:
         r = self.rate
         return r[j, i] * w00 + r[j, i + 1] * w10 + r[j + 1, i] * w01 + r[j + 1, i + 1] * w11
 
+    def sample_weight(self, x, y):
+        """Weight of the analytic sea at (x, y) when sampling: 1 at the domain edge, 0 deeper than BLEND inside.
+
+        Wider than the solver's SPONGE on purpose (measured 2026-12-01, 30 s, Hs 1.0): inside the sponge the
+        solver matches the analytic sea to ~1 cm, but just past it (1.5 m -> 3 m in) it departs by up to
+        0.22 m. Blending only over the sponge left that rise as a steep 1.5 m band = the visible box
+        outline. Over BLEND the same 0.22 m is a ~5 % slope, gentler than the waves themselves.
+        """
+        x0, x1, y0, y1 = self.bounds
+        d = np.minimum.reduce([x - x0, x1 - x, y - y0, y1 - y]) - 0.5 * self.dx
+        u = np.clip(1.0 - d / BLEND, 0.0, 1.0)
+        return u * u * (3.0 - 2.0 * u)          # smoothstep: no kink where the blend starts or ends
+
 
 # ── sea with the solver patched in ───────────────────────────
 from my_sea import MySea  # noqa: E402
@@ -290,11 +304,21 @@ class SweSea(MySea):
         inside = self.swe.contains(x, y)
         if not inside.any():
             return outer(x, y, t)
-        if inside.all():
-            return inner(x, y)
         out = np.empty(x.shape)
-        out[inside] = inner(x[inside], y[inside])
-        out[~inside] = np.asarray(outer(x[~inside], y[~inside], t), float).reshape(-1)
+        xi, yi = x[inside], y[inside]
+        value = np.asarray(inner(xi, yi), float).reshape(-1)
+        # Edge band (BLEND): fade toward the analytic sea (weight 1 at the edge) so the surface has no steep
+        # rise near the domain edge. Without it the wave mesh showed the 18 m box as an outline (the solver
+        # has no dispersion, has friction and breaking, so it drifts from the analytic sea; see
+        # RockSWE.sample_weight). The rock starts ~6.5 m inside, past the band: its overtopping is unchanged.
+        weight = self.swe.sample_weight(xi, yi)
+        band = weight > 0
+        if band.any():
+            sea = np.asarray(outer(xi[band], yi[band], t), float).reshape(-1)
+            value[band] = (1.0 - weight[band]) * value[band] + weight[band] * sea
+        out[inside] = value
+        if not inside.all():
+            out[~inside] = np.asarray(outer(x[~inside], y[~inside], t), float).reshape(-1)
         return out
 
     # MySea.eta wraps these with the small-query reuse (my_sea.REUSE_*)
