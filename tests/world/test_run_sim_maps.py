@@ -123,6 +123,10 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         assert state['boat_speed'] == pytest.approx(BOAT_SPEED_MAX)
         next(widget for widget in buttons if text_of(widget) == '비').invoke()
         assert state['weather'] == 'rain'
+        # 재생 배속: 기본 x1, 버튼으로 바꾼다 (창은 다시 열지 않는다)
+        assert state['play_speed'] == 1
+        next(widget for widget in buttons if text_of(widget) == 'x4').invoke()
+        assert state['play_speed'] == 4
         assert all(packed(frame) for frame in state['extra'])
         assert state['setup'].map == 'wolmido'
     finally:
@@ -164,12 +168,12 @@ def test_wave_height_and_boat_speed_change_the_running_scene():
     assert session.sortie.water.waves == ()
 
 
-def test_boat_speed_slider_goes_to_10_and_uses_full_thrust():
+def test_boat_speed_slider_tops_at_15_kmh_and_uses_full_thrust():
     from sim import config
     session = open_session(SceneSetup('hanagae', waves=False), _args())
     apply_controls(session, {'wave_height': 0.0, 'boat_speed': 25.0, 'weather': 'clear'})
     approach = session.sortie.settings.approach
-    assert approach.max_speed == pytest.approx(BOAT_SPEED_MAX) == pytest.approx(10.0)
+    assert approach.max_speed == pytest.approx(BOAT_SPEED_MAX) == pytest.approx(15 / 3.6, abs=.01)
     assert approach.max_force == pytest.approx(2 * config.Thruster.MAX_FORWARD)
 
 
@@ -214,3 +218,12 @@ def test_two_maps_and_wolmido_settings_are_separate():
     assert wolmido.sky.name == 'rain'
     assert wolmido.step() is False
     assert np.isfinite(wolmido.world.data.qpos).all()
+
+def test_inset_merges_touching_rock_boxes_and_keeps_nearest_distance():
+    from sim.run_sim import _draw_box, _merge_boxes
+    boxes = [((10, 20, 10, 20), 30.), ((15, 25, 22, 30), 25.), ((100, 110, 200, 210), 50.)]
+    merged = sorted(_merge_boxes(boxes), key=lambda item: item[1])
+    assert merged == [((10, 25, 10, 30), 25.), ((100, 110, 200, 210), 50.)]
+    image = np.zeros((40, 40, 3), np.uint8)
+    _draw_box(image, 5, 30, 5, 30, (255, 0, 0))
+    assert (image[4, 10] == (255, 0, 0)).all() and (image[15, 15] == 0).all()   # 테두리만 칠한다

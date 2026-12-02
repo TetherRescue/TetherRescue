@@ -20,7 +20,7 @@ import numpy as np
 os.environ.setdefault('MUJOCO_GL', 'glfw')
 
 from sim import config
-from sim.world.sortie import RescueSortie, SortieSettings
+from sim.world.sortie import CRUISE_SPEED, RescueSortie, SortieSettings
 
 MAPS = ('hanagae', 'wolmido')
 TIDES = ('high', 'low')
@@ -28,10 +28,13 @@ WEATHERS = ('clear', 'rain', 'fog')
 # 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 WAVE_HEIGHT_ON으로 올린다 (WAVES_THREE 가장 큰 물결과 같은 높이).
 WAVE_HEIGHT_MAX = 1.5
 WAVE_HEIGHT_ON = 0.2
-# 배 속도 슬라이더 [m/s]. 실제 최고 속도는 추진기 힘(config.Thruster.MAX_FORWARD)이 정한다.
+# 배 속도 슬라이더 [m/s]. 최고는 U-Safe 공식 최고 속도 15 km/h (sortie.CRUISE_SPEED, 추진기 힘을 여기에 맞춤).
+#   2026-12-02 동경: 0.2–10 이었는데 4.2 m/s 위로는 추진기가 못 따라가 의미가 없었다. 기본은 최고 속도.
 BOAT_SPEED_MIN = 0.2
-BOAT_SPEED_MAX = 10.0
-BOAT_SPEED_DEFAULT = 1.5
+BOAT_SPEED_MAX = round(CRUISE_SPEED, 2)
+BOAT_SPEED_DEFAULT = BOAT_SPEED_MAX
+# 재생 배속. 물리 계산이 따라가는 만큼만 빨라진다 (화면에 실제 배속을 같이 표시).
+PLAY_SPEEDS = (1, 2, 4, 8)
 
 
 @dataclass(frozen=True)
@@ -124,7 +127,7 @@ class HanagaeSession:
 
     def step(self):
         self.sortie.step()
-        return self.sortie.arrived
+        return self.sortie.done
 
     def sync_visuals(self, viewer):
         import mujoco
@@ -157,9 +160,13 @@ class HanagaeSession:
                     f"Time   {state['time']:.1f} s\n"
                     f"Boat   with the passerby")
         stage = {'STOWED': 'on the beach', 'LAUNCHING': 'entering water',
-                 'TRANSIT': 'heading out', 'ARRIVED': 'at the person'}.get(state['stage'], state['stage'])
+                 'TRANSIT': 'heading out', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
+                 'COMPLETE': 'COMPLETE', 'FAILED': 'FAILED'}.get(state['stage'], state['stage'])
         boat = state['boat_xy'][0]
         place = f'{-boat:.0f} m offshore' if boat < SHORE_X else f'{boat - SHORE_X:.0f} m inland'
+        if 'rescue_phase' in state:
+            return (f"Stage  {stage} / {state['rescue_phase']}\nTime   {state['time']:.1f} s\nBoat   {place}\n"
+                    f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
         goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
         return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
 
@@ -308,6 +315,9 @@ def _apply_boat_speed(session, speed):
     """
     speed = float(np.clip(speed, BOAT_SPEED_MIN, BOAT_SPEED_MAX))
     sortie = getattr(session, 'sortie', None)
+    if sortie is not None and sortie.mission is not None:
+        _apply_tow_speed(sortie.mission, speed)   # 하나개 구조 단계: 월미도와 같이 견인 속도
+        return
     if sortie is not None:
         # 기본 제어 힘(60 N)으로는 슬라이더를 올려도 약 2.4 m/s에서 멈췄다 → 항해 중에는 추진기 두 대의 힘을 다 쓴다.
         # 목표 속도에 가까우면 힘이 작아지므로 느린 설정에서는 전과 같이 움직인다.
@@ -319,7 +329,12 @@ def _apply_boat_speed(session, speed):
                                                  max_force=approach.max_force)
         return
     mission = getattr(session, 'mission', None)
-    if mission is None:
+    if mission is not None:
+        _apply_tow_speed(mission, speed)
+
+
+def _apply_tow_speed(mission, speed):
+    if mission.settings.tow_speed == speed:
         return
     mission.settings = replace(mission.settings, tow_speed=speed)
     # 견인 단계에서만 바꾼다. 접근·후진 정렬 같은 정밀 단계까지 덮어쓰면 슬라이더를 올렸을 때 배를 대는 동작이 흔들린다.
@@ -395,7 +410,12 @@ def run_with_panel(setup, args):
             _arm_interrupt()
             session = open_session(current, args)
             print(f'맵 {session.title}: 파도 {state.get("wave_height", 0.0):.2f} m')
-            nxt = run_viewer(session, root, state)
+            try:
+                nxt = run_viewer(session, root, state)
+            finally:
+                close = getattr(getattr(session, 'sortie', None), 'close', None)
+                if close is not None:
+                    close()   # 다음 창을 열기 전에 카메라 렌더러를 닫는다
             if nxt is None:
                 break
             current = nxt
@@ -653,7 +673,7 @@ def _hover(widget, text):
 def _build_panel(root, state):
     _apply_korean_font(root)
     root.configure(bg='#efeae2')
-    root.geometry('320x720')
+    root.geometry('320x780')
     setup = state['setup']
     picks = {
         'map': tk.StringVar(value=setup.map),
@@ -712,6 +732,7 @@ def _build_panel(root, state):
     state.setdefault('reset', False)
     state.setdefault('wave_height', WAVE_HEIGHT_ON if setup.waves else 0.0)
     state.setdefault('boat_speed', BOAT_SPEED_DEFAULT)
+    state.setdefault('play_speed', 1)
     state.setdefault('weather', setup.weather)
     status = tk.Label(root, text='지금', anchor='w', bg='#efeae2')
     status.pack(fill='x', padx=12, pady=(10, 0))
@@ -742,9 +763,33 @@ def _build_panel(root, state):
     wave_height = slider(f'파도 높이  0–{WAVE_HEIGHT_MAX:g} m', 'wave_height', 0.0, WAVE_HEIGHT_MAX, 0.05,
                          '수면이 평균보다 올라가는 높이입니다. 0이면 잔잔하고, 올릴수록 물결이 커집니다. '
                          '모든 맵에 바로 반영되고, 창을 다시 열지 않습니다.')
-    slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s', 'boat_speed', BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.1,
-           '배가 사람 쪽으로 가는 최고 속도입니다. 바로 반영되고, 창을 다시 열지 않습니다. '
-           '추진기 힘에 한계가 있어 실제 속도는 약 4 m/s에서 더 오르지 않습니다.')
+    slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s (최고 {BOAT_SPEED_MAX * 3.6:.0f} km/h)', 'boat_speed',
+           BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.01,
+           '배가 사람 쪽으로 가는 최고 속도입니다(월미도는 견인 속도). 바로 반영되고, 창을 다시 열지 않습니다. '
+           '오른쪽 끝이 U-Safe 최고 속도 15 km/h이고, 암초를 돌아갈 때도 이 속도를 유지합니다.')
+    play_row = tk.Frame(root, bg='#efeae2')
+    play_caption = tk.Label(play_row, text='재생 배속', anchor='w', bg='#efeae2')
+    play_caption.pack(fill='x', padx=12, pady=(8, 2))
+    _paint(play_caption, '재생 배속', bg='#efeae2')
+    play_buttons = []
+
+    def paint_play():
+        for value, button in play_buttons:
+            selected = state.get('play_speed') == value
+            _paint(button, f'x{value}', bg='#245c94' if selected else '#f7f4ef',
+                   fg='#ffffff' if selected else '#1c1c1c', pad_width=56)
+
+    def pick_play(value):
+        state['play_speed'] = value
+        paint_play()
+
+    for value in PLAY_SPEEDS:
+        button = tk.Button(play_row, text=f'x{value}', relief='flat', bd=0, command=lambda v=value: pick_play(v))
+        button.pack(side='left', padx=4)
+        _hover(button, f'시뮬레이션을 실제 시간의 {value}배로 돌립니다. 컴퓨터가 못 따라가면 화면 왼쪽 위 실제 배속이 더 낮게 나옵니다.')
+        play_buttons.append((value, button))
+    play_row.pack(fill='x')
+    paint_play()
 
     def sync_wave_choice(*_args):
         """슬라이더를 움직이면 잔잔·출렁임 표시도 따라간다."""
@@ -827,14 +872,213 @@ def run_viewer(session, root, state):
     world = session.world
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
         state['viewer'] = viewer
+        inset = BowCameraInset(world.model)
         try:
-            return _drive_viewer(viewer, session, root, state, world)
+            return _drive_viewer(viewer, session, root, state, world, inset)
         finally:
+            # 다음 창의 렌더러가 쓰이기 전에 닫는다 (늦게 지워지면 그때 쓰이던 다른 렌더러의 GL 자원을 지운다)
+            inset.close()
             state['viewer'] = None
 
 
-def _drive_viewer(viewer, session, root, state, world):
+class BowCameraInset:
+    """배 앞 카메라(cam_bow)가 보는 장면을 시뮬 창 오른쪽 아래 작은 화면으로 띄운다. 표시만 한다.
+
+    검출 박스: 시뮬레이터 구분 영상(정답)으로 찾은 바위(주황)·익수자(빨강)를 박스로 그린다.
+      장애물 카메라(obstacle.py)·사람 검출기(person_camera.TruthPersonDetector)와 같은 "완벽한 검출기" 기준이다.
+      학습한 검출기(YOLO 등)가 아니다. 이름표·거리는 화면 왼쪽 위 글자에 나온다 (labels).
+    바위 = 움직이지 않는 충돌 geom 중 작은 것 (경계 반지름 ROCK_MAX_RADIUS 미만). 모래·땅 같은 큰 지형은 뺀다.
+    """
+
+    WIDTH, HEIGHT = 320, 180   # 모델 offscreen 버퍼(640×480) 안
+    # 다시 그리는 빈도 [Hz]. 한 번에 영상 두 장(색·구분)을 그린다. WSL 은 CPU 로 그려(llvmpipe) 한 장 약 19 ms
+    HZ = 5.0
+    MARGIN = 12
+    SKY = (150, 190, 225)
+    ROCK_MAX_RADIUS = 10.0     # [m]
+    MIN_PIXELS = 4             # 이보다 작게 보이면 박스를 안 그린다
+    COLORS = {'PERSON': (230, 30, 30), 'ROCK': (255, 150, 0)}
+
+    def __init__(self, model):
+        import mujoco
+        self.model = model
+        self.camera_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, config.Names.CAMERA_BOW)
+        self.renderer = None
+        self.image = None
+        self.labels = []
+        self._last_time = 0.0
+        if self.camera_id < 0:
+            return
+        self.renderer = mujoco.Renderer(model, self.HEIGHT, self.WIDTH)
+        self.option = mujoco.MjvOption()
+        self.option.geomgroup[:] = 0
+        self.option.geomgroup[config.Groups.PHYSICS] = 1
+        self.option.geomgroup[config.Groups.VISUAL] = 1
+        root = model.body_rootid[model.geom_bodyid]
+        static = root == 0
+        self._rock = static & (model.geom_contype != 0) & (model.geom_rbound < self.ROCK_MAX_RADIUS)
+        human = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, config.Names.HUMAN_BODY)
+        self.human_body = human
+        self._person = (root == model.body_rootid[human]) if human >= 0 else np.zeros(model.ngeom, bool)
+
+    def update(self, data, mesh_id=None, hfield_id=None):
+        """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다."""
+        import mujoco
+        if self.renderer is None:
+            return
+        renderer = self.renderer
+        if mesh_id is not None or hfield_id is not None:
+            renderer._gl_context.make_current()
+            if mesh_id is not None:
+                mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh_id)
+            if hfield_id is not None:
+                mujoco.mjr_uploadHField(self.model, renderer._mjr_context, hfield_id)
+        now = float(data.time)
+        # 마지막으로 그린 뒤 1/HZ 가 안 지났으면 건너뛴다 (시간이 되돌아가면 = 처음부터, 바로 그린다)
+        if self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
+            return
+        renderer.update_scene(data, self.camera_id, self.option)
+        image = renderer.render().copy()
+        # 하나개 맵은 하늘 배경이 없어 수평선 위가 검다 → 아무것도 안 그려진 화소만 하늘색으로
+        image[(image == 0).all(axis=-1)] = self.SKY
+        renderer.enable_segmentation_rendering()
+        segment = renderer.render()
+        renderer.disable_segmentation_rendering()
+        boxes = self.detect(segment, data)
+        for kind, (top, bottom, left, right), _distance in boxes:
+            _draw_box(image, top, bottom, left, right, self.COLORS[kind])
+        self.labels = [f'{kind} {distance:.0f}m' for kind, _box, distance in boxes]
+        self.image = image
+        self._last_time = now
+
+    def detect(self, segment, data):
+        """구분 영상 → [(종류, (위, 아래, 왼, 오른) 화소, 카메라에서 거리 m)]. 가까운 것부터."""
+        import mujoco
+        ids, kinds = segment[..., 0], segment[..., 1]
+        geom = (kinds == mujoco.mjtObj.mjOBJ_GEOM) & (ids >= 0) & (ids < self.model.ngeom)
+        safe = np.where(geom, ids, 0)
+        camera = data.cam_xpos[self.camera_id]
+        found = []
+        person = geom & self._person[safe]
+        if person.sum() >= self.MIN_PIXELS:
+            found.append(('PERSON', _bounds(person),
+                          float(np.linalg.norm(data.xpos[self.human_body] - camera))))
+        rock = geom & self._rock[safe]
+        boxes = []
+        for gid in np.unique(ids[rock]):
+            mask = rock & (ids == gid)
+            if mask.sum() >= self.MIN_PIXELS:
+                boxes.append((_bounds(mask), float(np.linalg.norm(data.geom_xpos[gid] - camera))))
+        for box, distance in _merge_boxes(boxes):
+            found.append(('ROCK', box, distance))
+        return sorted(found, key=lambda item: item[2])
+
+    def show(self, viewer, above=None):
+        """오른쪽 아래에 이 화면, above(영상)가 있으면 그 위에 하나 더 (추적 카메라)."""
+        import mujoco
+        images = [image for image in (self.image, above) if image is not None]
+        if not images:
+            return
+        port = viewer.viewport
+        need = len(images) * (self.HEIGHT + self.MARGIN) + self.MARGIN
+        if port is None or port.width < self.WIDTH + 2 * self.MARGIN or port.height < need:
+            return
+        left = port.width - self.WIDTH - self.MARGIN
+        viewer.set_images([(mujoco.MjrRect(left, self.MARGIN + k * (self.HEIGHT + self.MARGIN), self.WIDTH, self.HEIGHT),
+                            image) for k, image in enumerate(images)])
+
+    def close(self):
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None
+
+
+class TrackingInset:
+    """사람 추적 회전대 카메라(person_camera.PersonCamera)가 보는 장면. 검출한 사람에 빨간 박스.
+
+    카메라는 사람을 따라 고개를 돌리므로 배가 선미를 사람 쪽으로 돌려도 사람이 화면에 남는다.
+    회전대 렌더러(640×360)로 색 영상을 따로 한 장 그려 절반으로 줄인다. 박스는 그 카메라의 마지막 검출 결과다.
+    """
+
+    HZ = BowCameraInset.HZ
+    SCALE = 2
+    COLOR = BowCameraInset.COLORS['PERSON']
+
+    def __init__(self):
+        self.image = None
+        self.label = ''
+        self._camera = None
+        self._last_time = 0.0
+
+    def update(self, data, camera, mesh_id=None):
+        import mujoco
+        if camera is None:
+            self.image, self.label, self._camera = None, '', None
+            return
+        renderer = camera.gimbal.renderer
+        if mesh_id is not None:   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
+            renderer._gl_context.make_current()
+            mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh_id)
+        now = float(data.time)
+        if camera is self._camera and self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
+            return
+        self._camera, self._last_time = camera, now
+        color, _pose = camera.gimbal.render_color(data)
+        image = np.ascontiguousarray(color[::self.SCALE, ::self.SCALE])
+        image[(image == 0).all(axis=-1)] = BowCameraInset.SKY
+        detection = camera.detection
+        estimate = camera.estimate()
+        if detection is not None:
+            u0, v0, u1, v1 = (int(value) // self.SCALE for value in detection.box)
+            _draw_box(image, v0, v1, u0, u1, self.COLOR)
+        if estimate is None:
+            self.label = 'TRACK searching'
+        else:
+            mount = camera.gimbal.mount(data)
+            distance = float(np.linalg.norm(np.asarray(estimate) - mount[:2]))
+            self.label = f"TRACK PERSON {distance:.0f}m" + ('' if detection is not None else ' (lost)')
+        self.image = image
+
+
+def _bounds(mask):
+    rows, cols = np.nonzero(mask)
+    return int(rows.min()), int(rows.max()), int(cols.min()), int(cols.max())
+
+
+def _merge_boxes(boxes, gap=3):
+    """겹치거나 gap 화소 안으로 붙은 박스를 하나로 (바위 덩어리 여러 geom → 바위 하나). 거리는 가까운 쪽."""
+    merged = [list(item) for item in boxes]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(merged)):
+            for j in range(i + 1, len(merged)):
+                (t1, b1, l1, r1), d1 = merged[i]
+                (t2, b2, l2, r2), d2 = merged[j]
+                if t1 - gap <= b2 and t2 - gap <= b1 and l1 - gap <= r2 and l2 - gap <= r1:
+                    merged[i] = [(min(t1, t2), max(b1, b2), min(l1, l2), max(r1, r2)), min(d1, d2)]
+                    del merged[j]
+                    changed = True
+                    break
+            if changed:
+                break
+    return [tuple(item) for item in merged]
+
+
+def _draw_box(image, top, bottom, left, right, color, width=2):
+    height, wide = image.shape[:2]
+    top, left = max(0, top - 1), max(0, left - 1)
+    bottom, right = min(height - 1, bottom + 1), min(wide - 1, right + 1)
+    image[top:top + width, left:right + 1] = color
+    image[max(top, bottom - width + 1):bottom + 1, left:right + 1] = color
+    image[top:bottom + 1, left:left + width] = color
+    image[top:bottom + 1, max(left, right - width + 1):right + 1] = color
+
+
+def _drive_viewer(viewer, session, root, state, world, inset=None):
     import mujoco
+
+    tracking = TrackingInset()
 
     viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
     viewer.opt.geomgroup[config.Groups.VISUAL] = 1
@@ -870,12 +1114,14 @@ def _drive_viewer(viewer, session, root, state, world):
         started = time.monotonic()
         # 물리와 화면 갱신을 나눠 잠가서, 그 사이에 휠·드래그가 들어온다.
         texture = apply_controls(session, state)
+        play = float(state.get('play_speed', 1))
+        sim_before = float(world.data.time)
         if not state.get('paused'):
             with viewer.lock():
-                while budget < frame * session.speed and not state['quit'] and not state.get('paused'):
+                while budget < frame * session.speed * play and not state['quit'] and not state.get('paused'):
                     session.step()
                     budget += world.model.opt.timestep
-                budget = max(0.0, budget - frame * session.speed)
+                budget = max(0.0, budget - frame * session.speed * play)
         if state['quit']:
             return None
         with viewer.lock():
@@ -888,11 +1134,25 @@ def _drive_viewer(viewer, session, root, state, world):
             viewer.update_hfield(hfield_id)
         if texture is not None:
             viewer.update_texture(texture)
-        waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {state.get('boat_speed', BOAT_SPEED_DEFAULT):.1f}m/s"
-                 f"  {state.get('weather', 'clear')}")
+        if inset is not None:
+            inset.update(world.data, mesh_id, hfield_id)
+            tracking.update(world.data, getattr(getattr(session, 'sortie', None), 'person_camera', None), mesh_id)
+            inset.show(viewer, tracking.image)
+        boat = state.get('boat_speed', BOAT_SPEED_DEFAULT)
+        # 실제 배속 = 이번 화면 동안 흐른 시뮬 시간 / 실제 시간 (부드럽게)
+        wall = max(time.monotonic() - started, 1e-6)
+        rate = (float(world.data.time) - sim_before) / max(wall, frame)
+        state['_rate'] = .9 * state.get('_rate', rate) + .1 * rate
+        waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {boat:.2f}m/s ({boat * 3.6:.0f}km/h)"
+                 f"  x{play:g} (now x{state['_rate']:.1f})  {state.get('weather', 'clear')}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'
+        seen = ''
+        if inset is not None and inset.renderer is not None:
+            seen = '\nCamera ' + ('  '.join(inset.labels) if inset.labels else 'nothing')
+            if tracking.label:
+                seen += f'\n       {tracking.label}'
         viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                           f'{session.title}   {waves}{sky}\n{session.lines()}', '')])
+                           f'{session.title}   {waves}{sky}\n{session.lines()}{seen}', '')])
         viewer.sync()
         time.sleep(max(0.0, frame - (time.monotonic() - started)))
     return None
