@@ -57,6 +57,10 @@ def _long_range_approach():
         max_speed=CRUISE_SPEED,
         # 기본 제어 힘 60 N 으로는 약 2.4 m/s 에서 멈춘다 → 추진기 두 대의 힘을 다 쓴다
         max_force=2 * config.Thruster.MAX_FORWARD,
+        # 속도 비례 이득 [N/(m/s)]. 기본 60 이면 힘 = 60 × (4.17 − 속도) 가 물 저항과 2.47 m/s 에서 같아져 멈춘다
+        #   (2026-12-02 측정, 하나개 192 m: 60 → 12 m 도착 73.8 s, 200 → 54.3 s, 600 → 53.7 s).
+        #   200 이면 추진기 힘을 다 쓴다. 구조 장비를 실은 배는 156 N 으로 약 3.4 m/s 가 한계
+        speed_gain=200.0,
         distance_gain=.25,
         capture_radius=3.0,
         position_tolerance=5.0,
