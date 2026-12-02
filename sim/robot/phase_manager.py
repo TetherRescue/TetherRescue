@@ -235,6 +235,10 @@ class PhaseManager:
             if self.reversing:
                 heading_error = _angle(heading_error + math.pi)
             force = float(force_w @ direction)
+            if (self.avoiding and self.camera.settings.full_speed and self._recover_until is None
+                    and not self.reversing):
+                # 돌아가는 중: 원하는 속도 벡터가 진행 방향과 어긋나 위 식은 제동이 된다 → 속력 크기만 붙잡고 방향은 회전이 맡는다
+                force = settings.speed_gain * (float(np.linalg.norm(desired_velocity)) - surge_speed)
         else:
             heading_error = state['heading_error']
             force = settings.position_gain * float(state['error'] @ direction) - settings.speed_gain * surge_speed
@@ -294,7 +298,8 @@ class PhaseManager:
         if not self.avoiding:
             return desired_velocity
         speed = float(np.linalg.norm(desired_velocity))
-        speed = min(speed, max(avoid.min_speed, avoid.slow_gain * (ahead - avoid.clearance)))
+        if not avoid.full_speed:
+            speed = min(speed, max(avoid.min_speed, avoid.slow_gain * (ahead - avoid.clearance)))
         return speed * np.array([math.cos(heading), math.sin(heading)])
     def _within(self, distance, speed, heading_error, yaw_speed):
         """위치·속도·방향·회전 속도가 모두 도착 허용 범위 안인지."""

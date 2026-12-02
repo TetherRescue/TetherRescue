@@ -46,10 +46,17 @@ class AvoidSettings:
     stuck_progress: float = 0.5
     recover_seconds: float = 3.0
     recover_speed: float = 0.6
+    # True 면 돌아갈 때 감속하지 않고 접근 최고 속도를 유지한다 (2026-12-02 동경, 하나개 출항).
+    #   선회 중에도 속력 크기를 붙잡는다. 감속하면 4 m/s 항해 중 피하는 동안 평균 0.7 m/s 로 떨어졌다.
+    full_speed: bool = False
 
     def __post_init__(self):
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == 'full_speed':
+                if not isinstance(value, bool):
+                    raise ValueError("full_speed는 True/False여야 합니다.")
+                continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{field.name}은 유한한 양수여야 합니다.")
         for name in ('image_width', 'image_height'):

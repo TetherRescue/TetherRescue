@@ -122,6 +122,33 @@ def test_goes_around_rock_on_the_way_and_arrives():
     assert manager.readings()['stuck_count'] == 0
 
 
+def test_full_speed_must_be_bool():
+    assert AvoidSettings().full_speed is False
+    with pytest.raises(ValueError):
+        AvoidSettings(full_speed=1)
+
+
+@needs_camera
+def test_full_speed_goes_around_rock_without_slowing_down():
+    # 하나개 출항처럼 15 km/h·추진기 최대 힘. full_speed 면 돌아가는 동안에도 감속하지 않는다
+    def avoiding_speeds(full_speed):
+        manager, _ = _manager(rocks=[(15., 0., 1.5)], target=(40., 0.))
+        manager.settings = replace(manager.settings, max_speed=15 / 3.6, max_force=2 * config.Thruster.MAX_FORWARD)
+        manager.camera.settings = AvoidSettings(full_speed=full_speed)
+        speeds, world = [], manager.world
+        rock_ids = {i for i in range(world.model.ngeom) if world.model.geom(i).name.startswith('test_rock_')}
+        touched = False
+        while world.data.time < 60. and not manager.arrived:
+            manager.step()
+            touched |= any(c.geom1 in rock_ids or c.geom2 in rock_ids for c in world.data.contact[:world.data.ncon])
+            if manager.avoiding:
+                speeds.append(manager.readings()['speed'])
+        assert manager.arrived and not touched
+        return np.mean(speeds)
+
+    assert avoiding_speeds(True) > 1.5 * avoiding_speeds(False)
+
+
 def test_without_avoidance_boat_hits_the_rock():
     manager, _ = _manager(rocks=[(15., 0., 1.5)], avoid=False)
     assert _run(manager, 40.) and not manager.arrived
