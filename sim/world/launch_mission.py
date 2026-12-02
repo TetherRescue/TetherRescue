@@ -61,6 +61,11 @@ class LaunchSettings:
     # 이유 (2026-11-25 측정, 50 m 잔잔한 물): 60 → 200 이면 견인 46 → 28 초, 사람 최대 0.23 → 0.40 m/s,
     # 최대 장력 155 → 175 N. 힘 상한 60 N 은 그대로 (160 N 으로 올려도 거의 같은 시간, 허우적대는 사람에게서 장력만 커짐)
     tow_speed_gain: float = 200.
+    # 견인 힘 상한 [N]. 추진기 전부는 2 × 78 = 156 N. [시험값]
+    #   2026-12-02 동경, 하나개 185 m 견인 잔잔한 물 측정 (힘 상한 → 견인 시간·장력 평균·머리 중심이 물 아래인 시간):
+    #     60 N 350 초·54 N·0.1% / 100 N 297 초·93 N·0.1% / 156 N 351 초·125 N·19%
+    #   세게 끌수록 사람이 물을 헤쳐 빨라지지 않고 머리만 잠긴다 → 100 N (전에는 접근용 60 N 을 그대로 썼다)
+    tow_max_force: float = 100.
     # 견인 끝에서 배가 stop_tolerance 보다 이만큼 [m] 더 벗어나면 다시 다가간다 (아래 _start_tow)
     tow_reapproach_margin: float = .05
     # 발사 자리에서 stop_tolerance 보다 이만큼 [m] 더 벗어나면 다시 다가간다
@@ -318,6 +323,7 @@ class LaunchMission:
         tolerance = self.approach.navigation.position_tolerance
         self.controller.settings = replace(
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.launch.tow_speed_gain,
+            max_force=self.launch.tow_max_force,
             capture_radius=tolerance, reapproach_radius=tolerance + self.launch.tow_reapproach_margin)
         self.controller.reset()
         if self.tow_avoid is not None:

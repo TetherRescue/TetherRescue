@@ -107,7 +107,8 @@ def test_tow_uses_its_own_gain_and_reapproaches_outside_tolerance():
     mission._start_tow()
     navigation = mission.approach.navigation
     assert controller.settings.speed_gain == mission.launch.tow_speed_gain > navigation.speed_gain
-    assert controller.settings.max_force == navigation.max_force   # 힘 상한은 그대로
+    # 견인 힘 상한은 접근용(60 N)과 따로 둔다 (2026-12-02: 100 N 이 가장 빠르고 머리 잠김은 같다)
+    assert controller.settings.max_force == mission.launch.tow_max_force > navigation.max_force
     # 허용 오차 밖에서 옆으로 벗어나 멈춘 배는 (옆으로 못 가므로) 정착에 갇히지 않고 다시 다가가야 한다
     side = data.xmat[mission.robot.body_id].reshape(3, 3)[:2, 1]
     for offset, phase in ((navigation.position_tolerance - .05, Phase.SETTLE),
