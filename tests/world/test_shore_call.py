@@ -38,17 +38,46 @@ def test_four_beats_use_different_poses_on_hanagae():
     assert boats[0] > SHORE_X > boats[-1]
     assert boats[-1] < boats[0] - 5.0
 
-    # 한 주기의 1/4 지점이면 팔·다리 흔들림이 가장 크다.
-    walk = ShoreCall.pose('walk', 0.25 / 1.45)
-    seek = ShoreCall.pose('seek', 0.25 / 3.6)
-    spot = ShoreCall.pose('spot', 1.0)
-    push = ShoreCall.pose('push', 0.4)
-    assert spot['arm_r'] > 2.2
-    assert abs(walk['arm_r']) < 0.8
-    assert abs(seek['leg_l']) > 0.9 > abs(walk['leg_l'])
-    assert push['torso'] > 0.5 > walk['torso']
-    assert push['pelvis'] < walk['pelvis'] - 0.2
+    # 걸음·달리기는 두 다리가 번갈아 앞뒤로, 달리기가 더 크게 흔든다 (예전엔 다리가 몸에 붙어 미끄러졌다).
+    def swing(phase):
+        t0 = _beat_start(call, phase)
+        beat = next(b for b in call.route.beats if b['name'] == phase)
+        legs = [call.sample(t0 + beat['duration'] * k / 40)['legs'] for k in range(5, 30)]
+        return max(abs(np.arctan2(leg['l'][2], leg['l'][0]) - np.arctan2(leg['r'][2], leg['r'][0])) for leg in legs)
+
+    assert swing('seek') > swing('walk') > 0.5
+    spot = call.sample(_beat_start(call, 'spot') + 1.5)
+    assert spot['arms']['r'][2] > 0.8 > abs(spot['arms']['r'][0])      # 오른팔을 앞으로 뻗어 가리킨다
+    walk = call.sample(1.0)
+    push = call.sample(_beat_start(call, 'push') + 1.5)
+    assert push['lean'] > 0.5 > walk['lean']
+    assert push['head'][2] - push['feet'][2] < walk['head'][2] - walk['feet'][2] - 0.1
     assert abs(call.sample(_beat_start(call, 'seek') + 2.0)['feet'][1]) < abs(call.sample(0.4)['feet'][1])
+
+    # 앞으로 숙인다: 밀 때 머리가 발보다 미는 쪽(배가 향한 쪽)에 있다 (예전엔 뒤로 젖혀졌다).
+    forward = np.array([np.cos(call.route.boat_yaw), np.sin(call.route.boat_yaw)])
+    assert (push['head'][:2] - push['feet'][:2]) @ forward > 0.3
+
+
+def test_shore_caller_never_glides_faster_than_a_run():
+    """발이 한 번에 순간 이동하거나 걷는 자세로 빠르게 미끄러지지 않는다. 달리는 쪽을 보고 달린다."""
+    call = hanagae_shore_call((SHORE_X - 40.0, 0.0))
+    step = 0.05
+    previous = call.sample(0.0)
+    t = step
+    while t <= call.duration:
+        sample = call.sample(t)
+        speed = np.linalg.norm(sample['feet'][:2] - previous['feet'][:2]) / step
+        assert speed < 4.0, (sample['phase'], t, speed)
+        if sample['phase'] in ('walk', 'aside', 'spot'):
+            assert speed < 2.2, (sample['phase'], t, speed)
+        assert 0.6 < sample['pelvis'] < 1.1
+        previous = sample
+        t += step
+    seek = next(b for b in call.route.beats if b['name'] == 'seek')
+    mid = call.sample(_beat_start(call, 'seek') + seek['duration'] / 2)
+    heading = np.arctan2(*(seek['p1'] - seek['p0'])[1::-1])
+    assert abs((mid['facing'] - heading + np.pi) % (2 * np.pi) - np.pi) < 0.3
 
 
 def test_wolmido_pushes_the_boat_from_dry_sand_to_the_water_start():
