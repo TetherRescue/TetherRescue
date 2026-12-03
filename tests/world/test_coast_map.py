@@ -176,7 +176,9 @@ def test_hanagae_sea_and_patch_are_one_mesh_that_meets_at_the_patch_edge():
     model, data = world.model, world.data
     mesh_id = water.update_surface_visual(model, data)
     assert mesh_id == model.mesh('hanagae_sea').id
-    assert water.extra_meshes[-1] == model.mesh("hanagae_swash").id
+    assert water.extra_meshes == ()                       # 바위 물막·해변 물결도 이 메시 안 (한 번에 올린다)
+    assert water.beach.mesh[0] == mesh_id and water._film[0] == mesh_id
+    assert model.mesh_texcoordnum[mesh_id] == model.mesh_vertnum[mesh_id]
     gx, gy = water.patch_xy
     z = water.patch_z
     edge = np.zeros(gx.shape, bool)
@@ -257,7 +259,7 @@ def test_rock_film_is_drawn_and_water_mesh_hides_inside_the_rock():
     model, data = world.model, world.data
     assert water.impact.rock_runup is False               # 바위 앞 물은 계산이 한다 (흉내 끔)
     water.update_surface_visual(model, data)
-    assert water.extra_meshes == (model.mesh('hanagae_rock_film').id, model.mesh('hanagae_swash').id)
+    assert water.extra_meshes == () and water._film is not None
     # 패치를 돌섬 위로 옮겨 그리면 바위 안 꼭짓점은 바위 면 아래
     water.update_surface_visual(model, data, center_xy=REEF_CENTER)
     gx, gy = water.patch_xy

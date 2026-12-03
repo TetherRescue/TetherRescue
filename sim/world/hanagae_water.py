@@ -10,8 +10,13 @@ tools/my_lab/hanagae_irregular_lab.py HanagaeWater 와 irregular_lab.LabWater �
   돌섬          : 바다가 얕은 물 계산(swe_rock.SweSea)을 붙이고 있으면 물리 스텝마다 진행하고 (add_forces),
                   바위 안 수면은 바위 면 아래로 숨기고, 바위 위로 넘친 물은 더 촘촘한 물막 메시로 그린다
 
-바깥 격자와 패치는 메시 하나다. 따로 올리면 그 사이에 그려진 프레임에서 새 패치 + 옛 바깥 격자가 섞여
-패치 경계가 깜빡였다 (실험실 2026-12-02). 팀 Water 의 패치 메시(wave_visual)는 만들지 않는다.
+바깥 격자, 패치, 바위 물막, 해변 물결은 메시 하나다 (꼭짓점 순서대로 네 구역).
+  - 따로 올리면 그 사이에 그려진 프레임에서 새 패치 + 옛 바깥 격자가 섞여 패치 경계가 깜빡였다 (실험실 2026-12-02).
+  - 화면에 올리는 호출 (viewer.update_mesh) 은 화면 스레드가 한 장 그릴 때까지 기다린다. CPU 렌더링에서 한 장 약 60 ms
+    라 메시 3개를 올리면 수면이 초당 2~3번만 바뀌었다 (2026-12-03 측정) → 하나로 합쳐 한 번에 올린다.
+  - 해변 물결은 색 띠 텍스처(beach_ramp)로 수심에 따라 색을 바꾼다. 메시 하나라 재질도 하나이므로 바다·패치·물막도
+    같은 텍스처를 쓰고, 텍스처 좌표를 색 띠의 바다 색 끝 (SEA_U) 에 둔다 → 색은 전과 같다.
+팀 Water 의 패치 메시(wave_visual)는 만들지 않는다.
 """
 
 import math
@@ -35,18 +40,25 @@ SEAM_BAND = 8.0                    # 패치 가장자리 이 폭에서 패치 �
 #   바깥만 밋밋하고 어두워 패치 경계가 드러났다 (실험실 렌더 2026-12-01).
 BOAT_GAP = 0.02                    # 배 둘레 수면은 갑판보다 이만큼 아래 [m]
 BEACH_UNDER = 0.03                 # 해변 물결 띠의 바다 메시는 해변 물결보다 이만큼 아래 [m]
-FILM_NAME = 'hanagae_rock_film'
+SEA_U = 0.996                      # 바다·패치·물막의 텍스처 좌표 u: 해변 색 띠의 바다 색 끝 (끝 화소는 피한다)
 FILM_MIN = 0.02                    # 바위 위 이보다 얇은 물은 그리지 않는다 [m]
 FILM_HIDE = 0.06                   # 마른 바위: 물막·바다 메시를 바위 면 아래 이만큼 숨긴다 [m]
 FILM_UNDER = 0.03                  # 바위 밖 물 위 물막 칸은 바다 메시 바로 아래 (바다 메시가 그린다) [m]
 ROCK_NEAR = 0.2                    # 바위 면이 정수면 − 이 값보다 높은 곳만 바위로 본다 [m]
 
 
+def _grid_faces(ny, nx):
+    """행 = y, 열 = x 격자 꼭짓점 (번호 = 행 x nx + 열) 의 삼각형 2개씩. 위에서 보면 반시계 → 법선이 위."""
+    idx = np.arange(nx * ny).reshape(ny, nx)
+    a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
+    return np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
+
+
 class HanagaeWater(Water):
     """팀 Water (부력·저항) + 하나개 바다 화면 메시 하나 (바깥 격자 + 배 주변 패치).
 
-    impact: splash_fx.SplashFX (물보라·메시 손질). beach: beach_fx.BeachFX (해변 물결 메시). 둘 다 없어도 된다.
-    update_surface_visual() 은 합친 메시 번호를 돌려주고, 같이 올릴 메시는 extra_meshes 에 있다 (바위 물막, 해변 물결).
+    impact: splash_fx.SplashFX (물보라·메시 손질). beach: beach_fx.BeachFX (해변 물결). 둘 다 없어도 된다.
+    update_surface_visual() 은 합친 메시 번호 하나를 돌려준다 (바위 물막·해변 물결도 그 안에 있다).
     """
 
     def __init__(self, waves, *, sea_bounds, sea_rgba, floating_bodies=(), rock_top=None, rock_box=None):
@@ -91,29 +103,12 @@ class HanagaeWater(Water):
         i0, i1 = max(cols.min() - 2, 0), min(cols.max() + 3, swe.nx)
         return (slice(j0, j1), slice(i0, i1)), rock[j0:j1, i0:i1]
 
-    def _build_film(self, spec):
+    def _film_mesh(self):
+        """바위 물막 구역의 처음 꼭짓점·면 (얕은 물 계산 칸)."""
         (sj, si), _ = self._film_cells()
         X, Y, b = self.swe.X[sj, si], self.swe.Y[sj, si], self.swe.b[sj, si]
-        ny, nx = X.shape
-        verts = np.stack([X, Y, b - FILM_HIDE], axis=-1).reshape(-1, 3)   # 바위 모양: 평면 아님 (관성 계산)
-        idx = np.arange(nx * ny).reshape(ny, nx)
-        a, bb, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
-        faces = np.concatenate([np.stack([a, bb, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
-        spec.add_mesh(name=FILM_NAME, uservert=verts.ravel().tolist(), userface=faces.ravel().tolist(),
-                      inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
-        spec.worldbody.add_geom(name=FILM_NAME, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=FILM_NAME,
-                                rgba=list(self.sea_rgba), contype=0, conaffinity=0, group=config.Groups.VISUAL)
-
-    def _bind_film(self, model):
-        mesh_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MESH, FILM_NAME)
-        geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, FILM_NAME)
-        assert mesh_id >= 0 and geom_id >= 0, '바위 물막 메시를 찾지 못함'
-        (sj, si), rock = self._film_cells()
-        assert model.mesh_vertnum[mesh_id] == rock.size and model.mesh_normalnum[mesh_id] == rock.size
-        rot = np.zeros(9)
-        mujoco.mju_quat2Mat(rot, model.geom_quat[geom_id])
-        self._film = (int(mesh_id), model.mesh_vertadr[mesh_id], model.mesh_normaladr[mesh_id],
-                      rot.reshape(3, 3), model.geom_pos[geom_id].copy(), sj, si, rock)
+        verts = np.stack([X, Y, b - FILM_HIDE], axis=-1).reshape(-1, 3)   # 바위 모양
+        return verts, _grid_faces(*X.shape)
 
     def _update_film(self, model):
         mesh_id, vadr, nadr, rot, pos, sj, si, rock = self._film
@@ -161,28 +156,46 @@ class HanagaeWater(Water):
         ys = np.arange(math.floor(y0 / FAR_STEP) * FAR_STEP, y1 + 1e-9, FAR_STEP)
         return xs, ys
 
+    def _has_film(self):
+        return self.swe is not None and self.rock_top is not None
+
     def build(self, spec):
         super().build(spec)
         xs, ys = self._far_axes()
         X, Y = np.meshgrid(xs, ys)                        # 행 = y, 열 = x
         self._far_xy = (X, Y)
-        ny, nx = X.shape
         surface = config.WaterParams.SURFACE_Z
-        verts = np.stack([X, Y, surface + 0.01 * np.sin(X)], -1).reshape(-1, 3)   # 완전 평면이면 관성 계산 퇴화
-        idx = np.arange(nx * ny).reshape(ny, nx)
-        a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
-        faces = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
-        # 패치는 뒤쪽 (꼭짓점 nx*ny 번부터). 처음 높이는 1 m 아래: 바깥 격자와 같은 자리면 컴파일 때 합쳐질 수 있다
+        # 구역 1: 바깥 격자. 완전 평면이면 관성 계산이 퇴화한다
+        parts = [(np.stack([X, Y, surface + 0.01 * np.sin(X)], -1).reshape(-1, 3), _grid_faces(*X.shape))]
+        # 구역 2: 패치. 처음 높이는 1 m 아래: 다른 구역 꼭짓점과 같은 자리면 컴파일 때 합쳐질 수 있다
         gx, gy = np.meshgrid(self._axis, self._axis)
-        patch = np.stack([gx, gy, surface - 1.0 + 0.01 * np.cos(gx + 0.3 * gy)], -1).reshape(-1, 3)
-        verts = np.vstack([verts, patch])
-        faces = np.vstack([faces, W.wave_surface_faces(False) + nx * ny])
-        spec.add_mesh(name=MESH_NAME, uservert=verts.ravel().tolist(), userface=faces.ravel().tolist(),
-                      inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
-        spec.worldbody.add_geom(name=MESH_NAME, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=MESH_NAME,
-                                rgba=list(self.sea_rgba), contype=0, conaffinity=0, group=config.Groups.VISUAL)
-        if self.swe is not None and self.rock_top is not None:
-            self._build_film(spec)
+        parts.append((np.stack([gx, gy, surface - 1.0 + 0.01 * np.cos(gx + 0.3 * gy)], -1).reshape(-1, 3),
+                      W.wave_surface_faces(False)))
+        if self._has_film():                              # 구역 3: 바위 물막
+            parts.append(self._film_mesh())
+        if self.beach is not None:                        # 구역 4: 해변 물결 (텍스처 좌표는 해변이 매 프레임 쓴다)
+            parts.append(self.beach.grid_mesh())
+        verts, faces, start = [], [], 0
+        self._sections = []
+        for v, f in parts:
+            verts.append(v)
+            faces.append(f + start)
+            self._sections.append((start, len(v)))
+            start += len(v)
+        verts, faces = np.vstack(verts), np.vstack(faces)
+        mesh = dict(name=MESH_NAME, uservert=verts.ravel().tolist(), userface=faces.ravel().tolist(),
+                    inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
+        geom = dict(name=MESH_NAME, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=MESH_NAME,
+                    contype=0, conaffinity=0, group=config.Groups.VISUAL)
+        if self.beach is not None:
+            tex = np.zeros((len(verts), 2))
+            tex[:, 0], tex[:, 1] = SEA_U, 0.5
+            mesh['usertexcoord'] = tex.ravel().tolist()
+            geom.update(material=self.beach.material, rgba=(1, 1, 1, 1))
+        else:
+            geom.update(rgba=list(self.sea_rgba))
+        spec.add_mesh(**mesh)
+        spec.worldbody.add_geom(**geom)
 
     def bind(self, model):
         super().bind(model)
@@ -191,19 +204,32 @@ class HanagaeWater(Water):
         assert mesh_id >= 0 and geom_id >= 0, '하나개 바다 메시를 찾지 못함'
         X, Y = self._far_xy
         x, y = X.ravel(), Y.ravel()
-        count = x.size + self._patch_n
+        count = sum(n for _, n in self._sections)
+        assert self._sections[0] == (0, x.size) and self._sections[1] == (x.size, self._patch_n)
+        # 꼭짓점 i ↔ 법선 i (↔ 텍스처 좌표 i): 컴파일이 꼭짓점을 합치거나 바꾸지 않았는지
         assert model.mesh_vertnum[mesh_id] == count and model.mesh_normalnum[mesh_id] == count
         face = slice(model.mesh_faceadr[mesh_id], model.mesh_faceadr[mesh_id] + model.mesh_facenum[mesh_id])
-        assert np.array_equal(model.mesh_facenormal[face], model.mesh_face[face])   # 법선 i = 꼭짓점 i
+        assert np.array_equal(model.mesh_facenormal[face], model.mesh_face[face])
+        vadr, nadr = model.mesh_vertadr[mesh_id], model.mesh_normaladr[mesh_id]
         rot = np.zeros(9)
         mujoco.mju_quat2Mat(rot, model.geom_quat[geom_id])
-        self._mesh = (int(mesh_id), model.mesh_vertadr[mesh_id], model.mesh_normaladr[mesh_id],
-                      rot.reshape(3, 3), model.geom_pos[geom_id].copy())
+        rot, pos = rot.reshape(3, 3), model.geom_pos[geom_id].copy()
+        self._mesh = (int(mesh_id), vadr, nadr, rot, pos)
         self._bind_far(x, y)
+        sections = iter(self._sections[2:])
         self._film = None
-        if self.swe is not None and self.rock_top is not None:
-            self._bind_film(model)
-        self.extra_meshes = ()      # 해변 물결 메시 번호는 첫 갱신 때 (해변 부품이 물보다 늦게 bind 될 수 있다)
+        if self._has_film():
+            start, n = next(sections)
+            (sj, si), rock = self._film_cells()
+            assert n == rock.size
+            self._film = (int(mesh_id), vadr + start, nadr + start, rot, pos, sj, si, rock)
+        if self.beach is not None:
+            start, n = next(sections)
+            assert model.mesh_texcoordnum[mesh_id] == count
+            assert np.array_equal(model.mesh_facetexcoord[face], model.mesh_face[face])
+            tadr = model.mesh_texcoordadr[mesh_id]
+            self.beach.attach(int(mesh_id), vadr + start, nadr + start, tadr + start, rot, pos, n)
+        self.extra_meshes = ()      # 따로 올릴 메시 없음 (모두 이 메시 안)
 
     def _bind_far(self, x, y):
         """바깥 격자의 시간 무관 부분. eta = Σ A sin(θ0 − ωt) = Σ A [sin θ0 cos ωt − cos θ0 sin ωt].
@@ -367,18 +393,14 @@ class HanagaeWater(Water):
         if self.impact is not None:
             verts = self.impact.dress(verts, t)
         verts = self._hide_in_rock(verts)
-        extras = ()      # 같이 올릴 메시: 바위 물막, 해변 물결
-        if self._film is not None:
-            if self.swe.t is not None:   # 계산은 첫 물리 스텝부터
-                self._update_film(model)
-            extras = (self._film[0],)
+        if self._film is not None and self.swe.t is not None:   # 계산은 첫 물리 스텝부터
+            self._update_film(model)
         if self.beach is not None and self.beach.mesh is not None:
-            extras = extras + (self.beach.update(model, self._beach_eta(center, heights, far), t),)
+            self.beach.update(model, self._beach_eta(center, heights, far), t)
             # 해변 띠는 해변 물결 메시가 그린다. 바다 메시는 바로 그 아래에
             band = np.nonzero(verts[:, 0] > self.beach.x0 + 0.1)[0]
             under = self.beach.shown_at(verts[band, 0], verts[band, 1]) - BEACH_UNDER
             verts[band, 2] = np.minimum(verts[band, 2], under)
-        self.extra_meshes = extras
         verts = self._clear_boat(verts, data)
         z = verts[:, 2].reshape(gx.shape)
         dz_dx, dz_dy = self._join_patch_edge(center, gx, gy, z, dz_dx, dz_dy, far)
