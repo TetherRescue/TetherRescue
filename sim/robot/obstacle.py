@@ -131,14 +131,10 @@ class CameraObstacleSensor:
 
     def images(self, data):
         """(깊이 [m], 구분 영상 (H, W, 2) = geom 번호·종류) 를 그린다."""
-        renderer = self.renderer
-        renderer.update_scene(data, self.camera_id, self._option)
-        renderer.enable_depth_rendering()
-        depth = renderer.render().copy()
-        renderer.disable_depth_rendering()
-        renderer.enable_segmentation_rendering()
-        segment = renderer.render().copy()
-        renderer.disable_segmentation_rendering()
+        from sim.robot.camera_render import render_segment_depth
+
+        self.renderer.update_scene(data, self.camera_id, self._option)
+        segment, depth = render_segment_depth(self.renderer)   # 한 번 그려 둘 다 읽는다
         return depth, segment
 
     def points(self, data):
