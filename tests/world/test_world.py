@@ -201,3 +201,11 @@ def test_articulated_arms_have_no_self_contact():
     human = [g for g in range(model.ngeom) if model.geom_group[g] == config.Groups.PHYSICS]
     assert len({model.geom_bodyid[g] for g in human}) > 1
     assert not any(_collides(model, a, b) for a in human for b in human if a < b)
+
+
+def test_sea_textures_are_png_and_reused():
+    from sim.world import sea_textures
+    for name in sea_textures.SPRITE_NAMES + sea_textures.BEACH_NAMES:
+        data = sea_textures.png_bytes(name)
+        assert data[:8] == b'\x89PNG\r\n\x1a\n'
+        assert sea_textures.png_bytes(name) is data      # 두 번째는 다시 그리지 않는다

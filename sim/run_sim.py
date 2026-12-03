@@ -26,9 +26,17 @@ from sim.world.sortie import CRUISE_SPEED, RescueSortie, SortieSettings
 MAPS = ('hanagae', 'wolmido')
 TIDES = ('high', 'low')
 WEATHERS = ('clear', 'rain', 'fog')
-# 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 WAVE_HEIGHT_ON으로 올린다 (WAVES_THREE 가장 큰 물결과 같은 높이).
+# 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 wave_height_on(맵)으로 올린다.
+#   하나개: 유의파고 Hs (불규칙 파도, coast_map.hanagae_splash_sea). 기본 1.0 = my_lab 하나개 실험 맵 --hs 1.0.
+#   월미도: 가장 큰 물결 진폭. 기본 0.2 = WAVES_THREE 가장 큰 물결.
 WAVE_HEIGHT_MAX = 1.5
 WAVE_HEIGHT_ON = 0.2
+WAVE_HEIGHT_ON_HANAGAE = 1.0
+
+
+def wave_height_on(map_name):
+    """'출렁임'을 고르면 올라가는 파도 높이 [m]. 하나개는 유의파고라 월미도보다 크다."""
+    return WAVE_HEIGHT_ON_HANAGAE if map_name == 'hanagae' else WAVE_HEIGHT_ON
 # 배 속도 슬라이더 [m/s]. 최고는 U-Safe 공식 최고 속도 15 km/h (sortie.CRUISE_SPEED, 추진기 힘을 여기에 맞춤).
 #   2026-12-02 동경: 0.2–10 이었는데 4.2 m/s 위로는 추진기가 못 따라가 의미가 없었다. 기본은 최고 속도.
 BOAT_SPEED_MIN = 0.2
@@ -96,7 +104,7 @@ def main():
 
 
 def open_session(setup, args):
-    """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 WAVE_HEIGHT_ON).
+    """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 wave_height_on).
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
@@ -110,7 +118,7 @@ def open_session(setup, args):
         mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
                                       wave_set=_full_scale_waves(), tide_drop=tide)
         session = WolmidoSession(setup, mission)
-    _apply_wave_height(session, WAVE_HEIGHT_ON if setup.waves else 0.0)
+    _apply_wave_height(session, wave_height_on(setup.map) if setup.waves else 0.0)
     return session
 
 
@@ -147,21 +155,31 @@ class HanagaeSession:
         from sim.world.struggle import Struggle
         coast.animate(self.world.model, self.world.data)
         mujoco.mj_forward(self.world.model, self.world.data)
-        impact = getattr(self.sortie.water, 'impact', None)
+        water = self.sortie.water
+        now = float(self.world.data.time)
+        impact = getattr(water, 'impact', None)
         if impact is not None:
-            impact.update(float(self.world.data.time))
+            impact.update(now)
         self._draw_gps(viewer.user_scn)
         struggle = next((part for part in self.world.parts if isinstance(part, Struggle)), None)
         if struggle is not None:
             struggle.draw(viewer.user_scn, self.world.model, self.world.data)
+        # 수면을 먼저 채운다: 물보라·해변 거품이 이번 프레임 수면 높이 위에 놓인다
+        mesh_id = water.update_surface_visual(self.world.model, self.world.data)
+        meshes = () if mesh_id is None else (mesh_id, *getattr(water, 'extra_meshes', ()))
+        from sim.world.splash_fx import cam_forward, cam_position
+        eye, forward = cam_position(viewer.cam), cam_forward(viewer.cam)
         if impact is not None:
-            impact.draw(viewer.user_scn, float(self.world.data.time))
+            impact.draw(viewer.user_scn, now, eye, forward)
+        beach = getattr(water, 'beach', None)
+        if beach is not None and beach.mesh is not None:
+            beach.draw(viewer.user_scn, now, eye, forward)
         self.sortie.shore.draw(viewer.user_scn)
         box = getattr(self, '_weather_box', None)
         if box is not None:
             box.draw_fog(viewer.user_scn, viewer.cam, self.world.data.time)
             box.draw_rain(viewer.user_scn, viewer.cam.lookat, self.world.data.time)
-        return self.sortie.water.update_surface_visual(self.world.model, self.world.data), None
+        return meshes, None
 
     def lines(self):
         from sim.world.coast_map import SHORE_X
@@ -294,7 +312,10 @@ def _scale_part_waves(part, meters):
         from sim.water.sea import Sea
         waves = part.waves
         if isinstance(waves, Sea):
-            peak = float(np.max(np.abs(waves.groups[0][1]))) if waves.groups[0][1].size else 0.2
+            if waves.hs is not None:
+                peak = waves.hs   # 불규칙 파도 (하나개): 슬라이더 값 = 유의파고
+            else:
+                peak = float(np.max(np.abs(waves.groups[0][1]))) if waves.groups[0][1].size else 0.2
             part._wave_base = ('sea', waves, peak or 0.2)
         elif waves:
             peak = max(abs(amp) for amp, *_rest in waves) or 0.2
@@ -741,7 +762,7 @@ def _build_panel(root, state):
 
     state.setdefault('paused', False)
     state.setdefault('reset', False)
-    state.setdefault('wave_height', WAVE_HEIGHT_ON if setup.waves else 0.0)
+    state.setdefault('wave_height', wave_height_on(setup.map) if setup.waves else 0.0)
     state.setdefault('boat_speed', BOAT_SPEED_DEFAULT)
     state.setdefault('play_speed', 1)
     state.setdefault('camera_view', CAMERA_VIEWS[0][0])
@@ -773,7 +794,8 @@ def _build_panel(root, state):
         return variable
 
     wave_height = slider(f'파도 높이  0–{WAVE_HEIGHT_MAX:g} m', 'wave_height', 0.0, WAVE_HEIGHT_MAX, 0.05,
-                         '수면이 평균보다 올라가는 높이입니다. 0이면 잔잔하고, 올릴수록 물결이 커집니다. '
+                         '하나개는 유의파고(큰 물결 1/3 의 마루~골 높이), 월미도는 수면이 평균보다 올라가는 높이입니다. '
+                         '0이면 잔잔하고, 올릴수록 물결이 커집니다. '
                          '모든 맵에 바로 반영되고, 창을 다시 열지 않습니다.')
     slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s (최고 {BOAT_SPEED_MAX * 3.6:.0f} km/h)', 'boat_speed',
            BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.01,
@@ -839,7 +861,7 @@ def _build_panel(root, state):
         if value == 'off':
             wave_height.set(0.0)
         elif wave_height.get() <= 0:
-            wave_height.set(WAVE_HEIGHT_ON)
+            wave_height.set(wave_height_on(picks['map'].get()))
 
     wave_height.trace_add('write', sync_wave_choice)
     weather_row = tk.Frame(root, bg='#efeae2')
@@ -882,7 +904,8 @@ def _build_panel(root, state):
     )).pack(fill='x')
     group('파도', 'waves', (
         ('off', '잔잔', '파도 높이를 0으로 둡니다. 수면이 평평하고 해안이나 바위에 철썩이지 않습니다.'),
-        ('on', '출렁임', f'파도 높이를 {WAVE_HEIGHT_ON:g} m로 올립니다. 하나개에서는 모래와 돌섬에 닿으면 물보라가 납니다.'),
+        ('on', '출렁임', f'파도 높이를 올립니다 (하나개 유의파고 {WAVE_HEIGHT_ON_HANAGAE:g} m, 월미도 {WAVE_HEIGHT_ON:g} m). '
+                       '하나개에서는 모래와 돌섬에 닿으면 물보라가 납니다.'),
     ), on_pick=pick_waves).pack(fill='x')
     extra = [
         group('물때', 'tide', (
@@ -960,6 +983,15 @@ def _flush_and_exit(code):
     os._exit(code)
 
 
+def _mesh_ids(mesh_id):
+    """sync_visuals 가 돌려준 메시 번호 (없음, 하나, 여러 개) → 튜플."""
+    if mesh_id is None:
+        return ()
+    if isinstance(mesh_id, (tuple, list)):
+        return tuple(int(mesh) for mesh in mesh_id)
+    return (int(mesh_id),)
+
+
 class BowCameraInset:
     """배 앞 카메라(cam_bow)가 보는 장면을 시뮬 창 오른쪽 아래 작은 화면으로 띄운다. 표시만 한다.
 
@@ -1001,15 +1033,19 @@ class BowCameraInset:
         self._person = (root == model.body_rootid[human]) if human >= 0 else np.zeros(model.ngeom, bool)
 
     def update(self, data, mesh_id=None, hfield_id=None, render=True):
-        """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다 (render=False 면 올리기만)."""
+        """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다 (render=False 면 올리기만).
+
+        mesh_id: 메시 번호 하나 또는 여러 개 (하나개: 바다 + 해변 물결).
+        """
         import mujoco
         if self.renderer is None:
             return
         renderer = self.renderer
-        if mesh_id is not None or hfield_id is not None:
+        meshes = _mesh_ids(mesh_id)
+        if meshes or hfield_id is not None:
             renderer._gl_context.make_current()
-            if mesh_id is not None:
-                mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh_id)
+            for mesh in meshes:
+                mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh)
             if hfield_id is not None:
                 mujoco.mjr_uploadHField(self.model, renderer._mjr_context, hfield_id)
         if not render:   # 화면에 안 보이는 동안은 그리지 않는다 (다시 고르면 바로 그린다)
@@ -1091,10 +1127,11 @@ class TrackingInset:
 
     def update(self, data, camera, mesh_id=None, render=True):
         import mujoco
-        if camera is not None and mesh_id is not None:   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
+        if camera is not None and _mesh_ids(mesh_id):   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
             renderer = camera.gimbal.renderer
             renderer._gl_context.make_current()
-            mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh_id)
+            for mesh in _mesh_ids(mesh_id):
+                mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh)
         if camera is None or not render:
             self.image, self.label, self._camera = None, '', None
             return
@@ -1208,8 +1245,9 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
         if state['quit']:
             return None
         # 화면 스레드를 기다리는 호출은 _guarded 로만 부른다 (창이 닫히면 False → 창 닫힘과 같게 끝낸다)
-        if mesh_id is not None and not _guarded(viewer, viewer.update_mesh, mesh_id):
-            return None
+        for mesh in _mesh_ids(mesh_id):
+            if not _guarded(viewer, viewer.update_mesh, mesh):
+                return None
         if hfield_id is not None and not _guarded(viewer, viewer.update_hfield, hfield_id):
             return None
         if texture is not None and not _guarded(viewer, viewer.update_texture, texture):
