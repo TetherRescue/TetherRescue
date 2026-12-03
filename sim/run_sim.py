@@ -148,7 +148,9 @@ class HanagaeSession:
         self.sortie.step()
         return self.sortie.done
 
-    def sync_visuals(self, viewer):
+    def sync_visuals(self, viewer, surface=True):
+        """화면 장식을 그리고 올릴 메시 번호들을 돌려준다. surface=False 면 수면 메시는 그대로 둔다
+        (앞 프레임 메시를 아직 화면에 올리는 중: 그동안 꼭짓점을 고쳐 쓰지 않는다)."""
         import mujoco
         from sim.world.coast_map import CoastalMap
         coast = next(part for part in self.world.parts if isinstance(part, CoastalMap))
@@ -165,8 +167,10 @@ class HanagaeSession:
         if struggle is not None:
             struggle.draw(viewer.user_scn, self.world.model, self.world.data)
         # 수면을 먼저 채운다: 물보라·해변 거품이 이번 프레임 수면 높이 위에 놓인다
-        mesh_id = water.update_surface_visual(self.world.model, self.world.data)
-        meshes = () if mesh_id is None else (mesh_id, *getattr(water, 'extra_meshes', ()))
+        meshes = ()
+        if surface:
+            mesh_id = water.update_surface_visual(self.world.model, self.world.data)
+            meshes = () if mesh_id is None else (mesh_id, *getattr(water, 'extra_meshes', ()))
         from sim.world.splash_fx import cam_forward, cam_position
         eye, forward = cam_position(viewer.cam), cam_forward(viewer.cam)
         if impact is not None:
@@ -253,7 +257,7 @@ class WolmidoSession:
             self.mission.step()
         return self.mission.arrived or self.mission.failed
 
-    def sync_visuals(self, viewer):
+    def sync_visuals(self, viewer, surface=True):
         from sim.world.rope_visual import draw_rope
         from sim.world.struggle import Struggle
         from sim.world.wave_visual import WaveSurface
@@ -269,7 +273,7 @@ class WolmidoSession:
         if self.sky is not None:
             self.sky.draw_fog(viewer.user_scn, viewer.cam, world.data.time)
             self.sky.draw_rain(viewer.user_scn, viewer.cam.lookat, world.data.time)
-        if wave is not None:
+        if wave is not None and surface:
             wave.update(world.model, world.data.time)
             return None, wave.hfield_id
         return None, None
@@ -976,6 +980,49 @@ def _guarded(viewer, upload, *args):
     return True
 
 
+class _ViewerCalls:
+    """화면 스레드를 기다리는 호출 (update_mesh·update_hfield·update_texture·set_images·set_texts) 을 뒤 스레드에서
+    차례로 부른다. 메인 루프 (물리) 는 기다리지 않는다.
+
+    이 호출들은 화면 스레드가 한 장을 그리고 처리할 때까지 기다린다. CPU 렌더링 (llvmpipe) 에서 하나개 한 장은
+    약 60 ms 라, 메인 루프에서 하나개 메시 3개 + 이미지 + 글자를 차례로 부르면 프레임마다 수백 ms 를 멈출 수 있었다.
+    기다리는 동안 GIL 은 놓인다 (2026-12-03 확인: 뒤 스레드에서 올리는 동안 메인 스레드가 그대로 돌았다).
+    한 묶음을 다 처리하기 전에는 다음 묶음을 받지 않는다 (idle). 그동안 메인 루프는 수면 메시를 새로 계산하지 않아,
+    올리는 중인 꼭짓점을 고쳐 쓰지 않는다 (my_lab irregular_lab._MeshUploader 와 같은 방식).
+    """
+
+    def __init__(self, viewer):
+        self.viewer = viewer
+        self.thread = None
+        self.closed = False          # 창이 닫혀 호출을 못 했다 → 메인 루프도 끝낸다
+
+    def idle(self):
+        return self.thread is None or not self.thread.is_alive()
+
+    def submit(self, calls):
+        import threading
+        if not calls or not self.idle():
+            return
+        self.thread = threading.Thread(target=self._run, args=(list(calls),), daemon=True)
+        self.thread.start()
+
+    def _run(self, calls):
+        try:
+            for call, args in calls:
+                if not _guarded(self.viewer, call, *args):
+                    self.closed = True
+                    return
+        except Exception:            # 창이 닫히는 중이면 호출이 실패할 수 있다 → 창 닫힘과 같게
+            self.closed = True
+
+    def finish(self):
+        """창을 닫기 전에 남은 호출이 끝나길 기다린다. UPLOAD_TIMEOUT 안에 안 끝나면 감시 타이머처럼 끝낸다."""
+        if self.thread is not None:
+            self.thread.join(UPLOAD_TIMEOUT)
+            if self.thread.is_alive():
+                _flush_and_exit(0)
+
+
 def _flush_and_exit(code):
     import sys
     sys.stdout.flush()
@@ -1018,6 +1065,7 @@ class BowCameraInset:
         self.image = None
         self.labels = []
         self._last_time = 0.0
+        self._pending_meshes, self._pending_hfields = set(), set()   # 아직 이 렌더러에 안 올린 형상
         if self.camera_id < 0:
             return
         self.renderer = mujoco.Renderer(model, self.HEIGHT, self.WIDTH)
@@ -1041,13 +1089,11 @@ class BowCameraInset:
         if self.renderer is None:
             return
         renderer = self.renderer
-        meshes = _mesh_ids(mesh_id)
-        if meshes or hfield_id is not None:
-            renderer._gl_context.make_current()
-            for mesh in meshes:
-                mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh)
-            if hfield_id is not None:
-                mujoco.mjr_uploadHField(self.model, renderer._mjr_context, hfield_id)
+        # 바뀐 수면은 모아 두었다가 그릴 때만 올린다 (초당 HZ 번). 매 프레임 올리면 하나개 메시 3개에
+        # 렌더러 하나당 약 16 ms 씩 들었다 (CPU 렌더링 llvmpipe, 2026-12-03 측정)
+        self._pending_meshes.update(_mesh_ids(mesh_id))
+        if hfield_id is not None:
+            self._pending_hfields.add(int(hfield_id))
         if not render:   # 화면에 안 보이는 동안은 그리지 않는다 (다시 고르면 바로 그린다)
             self.image = None
             return
@@ -1055,6 +1101,14 @@ class BowCameraInset:
         # 마지막으로 그린 뒤 1/HZ 가 안 지났으면 건너뛴다 (시간이 되돌아가면 = 처음부터, 바로 그린다)
         if self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
             return
+        if self._pending_meshes or self._pending_hfields:
+            renderer._gl_context.make_current()
+            for mesh in sorted(self._pending_meshes):
+                mujoco.mjr_uploadMesh(self.model, renderer._mjr_context, mesh)
+            for hfield in sorted(self._pending_hfields):
+                mujoco.mjr_uploadHField(self.model, renderer._mjr_context, hfield)
+            self._pending_meshes.clear()
+            self._pending_hfields.clear()
         renderer.update_scene(data, self.camera_id, self.option)
         image = renderer.render().copy()
         # 하나개 맵은 하늘 배경이 없어 수평선 위가 검다 → 아무것도 안 그려진 화소만 하늘색으로
@@ -1124,19 +1178,34 @@ class TrackingInset:
         self.label = ''
         self._camera = None
         self._last_time = 0.0
+        self._pending = set()          # 아직 회전대 렌더러에 안 올린 수면 메시
+        self._uploaded_time = None
 
     def update(self, data, camera, mesh_id=None, render=True):
         import mujoco
-        if camera is not None and _mesh_ids(mesh_id):   # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게)
-            renderer = camera.gimbal.renderer
-            renderer._gl_context.make_current()
-            for mesh in _mesh_ids(mesh_id):
-                mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh)
-        if camera is None or not render:
+        now = float(data.time)
+        if camera is None:
+            self._pending.clear()
             self.image, self.label, self._camera = None, '', None
             return
-        now = float(data.time)
-        if camera is self._camera and self.image is not None and 0.0 <= now - self._last_time < 1.0 / self.HZ:
+        # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게). 매 프레임이 아니라
+        # 이 작은 화면을 그릴 때와 사람 검출 주기 (settings.update_hz) 마다만: 검출 영상의 수면은 그 주기만큼 늦을 수 있다
+        self._pending.update(_mesh_ids(mesh_id))
+        render_due = render and not (camera is self._camera and self.image is not None
+                                     and 0.0 <= now - self._last_time < 1.0 / self.HZ)
+        detect_due = (self._uploaded_time is None
+                      or not 0.0 <= now - self._uploaded_time < 1.0 / camera.settings.update_hz)
+        if self._pending and (render_due or detect_due):
+            renderer = camera.gimbal.renderer
+            renderer._gl_context.make_current()
+            for mesh in sorted(self._pending):
+                mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh)
+            self._pending.clear()
+            self._uploaded_time = now
+        if not render:
+            self.image, self.label, self._camera = None, '', None
+            return
+        if not render_due:
             return
         self._camera, self._last_time = camera, now
         color, _pose = camera.gimbal.render_color(data)
@@ -1191,7 +1260,23 @@ def _draw_box(image, top, bottom, left, right, color, width=2):
     image[top:bottom + 1, max(left, right - width + 1):right + 1] = color
 
 
+# 한 프레임에 따라잡는 실제 시간의 상한 [s]. 시뮬 시간은 실제로 흐른 시간만큼 진행한다 (한 프레임 최대 이만큼).
+# 예전에는 프레임마다 1/60 s 씩만 진행해, 프레임이 늦으면 그만큼 슬로모션이 됐다 (my_lab irregular_lab 과 같은 방식)
+CATCH_UP_MAX = 1 / 30
+# 왼쪽 위 상태 글자를 다시 올리는 간격 [실제 s]. set_texts 도 화면 스레드가 한 장 그릴 때까지 기다리는 호출이라,
+# 매 묶음마다 올리면 수면 메시가 그만큼 늦게 바뀌었다 (CPU 렌더링에서 한 장 약 60 ms, 2026-12-03)
+TEXT_PERIOD = 0.5
+
+
 def _drive_viewer(viewer, session, root, state, world, inset=None):
+    calls = _ViewerCalls(viewer)
+    try:
+        return _drive_loop(viewer, session, root, state, world, inset, calls)
+    finally:
+        calls.finish()
+
+
+def _drive_loop(viewer, session, root, state, world, inset, calls):
     import mujoco
 
     tracking = TrackingInset()
@@ -1212,6 +1297,11 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
     world.model.vis.map.zfar = 100.0
     budget = 0.0
     frame = 1 / 60
+    dt = world.model.opt.timestep
+    last_wall = time.monotonic()
+    texture_pending = None      # 날씨 텍스처: 앞 묶음을 올리는 중이면 다음 묶음에 싣는다
+    shown_image = None          # 마지막으로 올린 작은 화면 이미지 (같은 이미지는 다시 올리지 않는다)
+    text_wall = None            # 마지막으로 상태 글자를 올린 실제 시각
     while viewer.is_running() and not state['quit']:
         _arm_interrupt()
         try:
@@ -1228,38 +1318,41 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
         if _scene(state['setup']) != _scene(session.setup):
             return state['setup']
         started = time.monotonic()
+        # 이번 프레임에 따라잡을 실제 시간 (멈춤·창 조작으로 오래 걸렸어도 CATCH_UP_MAX 까지만)
+        wall_step = min(max(started - last_wall, 0.0), CATCH_UP_MAX)
+        last_wall = started
+        if calls.closed:
+            return None
         # 물리와 화면 갱신을 나눠 잠가서, 그 사이에 휠·드래그가 들어온다.
         texture = apply_controls(session, state)
+        if texture is not None:
+            texture_pending = texture
         play = float(state.get('play_speed', 1))
         sim_before = float(world.data.time)
-        if not state.get('paused'):
+        if state.get('paused'):
+            budget = 0.0
+        else:
+            budget += wall_step * session.speed * play
             with viewer.lock():
-                while budget < frame * session.speed * play and not state['quit'] and not state.get('paused'):
+                while budget >= dt and not state['quit'] and not state.get('paused'):
                     session.step()
-                    budget += world.model.opt.timestep
-                budget = max(0.0, budget - frame * session.speed * play)
+                    budget -= dt
         if state['quit']:
             return None
+        # 앞 묶음을 아직 화면에 올리는 중이면 수면은 새로 계산하지 않는다 (올리는 중인 꼭짓점을 고쳐 쓰지 않게)
+        ready = calls.idle()
         with viewer.lock():
-            mesh_id, hfield_id = session.sync_visuals(viewer)
+            mesh_id, hfield_id = session.sync_visuals(viewer, surface=ready)
         if state['quit']:
             return None
-        # 화면 스레드를 기다리는 호출은 _guarded 로만 부른다 (창이 닫히면 False → 창 닫힘과 같게 끝낸다)
-        for mesh in _mesh_ids(mesh_id):
-            if not _guarded(viewer, viewer.update_mesh, mesh):
-                return None
-        if hfield_id is not None and not _guarded(viewer, viewer.update_hfield, hfield_id):
-            return None
-        if texture is not None and not _guarded(viewer, viewer.update_texture, texture):
-            return None
+        image = None
         if inset is not None:
             # 화면은 하나: 고른 카메라만 그린다. 추적 카메라가 없으면(월미도 등) 앞 카메라
             person_camera = getattr(getattr(session, 'sortie', None), 'person_camera', None)
             track = state.get('camera_view') == 'track' and person_camera is not None
             tracking.update(world.data, person_camera, mesh_id, render=track)
             inset.update(world.data, mesh_id, hfield_id, render=not track)
-            if not _guarded(viewer, inset.show, viewer, tracking.image if track else inset.image):   # set_images 도 화면 스레드를 기다린다
-                return None
+            image = tracking.image if track else inset.image
         boat = state.get('boat_speed', BOAT_SPEED_DEFAULT)
         # 실제 배속 = 이번 화면 동안 흐른 시뮬 시간 / 실제 시간 (부드럽게)
         wall = max(time.monotonic() - started, 1e-6)
@@ -1273,9 +1366,22 @@ def _drive_viewer(viewer, session, root, state, world, inset=None):
             seen = f'\nCamera {tracking.label}'
         elif inset is not None and inset.image is not None:
             seen = '\nCamera BOW ' + ('  '.join(inset.labels) if inset.labels else 'nothing')
-        if not _guarded(viewer, viewer.set_texts, [(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                                    f'{session.title}   {waves}{sky}\n{session.lines()}{seen}', '')]):
-            return None
+        if ready:
+            # 화면 스레드를 기다리는 호출은 뒤 스레드가 차례로 (_ViewerCalls). 창이 닫혔으면 다음 프레임에 끝낸다
+            batch = [(viewer.update_mesh, (mesh,)) for mesh in _mesh_ids(mesh_id)]
+            if hfield_id is not None:
+                batch.append((viewer.update_hfield, (hfield_id,)))
+            if texture_pending is not None:
+                batch.append((viewer.update_texture, (texture_pending,)))
+                texture_pending = None
+            if inset is not None and image is not None and image is not shown_image:   # set_images 는 새 영상일 때만
+                batch.append((inset.show, (viewer, image)))
+                shown_image = image
+            if text_wall is None or started - text_wall >= TEXT_PERIOD:
+                batch.append((viewer.set_texts, ([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                                                   f'{session.title}   {waves}{sky}\n{session.lines()}{seen}', '')],)))
+                text_wall = started
+            calls.submit(batch)
         viewer.sync()
         time.sleep(max(0.0, frame - (time.monotonic() - started)))
     return None

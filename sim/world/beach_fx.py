@@ -21,11 +21,9 @@ import time
 import mujoco
 import numpy as np
 
-from sim import config
 from sim.world import sea_textures
 from sim.world import splash_fx as fx_mod
 
-MESH_NAME = 'hanagae_swash'
 SWASH_BAND = (-9.0, 4.0)  # 해안선 기준 해변 물결 메시가 덮는 띠 [m]
 SWASH_STEP_X = 0.25       # 바다↔모래 방향 간격 [m]
 SWASH_STEP_Y = 0.5        # 해안 따라 간격 [m]
@@ -44,7 +42,13 @@ LACE_LIFT = 0.012         # 보이는 수면 위 [m] (판은 수면 기울기에
 
 
 class BeachFX:
-    """세계 부품 (build/bind) + 프레임마다 메시 갱신 (update) + 레이스 거품 그리기 (draw)."""
+    """세계 부품 (build/bind: 텍스처·재질) + 프레임마다 메시 갱신 (update) + 레이스 거품 그리기 (draw).
+
+    해변 물결 꼭짓점은 자기 메시가 아니라 하나개 바다 메시 (hanagae_water) 의 한 구역이다: 바다가 grid_mesh() 로
+    처음 꼭짓점을 받아 넣고, bind 때 attach() 로 그 구역 주소를 알려 준다. 재질 이름 = material.
+    """
+
+    material = 'beach_ramp'
 
     REQUIRES = {}
 
@@ -75,41 +79,32 @@ class BeachFX:
         mats = sea_textures.add_textures(spec, sea_textures.BEACH_NAMES)
         # 맨 geom (모래) 과 같은 조명: 마른 모래 색이 모래와 똑같이 보이게
         mats['beach_ramp'].specular, mats['beach_ramp'].shininess, mats['beach_ramp'].reflectance = 0.5, 0.5, 0.0
+
+    def grid_mesh(self):
+        """해변 물결 구역의 처음 꼭짓점·면 (행 = y, 열 = x). 모래 조금 아래 (완전 평면이면 관성 계산 퇴화)."""
         ny, nx = self.X.shape
         verts = np.stack([self.X, self.Y, self.ground - 0.05 + 0.01 * np.sin(self.X)], -1).reshape(-1, 3)
         idx = np.arange(nx * ny).reshape(ny, nx)
         a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
         faces = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
-        tex = np.zeros((nx * ny, 2))
-        tex[:, 1] = 0.5
-        spec.add_mesh(name=MESH_NAME, uservert=verts.ravel().tolist(), userface=faces.ravel().tolist(),
-                      usertexcoord=tex.ravel().tolist(), inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
-        spec.worldbody.add_geom(name=MESH_NAME, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=MESH_NAME,
-                                material='beach_ramp', rgba=(1, 1, 1, 1), contype=0, conaffinity=0,
-                                group=config.Groups.VISUAL)
+        return verts, faces
+
+    def attach(self, mesh_id, vadr, nadr, tadr, rot, pos, count):
+        """이 구역의 주소 (꼭짓점·법선·텍스처 좌표 시작) 와 그 메시의 메시→월드 회전·원점."""
+        assert count == self.X.size
+        self.mesh = (int(mesh_id), vadr, nadr, tadr, rot, pos)
 
     def bind(self, model):
         for name in sea_textures.BEACH_NAMES:
             self.mat[name] = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
             assert self.mat[name] >= 0, name
-        mesh_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MESH, MESH_NAME)
-        geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, MESH_NAME)
-        assert mesh_id >= 0 and geom_id >= 0
-        n = self.X.size
-        # 꼭짓점 i ↔ 법선 i ↔ 텍스처 좌표 i (셋을 같은 순서로 덮어쓴다)
-        assert model.mesh_vertnum[mesh_id] == n and model.mesh_normalnum[mesh_id] == n
-        assert model.mesh_texcoordnum[mesh_id] == n
-        rot = np.zeros(9)
-        mujoco.mju_quat2Mat(rot, model.geom_quat[geom_id])
-        self.mesh = (int(mesh_id), model.mesh_vertadr[mesh_id], model.mesh_normaladr[mesh_id],
-                     model.mesh_texcoordadr[mesh_id], rot.reshape(3, 3), model.geom_pos[geom_id].copy())
 
     def add_forces(self, model, data, acc):
         pass
 
     # ── 프레임마다 (수면 메시와 같이) ─────────────────────────
     def update(self, model, eta_grid, t):
-        """eta_grid(x, y) → 바다 높이 (이번 프레임 바다 메시 위 보간값). 해변 물결 메시 번호를 돌려준다."""
+        """eta_grid(x, y) → 바다 높이 (이번 프레임 바다 메시 위 보간값). 메시 번호를 돌려준다."""
         t0 = time.perf_counter()
         fx = self.fx
         X, Y, ground = self.X, self.Y, self.ground
