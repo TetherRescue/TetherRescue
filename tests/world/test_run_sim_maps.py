@@ -7,8 +7,8 @@ import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
-from sim.run_sim import (BOAT_SPEED_MAX, MAPS, WAVE_HEIGHT_MAX, WAVE_HEIGHT_ON, SceneSetup, _build_panel,
-                         _request_stop, _scene, apply_controls, open_session)
+from sim.run_sim import (BOAT_SPEED_MAX, MAPS, WAVE_HEIGHT_MAX, WAVE_HEIGHT_ON, WAVE_HEIGHT_ON_HANAGAE, SceneSetup,
+                         _build_panel, _request_stop, _scene, apply_controls, open_session, wave_height_on)
 
 
 def _args():
@@ -108,7 +108,7 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         # 출렁임을 고르면 파도 높이 슬라이더가 올라가고, 창은 다시 열지 않는다
         next(widget for widget in buttons if text_of(widget) == '출렁임').invoke()
         assert state['setup'].waves is True
-        assert state['wave_height'] == pytest.approx(WAVE_HEIGHT_ON)
+        assert state['wave_height'] == pytest.approx(wave_height_on('hanagae'))
         assert _scene(state['setup']) == _scene(SceneSetup('hanagae', waves=False))
         # 슬라이더를 0으로 내리면 잔잔으로 돌아간다
         scales[0].set(0.0)
@@ -142,10 +142,10 @@ def _surface_range(session):
     model, data = session.world.model, session.world.data
     if session.setup.map == 'hanagae':
         water = session.sortie.water
-        mesh_id = water.update_surface_visual(model, data)
-        _id, start, _normal, rot, pos = water._wave_mesh
-        verts = model.mesh_vert[start:start + model.mesh_vertnum[mesh_id]] @ rot.T + pos
-        z = verts[:-4, 2]   # 끝 4개는 둘레 평평한 바다 모서리
+        water.update_surface_visual(model, data)
+        # 배 주변 0.5 m 패치 중 바다 부분 (해변 띠는 해변 물결 메시가 그리고 패치는 그 아래 모래 높이로 숨는다)
+        sea = water.patch_xy[0] < water.beach.x0
+        z = water.patch_z[sea]
     else:
         from sim.world.wave_visual import WaveSurface
         wave = next(part for part in session.world.parts if isinstance(part, WaveSurface))
@@ -164,12 +164,24 @@ def test_wave_height_and_boat_speed_change_the_running_scene():
     apply_controls(session, {'wave_height': 0.4, 'boat_speed': 2.0, 'weather': 'rain'})
     sea = session.sortie.water.waves
     assert isinstance(sea, Sea)
-    assert float(np.max(sea.groups[0][1])) == pytest.approx(0.4)
+    # 하나개 슬라이더 = 유의파고 Hs = 4 x 수면 표준편차 = 4 sqrt(Σ a² / 2)
+    amps = sea.groups[0][1]
+    assert 4 * np.sqrt(0.5 * np.sum(amps ** 2)) == pytest.approx(0.4)
     assert session.sortie.settings.approach.max_speed == pytest.approx(2.0)
     assert session._weather_box.name == 'rain'
     assert session.setup.waves is False
     apply_controls(session, {'wave_height': 0.0, 'boat_speed': 1.5, 'weather': 'clear'})
     assert session.sortie.water.waves == ()
+
+
+def test_waves_on_default_is_hs_1_on_hanagae_and_amplitude_on_wolmido():
+    assert wave_height_on('hanagae') == pytest.approx(WAVE_HEIGHT_ON_HANAGAE) == pytest.approx(1.0)
+    assert wave_height_on('wolmido') == pytest.approx(WAVE_HEIGHT_ON)
+    from sim.world.coast_map import HANAGAE_HS
+    session = open_session(SceneSetup('hanagae', waves=True), _args())
+    sea = session.sortie.water.waves
+    assert sea.kind == 'irregular' and sea.hs == pytest.approx(HANAGAE_HS)
+    assert 4 * np.sqrt(0.5 * np.sum(sea.groups[0][1] ** 2)) == pytest.approx(WAVE_HEIGHT_ON_HANAGAE)
 
 
 def test_boat_speed_slider_tops_at_15_kmh_and_uses_full_thrust():
@@ -208,7 +220,9 @@ def test_wave_slider_moves_the_drawn_surface_on_every_map(name, waves):
         for _ in range(25):
             session.step()
         after = _surface_range(session)
-        assert after[1] - after[0] > meters
+        # 월미도: 슬라이더 = 가장 큰 물결 진폭 → 마루~골 폭이 그보다 크다.
+        # 하나개: 슬라이더 = 유의파고 Hs (불규칙 파도). 배가 해안 앞 20 m 라 해안 감쇠도 받는다 → 절반 이상
+        assert after[1] - after[0] > (meters / 2 if name == 'hanagae' else meters)
         assert after != pytest.approx(before)
 
 

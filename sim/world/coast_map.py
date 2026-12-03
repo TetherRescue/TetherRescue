@@ -25,6 +25,9 @@ SEA_HALF_Y = 80.0
 VICTIM_RANGE = 200.0          # 해안선에서 익수자까지 거리
 SEA_BOUNDS = (SEA_WEST, SHORE_X, -SEA_HALF_Y, SEA_HALF_Y)   # 수면을 그리는 범위 (x0, x1, y0, y1)
 SEA_RGBA = (.06, .32, .45, .45)
+# 파도 바다 (hanagae_splash_sea) 화면 색: 불투명. 해변 물색 띠(beach_fx)가 이 색으로 끝나고 불투명이라
+# 반투명 바다와 붙이면 해변 띠 경계가 드러난다 (my_lab 하나개 실험 맵과 같은 색, 2026-12-03)
+SPLASH_SEA_RGBA = (.06, .32, .45, 1.0)
 
 
 def _visual_box(spec, *, name, pos, size, rgba):
@@ -82,10 +85,11 @@ class CoastalMap:
         spec.worldbody.add_light(pos=(SHORE_X - 40, 0, 40), dir=(0, 0, -1), diffuse=(.75, .75, .75),
                                  type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False)
 
-        # 해저: 모래 경사 서쪽 끝에서 이어진다
+        # 해저: 모래 경사 서쪽 끝에서 이어진다. 파도가 있으면 모래 경사 끝 깊이까지 내린다:
+        # 불규칙 파도 (Hs 1 m) 의 골이 −0.4 m 보다 깊어 어두운 해저가 수면 위로 검은 띠처럼 비쳤다 (2026-12-03)
         _box_from_bounds(spec, name='hanagae_seabed',
                          x0=SEA_WEST, x1=SHORE_X - FLAT_WIDTH, y0=y0, y1=y1,
-                         z0=surface - 4.0, z1=surface - .4,
+                         z0=surface - 4.0, z1=sand_toe_z() if self.wave_amplitude > 0 else surface - .4,
                          rgba=(.04, .14, .22, 1))
 
         # 모래는 한 층. 육지 쪽 끝에서 바다 쪽으로 직선으로 내려간다.
@@ -147,26 +151,45 @@ REEF_BOTTOM = -2.2
 REEF_TOP = 1.3
 
 
+# 돌섬 바위: (dx, dy, z, rx, ry, rz, 기울기 rad, 색). z는 수면 기준. 전체 길이는 선체의 약 5배.
+REEF_ROCKS = (
+    (0.0, 0.0, .15, 2.1, 1.5, 1.7, .35, (.45, .42, .38, 1)),
+    (-2.3, .7, -.35, 1.5, 1.1, 1.15, -.5, (.38, .36, .33, 1)),
+    (2.1, -.6, -.2, 1.35, 1.15, 1.05, .6, (.52, .48, .43, 1)),
+    (.4, 1.5, -.55, 1.1, .9, .85, .2, (.34, .33, .31, 1)),
+    (-.9, -1.35, -.7, 1.25, .85, .7, -.25, (.4, .38, .35, 1)),
+    (.8, .2, .85, .7, .55, .55, .4, (.58, .55, .5, 1)),
+)
+REEF_TILT_AXIS = (.2, 1, .15)
+
+
+def reef_parts(surface=None):
+    """돌섬 타원체들 [(가운데, 반지름, 쿼터니언, 색)]. 바위 형상과 바위 주변 얕은 물 계산이 같은 값을 쓴다."""
+    surface = config.WaterParams.SURFACE_Z if surface is None else surface
+    cx, cy = REEF_CENTER
+    return [((cx + dx, cy + dy, surface + z), (rx, ry, rz), _axis_quat(REEF_TILT_AXIS, tilt), rgba)
+            for dx, dy, z, rx, ry, rz, tilt, rgba in REEF_ROCKS]
+
+
+def reef_top(x, y, surface=None):
+    """(x, y) 위 돌섬 바위 면 높이. 바위가 없으면 −inf."""
+    from sim.water.swe_rock import ellipsoid_top
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    top = np.full(np.broadcast(x, y).shape, -np.inf)
+    for center, size, quat, _ in reef_parts(surface):
+        top = np.maximum(top, ellipsoid_top(center, size, quat, x, y))
+    return top
+
+
 def _add_reef(spec, surface):
     """항로 한가운데 돌섬. 기울어진 바위가 겹친 모양이고, 배·사람은 통과하지 못한다."""
     contacts = config.Contacts
-    cx, cy = REEF_CENTER
-    # (dx, dy, z, rx, ry, rz, 기울기 rad, 색). z는 수면 기준. 전체 길이는 선체의 약 5배.
-    rocks = (
-        (0.0, 0.0, .15, 2.1, 1.5, 1.7, .35, (.45, .42, .38, 1)),
-        (-2.3, .7, -.35, 1.5, 1.1, 1.15, -.5, (.38, .36, .33, 1)),
-        (2.1, -.6, -.2, 1.35, 1.15, 1.05, .6, (.52, .48, .43, 1)),
-        (.4, 1.5, -.55, 1.1, .9, .85, .2, (.34, .33, .31, 1)),
-        (-.9, -1.35, -.7, 1.25, .85, .7, -.25, (.4, .38, .35, 1)),
-        (.8, .2, .85, .7, .55, .55, .4, (.58, .55, .5, 1)),
-    )
     solid = dict(group=config.Groups.PHYSICS, contype=contacts.ENV, conaffinity=contacts.ENV_AFFINITY,
                  solref=[.006, 1], solimp=[.95, .99, .001, .5, 2], priority=1)
-    for index, (dx, dy, z, rx, ry, rz, tilt, rgba) in enumerate(rocks):
+    for index, (center, size, quat, rgba) in enumerate(reef_parts(surface)):
         spec.worldbody.add_geom(
             name=f'hanagae_reef_{index}', type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
-            pos=(cx + dx, cy + dy, surface + z), size=(rx, ry, rz),
-            quat=_axis_quat((.2, 1, .15), tilt), rgba=rgba, **solid,
+            pos=center, size=size, quat=quat, rgba=rgba, **solid,
         )
 
 
@@ -295,16 +318,87 @@ def carry_loaded_ring(model, data, robot, *, initial=False):
         model.qpos0[ring:ring + 7] = data.qpos[ring:ring + 7]
 
 
-def hanagae_splash_sea():
-    """철썩 시험의 --sea three. 해안 턱과 돌섬 반사를 포함한다."""
-    from sim.water.sea import R_ROCK, Sea
+# 하나개 바다: 불규칙 파도 (tools/my_lab/hanagae_irregular_lab.py --hs 1.0 과 같은 바다, 2026-12-03 옮김).
+# 파도 높이 슬라이더는 하나개에서 유의파고 Hs 를 뜻한다 (run_sim). 여기 HS 는 처음 만들 때 값 = 배율 1.
+HANAGAE_HS = 1.0              # 유의파고 [m]
+HANAGAE_TP = 4.0              # 첨두 주기 [s]
+HANAGAE_SPREAD_DEG = 30.0     # 파도 방향 퍼짐 [deg]
+HANAGAE_COMPONENTS = 16       # 파도 성분 수
+HANAGAE_SEED = 1004           # 시드가 같으면 같은 바다
+HANAGAE_BEACH_REFLECT = 0.3   # 모래 경사면 반사율 (sea.R_BEACH. 예전 해안 턱 0.6 대신)
+# 바위 주변 얕은 물 계산 상자: 돌섬 박스 (REEF_LENGTH x REEF_WIDTH) 둘레로 SWE_MARGIN 여유.
+# 실험실 (바위 반폭 2 m, 상자 ±9 m) 과 같은 여유. 일부러 작게: 얕은 물 파도는 분산이 없어 상자 안에서 멀리 갈수록
+# 해석식 바다에서 벗어난다
+SWE_MARGIN = 7.0
 
-    sea = Sea('three')
-    sea.add_wall((SHORE_X, 0.0), (-1.0, 0.0), 0.6, name='seawall')
-    sea.add_wall(REEF_CENTER, (1.0, 0.0), R_ROCK, half_len=REEF_LENGTH / 2,
-                 name='reef', shadowed=False)
-    sea.add_shadow(REEF_CENTER, 0.0, REEF_LENGTH / 2, REEF_WIDTH / 2)
+
+def hanagae_swe_bounds():
+    """돌섬 둘레 얕은 물 계산 상자 (x0, x1, y0, y1)."""
+    cx, cy = REEF_CENTER
+    hx, hy = REEF_LENGTH / 2 + SWE_MARGIN, REEF_WIDTH / 2 + SWE_MARGIN
+    return (cx - hx, cx + hx, cy - hy, cy + hy)
+
+
+def hanagae_bed(x, y):
+    """하나개 바닥 + 돌섬 높이 (얕은 물 계산용): 모래 경사가 sand_toe_z 깊이까지, 그 서쪽은 평평."""
+    from sim.world.splash_fx import hanagae_terrain_z
+    x = np.asarray(x, float)
+    bed = np.maximum(hanagae_terrain_z(x), sand_toe_z()) + 0.0 * np.asarray(y, float)
+    return np.maximum(bed, reef_top(x, y))
+
+
+def sand_waterline_x():
+    """모래 경사가 평균 수면과 만나는 x (해안선 SHORE_X 보다 바다 쪽, 약 −3 m)."""
+    x_top, z_top = sand_top_xz()
+    x_toe, z_toe = SHORE_X - FLAT_WIDTH, sand_toe_z()
+    return x_top + (config.WaterParams.SURFACE_Z - z_top) * (x_toe - x_top) / (z_toe - z_top)
+
+
+def sand_slope():
+    """모래 경사 [m/m] (약 0.1). 해안 감쇠가 이 경사로 수심을 잰다."""
+    x_top, z_top = sand_top_xz()
+    return (z_top - sand_toe_z()) / (x_top - (SHORE_X - FLAT_WIDTH))
+
+
+def hanagae_splash_sea():
+    """하나개 바다: 불규칙 파도 + 모래 경사 해안 감쇠·반사 + 돌섬 둘레 얕은 물 계산. 물보라도 이 바다를 쓴다.
+
+    성분이 많아(입사 16 + 해변 반사) 빠른 바다로 만들고, 시간 무관 진폭은 바다 전체 격자에 한 번 계산해 둔다.
+    돌섬의 반사·그늘·넘침은 흉내(반사 벽·그늘 상자)가 아니라 상자 안에서 계산한다 (swe_rock, 부력에도 반영).
+    상자는 물리 스텝마다 진행해야 한다 (HanagaeWater.add_forces).
+    """
+    from sim.water.swe_rock import SweSea
+
+    sea = SweSea('irregular', hs=HANAGAE_HS, tp=HANAGAE_TP, spread_deg=HANAGAE_SPREAD_DEG,
+                 n=HANAGAE_COMPONENTS, seed=HANAGAE_SEED)
+    waterline = (sand_waterline_x(), 0.0)
+    sea.add_shore(waterline, (-1.0, 0.0), sand_slope())
+    sea.add_wall(waterline, (-1.0, 0.0), HANAGAE_BEACH_REFLECT, name='beach')
+    margin = 2.0
+    sea.set_amp_grid(SEA_WEST - margin, SHORE_X + BEACH_WIDTH + margin, -SEA_HALF_Y - margin, SEA_HALF_Y + margin)
+    sea.attach_swe(hanagae_swe_bounds(), hanagae_bed, surface=config.WaterParams.SURFACE_Z)
     return sea
+
+
+def _hanagae_splash_water(sea, floating):
+    """파도 바다용 물 + 화면 효과 부품 (my_lab 하나개 실험 맵의 화면, 2026-12-03 옮김).
+
+    HanagaeWater: 바다 전체 파도 + 배 주변 촘촘한 수면 (메시 하나), 배 안으로 물 안 비침.
+    SplashFX    : 해변 물 오르내림, 쇄파 거품, 돌섬 타고 오름, 물보라 조각 (Water.impact).
+    BeachFX     : 해변 물색·젖은 모래·레이스 거품.
+    """
+    from sim.world.beach_fx import BeachFX
+    from sim.world.hanagae_water import HanagaeWater
+    from sim.world.splash_fx import BREAK_DEPTH, SplashFX
+
+    water = HanagaeWater(sea, sea_bounds=SEA_BOUNDS, sea_rgba=SPLASH_SEA_RGBA, floating_bodies=floating,
+                         rock_top=reef_top, rock_box=hanagae_swe_bounds())
+    shore = sand_waterline_x()
+    splash = SplashFX(sea, shore_x=shore, rock_center=REEF_CENTER, rock_half=(REEF_LENGTH / 2, REEF_WIDTH / 2),
+                      half_y=SEA_HALF_Y, break_x=shore - BREAK_DEPTH / sand_slope(), seed=HANAGAE_SEED)
+    beach = BeachFX(splash, half_y=SEA_HALF_Y, seed=HANAGAE_SEED)
+    water.impact, water.beach = splash, beach
+    return water, [splash, beach]
 
 
 def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_RANGE, splash_sea=False,
@@ -326,11 +420,12 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
     position, yaw = land_boat_pose() if boat_on_land else water_launch_pose()
     # Water의 50m 기본 평면은 끈다. 잔잔하면 맵이 넓은 수면 판을, 파도가 있으면 Water가 배 주변 패치와 평평한 둘레를 한 겹으로 그린다.
     floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if rescue_kit is not None else [])
-    water = Water(waves=waves, surface_visual=False, wave_visual=True, sea_bounds=SEA_BOUNDS, sea_rgba=SEA_RGBA,
-                  floating_bodies=floating)
+    fx_parts = []
     if splash_sea:
-        from sim.world.wave_impact import WaveImpact
-        water.impact = WaveImpact(waves)
+        water, fx_parts = _hanagae_splash_water(waves, floating)
+    else:
+        water = Water(waves=waves, surface_visual=False, wave_visual=True, sea_bounds=SEA_BOUNDS, sea_rgba=SEA_RGBA,
+                      floating_bodies=floating)
     robot = Robot(surface_height=water.wave_height, position=position, winch=rescue_kit is not None)
     # 익수자는 해안(동쪽)을 본다. 구조 장비가 없으면 발버둥만 켠다.
     victim_xy = victim_spawn_position(range_m=victim_range)
@@ -347,7 +442,7 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
                Launcher(ring_site=grasp.ring_name)]
     human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp)
     coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height)
-    parts = [water, coast, robot, human, *kit, victim]
+    parts = [water, *fx_parts, coast, robot, human, *kit, victim]
     if boat_on_land:
         from sim.world.shore_call import hanagae_shore_call
         parts.append(hanagae_shore_call(victim_xy[:2]))

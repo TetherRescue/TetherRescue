@@ -110,6 +110,20 @@ def test_splash_sea_three_changes_height_near_the_reef():
     assert wave_height(x, y, 1.2, water.waves) != pytest.approx(wave_height(x, y, 1.2, plain))
 
 
+def test_hanagae_sea_is_the_irregular_lab_sea_with_sand_shore():
+    """하나개 바다 = my_lab 하나개 실험 맵 --hs 1.0 (불규칙 파도, 모래 경사 감쇠·반사 0.3)."""
+    from sim.water.sea import FastSea
+    from sim.world.coast_map import (HANAGAE_BEACH_REFLECT, HANAGAE_HS, hanagae_splash_sea, sand_height,
+                                     sand_slope, sand_waterline_x)
+    sea = hanagae_splash_sea()
+    assert isinstance(sea, FastSea) and sea.kind == 'irregular' and sea.hs == pytest.approx(HANAGAE_HS)
+    assert len(sea.groups[0][1]) == 16
+    assert sand_height(sand_waterline_x()) == pytest.approx(config.WaterParams.SURFACE_Z)
+    assert sand_slope() == pytest.approx(0.1)
+    assert ('beach', HANAGAE_BEACH_REFLECT) in sea.walls and not any(name == 'seawall' for name, _ in sea.walls)
+    assert sea.shores and sea._amp is not None
+
+
 def test_beachgoers_move_while_the_simulation_runs():
     world, *_ = build_hanagae_world()
     coast = next(part for part in world.parts if isinstance(part, CoastalMap))
@@ -141,3 +155,114 @@ def test_boat_and_victim_stay_finite_on_hanagae_water():
 def test_unknown_coast_scene_is_rejected():
     with pytest.raises(ValueError, match='hanagae'):
         CoastalMap(scene='other')
+
+
+def _splash_world(wave_height=1.0):
+    from sim.run_sim import SceneSetup, _apply_wave_height, open_session
+    import argparse
+    session = open_session(SceneSetup('hanagae', waves=False, skip_launch=True),
+                           argparse.Namespace(launch_delay=.05, victim_range=200.))
+    _apply_wave_height(session, wave_height)
+    for _ in range(50):
+        advance_world(session.world)
+    return session.world, session.sortie.water
+
+
+def test_hanagae_sea_and_patch_are_one_mesh_that_meets_at_the_patch_edge():
+    """바깥 격자와 패치는 메시 하나 (따로 올리면 경계가 깜빡였다). 테두리에서 두 면 높이가 같다."""
+    from sim.world.hanagae_water import HanagaeWater
+    world, water = _splash_world()
+    assert isinstance(water, HanagaeWater)
+    model, data = world.model, world.data
+    mesh_id = water.update_surface_visual(model, data)
+    assert mesh_id == model.mesh('hanagae_sea').id
+    assert water.extra_meshes[-1] == model.mesh("hanagae_swash").id
+    gx, gy = water.patch_xy
+    z = water.patch_z
+    edge = np.zeros(gx.shape, bool)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    edge &= gx < water.beach.x0                      # 해변 띠는 해변 물결이 그린다
+    far = water._far_heights(float(data.time))
+    far_z, covered = water._far_at(far, gx, gy)
+    assert (edge & covered).sum() > 100
+    assert np.abs(z - far_z)[edge & covered].max() < 1e-6
+    assert np.isfinite(model.mesh_vert).all()
+
+
+def test_wave_mesh_stays_under_the_deck():
+    from sim.world.hanagae_water import BOAT_GAP
+    world, water = _splash_world(1.5)
+    model, data = world.model, world.data
+    robot = next(part for part in world.parts if hasattr(part, 'joint_id'))
+    hull = config.Hull
+    for _ in range(5):
+        for _ in range(40):
+            advance_world(world)
+        water.update_surface_visual(model, data)
+        p, R = data.xpos[robot.body_id], data.xmat[robot.body_id].reshape(3, 3)
+        gx, gy = water.patch_xy
+        local = np.stack([gx - p[0], gy - p[1]], -1) @ R[:2, :2]
+        over = (np.abs(local[..., 0]) <= hull.LENGTH / 2) & (np.abs(local[..., 1]) <= hull.BEAM / 2)
+        top = p + R[:, 2] * hull.HEIGHT / 2
+        n = R[:, 2]
+        deck = top[2] - (n[0] * (gx - top[0]) + n[1] * (gy - top[1])) / max(n[2], .2)
+        assert over.any()
+        assert (water.patch_z[over] <= deck[over] - BOAT_GAP + 1e-9).all()
+
+
+def test_flat_sea_when_the_wave_slider_is_zero():
+    world, water = _splash_world(0.0)
+    model, data = world.model, world.data
+    assert water.waves == ()
+    water.update_surface_visual(model, data)
+    sea = water.patch_xy[0] < water.beach.x0
+    assert np.abs(water.patch_z[sea] - config.WaterParams.SURFACE_Z).max() < 1e-9
+    assert np.isfinite(model.mesh_vert).all() and np.isfinite(model.mesh_texcoord).all()
+
+
+def test_splash_effects_run_and_draw():
+    """물보라·해변 거품이 몇 초 동안 생기고 장면에 그려진다 (화면 전용, 힘 없음)."""
+    world, water = _splash_world(1.5)
+    model, data = world.model, world.data
+    scene = mujoco.MjvScene(model, maxgeom=2000)
+    drawn = 0
+    for _ in range(90):
+        for _ in range(16):
+            advance_world(world)
+        water.update_surface_visual(model, data)
+        water.impact.update(data.time)
+        scene.ngeom = 0
+        cam = np.array([-30.0, -20.0, 12.0])
+        water.impact.draw(scene, data.time, cam, None)
+        water.beach.draw(scene, data.time, cam, None)
+        drawn = max(drawn, scene.ngeom)
+    assert len(water.impact.foam) > 0
+    assert drawn > 0
+    assert np.isfinite(water.beach.front[np.isfinite(water.beach.front)]).all()
+
+
+def test_beach_swash_grid_matches_point_by_point():
+    world, water = _splash_world()
+    fx, beach = water.impact, water.beach
+    t = float(world.data.time)
+    grid = fx._swash_level(beach.X, beach.Y, t)
+    points = fx._swash_level(beach.X.ravel(), beach.Y.ravel(), t).reshape(beach.X.shape)
+    assert np.abs(grid - points).max() < 1e-12
+
+
+def test_rock_film_is_drawn_and_water_mesh_hides_inside_the_rock():
+    from sim.world.coast_map import reef_top
+    from sim.world.hanagae_water import FILM_HIDE, ROCK_NEAR
+    world, water = _splash_world()
+    model, data = world.model, world.data
+    assert water.impact.rock_runup is False               # 바위 앞 물은 계산이 한다 (흉내 끔)
+    water.update_surface_visual(model, data)
+    assert water.extra_meshes == (model.mesh('hanagae_rock_film').id, model.mesh('hanagae_swash').id)
+    # 패치를 돌섬 위로 옮겨 그리면 바위 안 꼭짓점은 바위 면 아래
+    water.update_surface_visual(model, data, center_xy=REEF_CENTER)
+    gx, gy = water.patch_xy
+    top = reef_top(gx, gy)
+    rock = top > config.WaterParams.SURFACE_Z - ROCK_NEAR
+    assert rock.any()
+    assert (water.patch_z[rock] <= top[rock] - FILM_HIDE + 1e-9).all()
+    assert np.isfinite(model.mesh_vert).all()

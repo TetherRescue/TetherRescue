@@ -712,7 +712,12 @@ def wave_surface_mesh(center_xy, t, waves, sea_bounds=None):
     surface = config.WaterParams.SURFACE_Z
     rise = wave_height(gx, gy, t, waves) - surface
     heights = surface + fade * rise
-    dh_dx, dh_dy = wave_slope(gx, gy, t, waves)
+    if _sea(waves) is not None:
+        # 바다(Sea)는 격자 높이 차이로 기울기를 구한다 (같은 0.5 m 간격, 가운데 차분). wave_slope 는 파도를
+        # 두 번 더 계산해서, 성분이 많은 불규칙 파도에서 메시 시간이 세 배가 됐다 (my_lab 2026-11-28 과 같은 방법)
+        dh_dy, dh_dx = np.gradient(rise, WAVE_SURFACE_STEP)
+    else:
+        dh_dx, dh_dy = wave_slope(gx, gy, t, waves)
     dz_dx = fade * dh_dx + rise * dfade_dx
     dz_dy = fade * dh_dy + rise * dfade_dy
     normals = np.stack([-dz_dx, -dz_dy, np.ones_like(heights)], axis=-1).reshape(-1, 3)
