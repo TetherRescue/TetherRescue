@@ -131,6 +131,52 @@ def rot_drag_linear(mass, inertia):
 # ─────────────────────────────────────────────────────────────
 # 복셀 부력: 선체를 작은 상자로 잘라 칸마다 잠긴 만큼 부력을 건다
 # ─────────────────────────────────────────────────────────────
+# 부력용 수면 높이를 계산하는 격자 간격 [m] (2026-12-03).
+#   파장(Tp 4 s → 주 파장 약 25 m, 가장 짧은 성분 약 3.7 m)에 비해 몸체가 작아서, 몸 위 수면은 거의 기울어진 판이다.
+#   칸(사람 1284개)마다 파도 성분을 모두 더하는 대신 0.5 m 격자 점에서만 계산하고 칸은 이중 선형 보간한다.
+BUOYANCY_SURFACE_STEP = 0.5
+
+
+def sparse_surface(x, y, t, sea, step=BUOYANCY_SURFACE_STEP):
+    """점들(x, y)의 수면 높이를 그 점들을 덮는 성긴 격자에서 계산해 이중 선형 보간한다.
+
+    격자 = 점들의 월드 x·y 범위를 step 이하 간격으로 나눈 것 (축마다 2점 이상).
+    격자 점이 원래 점보다 많아지면, 또는 SweSea 의 얕은 물 계산 상자에 걸치면 점마다 그대로 계산한다
+      (바위에 부딪힌 물은 짧은 거리에서 갑자기 바뀌어 보간이 맞지 않는다).
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.size == 0:
+        return np.asarray(sea.eta(x, y, t), dtype=float)
+    x0, x1, y0, y1 = float(x.min()), float(x.max()), float(y.min()), float(y.max())
+    swe = getattr(sea, 'swe', None)
+    if swe is not None and swe.t is not None:
+        bx0, bx1, by0, by1 = swe.bounds
+        if x1 >= bx0 and x0 <= bx1 and y1 >= by0 and y0 <= by1:
+            return np.asarray(sea.eta(x, y, t), dtype=float)
+    nx = max(2, math.ceil((x1 - x0) / step) + 1)
+    ny = max(2, math.ceil((y1 - y0) / step) + 1)
+    if nx * ny >= x.size:
+        return np.asarray(sea.eta(x, y, t), dtype=float)
+    # 격자 간격 (범위가 0 인 축은 아무 값이나 → 모든 점이 첫 칸)
+    sx = (x1 - x0) / (nx - 1) or 1.0
+    sy = (y1 - y0) / (ny - 1) or 1.0
+    gx = np.repeat(x0 + sx * np.arange(nx), ny)       # 격자 점 순서: x 가 바깥, y 가 안쪽 (k = i·ny + j)
+    gy = np.tile(y0 + sy * np.arange(ny), nx)
+    z = np.asarray(sea.eta(gx, gy, t), dtype=float).ravel()
+    # 칸이 속한 격자 칸 (i, j) 와 그 안 위치 (fu, fv)
+    u = (x - x0) * (1.0 / sx)
+    v = (y - y0) * (1.0 / sy)
+    i = np.minimum(u.astype(np.intp), nx - 2)
+    j = np.minimum(v.astype(np.intp), ny - 2)
+    fu, fv = u - i, v - j
+    k = i * ny + j
+    z00, z10, z01, z11 = z.take(k), z.take(k + ny), z.take(k + 1), z.take(k + ny + 1)
+    low = z00 + fu * (z10 - z00)
+    high = z01 + fu * (z11 - z01)
+    return low + fv * (high - low)
+
+
 def make_voxels(size=None, res=None):
     """선체 상자를 res = (nx, ny, nz) 칸으로 자른다.
 
@@ -214,7 +260,12 @@ def voxel_buoyancy(data, body_id, t=None, waves=config.WaterParams.WAVES_DEFAULT
     centers_w = frames.point_body_to_world(data, body_id, centers_b)
 
     # 2) 칸마다 그 자리의 수면 높이 (128 칸을 한 번에)
-    surface = wave_height(centers_w[:, 0], centers_w[:, 1], t, waves)
+    #    Sea(불규칙 파도 등)는 몸체를 덮는 성긴 격자에서만 계산하고 칸은 보간한다 (sparse_surface)
+    sea = _sea(waves)
+    if sea is not None:
+        surface = sparse_surface(centers_w[:, 0], centers_w[:, 1], t, sea)
+    else:
+        surface = wave_height(centers_w[:, 0], centers_w[:, 1], t, waves)
 
     # 3) 칸의 "위아래 폭" 구하기
     #    똑바로 떠 있으면 칸 높이 dz(0.1 m) 그대로지만, 배가 기울면 칸도 비스듬해져서
