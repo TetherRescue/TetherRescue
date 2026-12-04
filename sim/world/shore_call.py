@@ -402,6 +402,8 @@ class ShoreCall:
                 capsule(part['shin'], r_leg * .7, _TROUSERS, 'shin')
                 ellipsoid(np.add(part['shin'], (-.04 * s, 0, .035 * s)), (.08 * s, .045 * s, .045 * s),
                           _SHOES, 'foot')
+        from sim.world.keypoints import add_segment_sites
+        add_segment_sites(spec, _NAME)   # 자세추정 표준 17점 (화면에 안 보이는 표시점)
 
     def bind(self, model):
         self._mocap = [int(model.body(_NAME).mocapid[0])]
@@ -434,13 +436,15 @@ class ShoreCall:
         self._boat_quat /= np.linalg.norm(self._boat_quat)
         self.route.boat_end = self._boat_home.copy()
         self.route.boat_yaw = _yaw_of(self._boat_quat)
-        ring = model.joint(config.Names.LIFEBUOY_FREE).id
-        self._ring_adr = int(model.jnt_qposadr[ring])
-        self._ring_dof = int(model.jnt_dofadr[ring])
-        self._ring_home = data.qpos[self._ring_adr:self._ring_adr + 3].copy()
-        self._ring_quat = data.qpos[self._ring_adr + 3:self._ring_adr + 7].copy()
-        self._eq = int(model.equality(config.Names.LAUNCHER_MOUNT_EQ).id)
-        data.eq_active[self._eq] = False
+        # 구명환이 없는 배(no_tube, 2026-12-04)는 배만 옮긴다
+        if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, config.Names.LIFEBUOY_FREE) >= 0:
+            ring = model.joint(config.Names.LIFEBUOY_FREE).id
+            self._ring_adr = int(model.jnt_qposadr[ring])
+            self._ring_dof = int(model.jnt_dofadr[ring])
+            self._ring_home = data.qpos[self._ring_adr:self._ring_adr + 3].copy()
+            self._ring_quat = data.qpos[self._ring_adr + 3:self._ring_adr + 7].copy()
+            self._eq = int(model.equality(config.Names.LAUNCHER_MOUNT_EQ).id)
+            data.eq_active[self._eq] = False
         self._mission = mission
         self._armed = True
         self.playing = True
@@ -492,10 +496,11 @@ class ShoreCall:
         data.qpos[self._boat_adr:self._boat_adr + 3] = self._boat_home
         data.qpos[self._boat_adr + 3:self._boat_adr + 7] = self._boat_quat
         data.qvel[self._boat_dof:self._boat_dof + 6] = 0.0
-        data.qpos[self._ring_adr:self._ring_adr + 3] = self._ring_home
-        data.qpos[self._ring_adr + 3:self._ring_adr + 7] = self._ring_quat
-        data.qvel[self._ring_dof:self._ring_dof + 6] = 0.0
-        data.eq_active[self._eq] = True
+        if self._ring_adr is not None:
+            data.qpos[self._ring_adr:self._ring_adr + 3] = self._ring_home
+            data.qpos[self._ring_adr + 3:self._ring_adr + 7] = self._ring_quat
+            data.qvel[self._ring_dof:self._ring_dof + 6] = 0.0
+            data.eq_active[self._eq] = True
         mujoco.mj_forward(model, data)
 
     def play_step(self, world, robot):

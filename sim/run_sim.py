@@ -263,7 +263,8 @@ class WolmidoSession:
         from sim.world.wave_visual import WaveSurface
         world = self.world
         viewer.user_scn.ngeom = 0
-        draw_rope(viewer.user_scn, world.model, world.data, self.mission.rope)
+        if self.mission.rope is not None:   # 튜브 없는 배(no_tube)는 줄이 없다
+            draw_rope(viewer.user_scn, world.model, world.data, self.mission.rope)
         struggle = next((part for part in world.parts if isinstance(part, Struggle)), None)
         wave = next((part for part in world.parts if isinstance(part, WaveSurface)), None)
         if struggle is not None:

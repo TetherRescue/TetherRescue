@@ -245,6 +245,25 @@ class Motions:
     # 자유형: 작은 원을 그리며 헤엄친다. 팔 돌리기 + 몸 굴리기 + 발차기.
     def _crawl(self, b, t):
         x, y, heading = self._circle(b, t, .8)
+        return self._crawl_at(x, y, heading, t)
+
+    # 항로 왕복 (2026-12-04 태수): 긴 타원을 따라 자유형으로 돌며 배 항로를 계속 가로지른다 (route_swimmer_layout).
+    #   긴 축(axis)이 항로를 가로지르는 방향이라 한 바퀴에 항로를 두 번 건넌다. 화면 전용이라 배와 부딪히지 않는다.
+    def _lap(self, b, t):
+        a, c = b['half_length'], b['half_width']
+        perimeter = math.pi * (3 * (a + c) - math.sqrt((3 * a + c) * (a + 3 * c)))   # 타원 둘레 (Ramanujan 근사)
+        theta = TAU * b.get('speed', .8) * t / perimeter
+        ux, uy = math.cos(b['axis']), math.sin(b['axis'])
+        wx, wy = -uy, ux
+        along, side = a * math.sin(theta), c * math.cos(theta)
+        x = b['x'] + along * ux + side * wx
+        y = b['y'] + along * uy + side * wy
+        dx = a * math.cos(theta) * ux - c * math.sin(theta) * wx
+        dy = a * math.cos(theta) * uy - c * math.sin(theta) * wy
+        return self._crawl_at(x, y, math.atan2(dy, dx), t)
+
+    def _crawl_at(self, x, y, heading, t):
+        """(x, y)에서 heading 쪽으로 자유형하는 자세: 팔 돌리기 + 몸 굴리기 + 발차기."""
         ph = TAU * .65 * t
         arms = {}
         for side, off in (('l', 0.0), ('r', math.pi)):
@@ -581,6 +600,25 @@ LAYOUT = (
 LAYOUT = tuple(dict(entry, index=i) for i, entry in enumerate(LAYOUT))
 BEACH_KINDS = ('sunbathe', 'read', 'sit', 'chair', 'castle')
 
+# 항로 수영자 (2026-12-04 태수): 출항 지점 → 익수자 항로 위. 화면 전용 (배 회피는 나중에 카메라 학습으로 한다).
+ROUTE_SWIMMER_AT = .25        # 출항 지점에서 익수자까지 거리의 이 비율 지점에 둔다
+ROUTE_SWIMMER_CLEAR = 20.0    # 출항 지점·익수자에서 적어도 이만큼 떨어뜨린다 [m]. 안 되면 두지 않는다
+ROUTE_SWIMMER_SPAN = 8.0      # 항로에서 양옆으로 헤엄쳐 나가는 거리 [m] (타원 긴 반지름)
+
+
+def route_swimmer_layout(start_xy, goal_xy):
+    """start → goal 항로를 가로지르며 헤엄치는 사람 배치 (Bathers layout). 항로가 짧으면 빈 배치."""
+    start, goal = np.asarray(start_xy, dtype=float)[:2], np.asarray(goal_xy, dtype=float)[:2]
+    gap = goal - start
+    length = float(np.linalg.norm(gap))
+    distance = max(ROUTE_SWIMMER_AT * length, ROUTE_SWIMMER_CLEAR)
+    if length - distance < ROUTE_SWIMMER_CLEAR:
+        return ()
+    x, y = start + gap / length * distance
+    return (dict(kind='lap', x=float(x), y=float(y), axis=math.atan2(gap[1], gap[0]) + math.pi / 2,
+                 half_length=ROUTE_SWIMMER_SPAN, half_width=1.5, speed=.8, top=None, trunks=(.95, .3, .1, 1),
+                 index=0),)
+
 
 class Bathers:
     """하나개 물놀이 사람들. CoastalMap이 build·bind·animate를 그대로 넘긴다."""
@@ -606,6 +644,7 @@ class Bathers:
     def build(self, spec):
         import mujoco
         from sim.world.human import add_visual_human
+        from sim.world.keypoints import add_segment_sites
 
         sk = skeleton()
         visual = dict(group=config.Groups.VISUAL, contype=0, conaffinity=0, mass=0.0)
@@ -640,6 +679,7 @@ class Bathers:
                 else:
                     capsule(part['shin'], r_leg * .7, _SKIN, 'shin')
                     ellipsoid(_add(part['shin'], (-.04 * s, 0, .035 * s)), (.08 * s, .045 * s, .045 * s), 'foot')
+            add_segment_sites(spec, name)   # 자세추정 표준 17점 (화면에 안 보이는 표시점)
             if b['kind'] == 'tube':
                 self._build_ring(spec, b, visual)
             if b['kind'] in BEACH_KINDS:

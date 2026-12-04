@@ -1,4 +1,10 @@
-"""사람 손과 독립 구명환의 잡기·놓기. 로프는 계속 구명환에 연결한다."""
+"""사람 손과 독립 구명환의 잡기·놓기. 로프는 계속 구명환에 연결한다.
+
+2026-12-04 태수: target_body 로 잡을 몸체를 바꿀 수 있다 (기본 = 구명환). 튜브 없는 배(no_tube)는
+사람이 배를 직접 잡는다 → target_body=Names.BOAT_BODY, ring_site=배 손잡이 site (sim/world/hold_mission.py).
+free_rotation=True 면 잡는 점 한 곳만 손에 묶고 회전은 풀어 둔다 (weld torque scale 0, 고정점 = 잡는 점).
+배를 회전까지 고정하면 잡은 뒤 뒤로 눕는 사람(70 kg)을 따라 배(13.7 kg)가 물 밖으로 들려 뒤집혔다.
+"""
 
 from dataclasses import dataclass
 import math
@@ -30,7 +36,10 @@ class HumanGrasp:
     """
     REQUIRES = {'max_dt': .002}
 
-    def __init__(self, *, hand='left', settings=None, ring_site=None, held=False):
+    def __init__(self, *, hand='left', settings=None, ring_site=None, held=False, target_body=None,
+                 free_rotation=False):
+        """target_body: 손이 잡을 자유 강체 이름 (기본 Names.LIFEBUOY_BODY). ring_site 는 그 몸체의 잡는 점.
+        free_rotation: 잡는 점 위치만 고정하고 서로 돌 수 있게 둔다 (기본 False = 회전도 고정)."""
         if hand not in ('left', 'right'):
             raise ValueError("hand는 left 또는 right여야 합니다.")
         self.hand = hand
@@ -40,6 +49,8 @@ class HumanGrasp:
         self.ring_name = config.Names.LIFEBUOY_GRIP_L_SITE if hand == 'left' else config.Names.LIFEBUOY_GRIP_R_SITE
         if ring_site is not None:
             self.ring_name = ring_site
+        self.target_body = config.Names.LIFEBUOY_BODY if target_body is None else target_body
+        self.free_rotation = bool(free_rotation)
         self.eq_id = None
         self._model = None
 
@@ -51,17 +62,17 @@ class HumanGrasp:
                 raise ValueError(f'잡기 제약 생성 전에 {name} site가 필요합니다.')
         equality = spec.add_equality(name=config.Names.HUMAN_RING_GRASP_EQ,
                                      type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
-                                     name1=spec.site(self.hand_name).parent.name, name2=config.Names.LIFEBUOY_BODY,
+                                     name1=spec.site(self.hand_name).parent.name, name2=self.target_body,
                                      active=self.held)
         equality.data[:] = 0  # 상대 자세 quaternion 0 → MuJoCo가 초기 배치(qpos0)에서 계산
-        equality.data[10] = 1  # 회전도 고정하는 weld의 torque scale
+        equality.data[10] = 0 if self.free_rotation else 1  # weld torque scale: 1 = 회전도 고정, 0 = 위치만
         equality.solref[:] = [.02, 1]
 
     def bind(self, model):
         import mujoco
 
         self.human_body = model.body(config.Names.HUMAN_BODY).id
-        self.ring_body = model.body(config.Names.LIFEBUOY_BODY).id
+        self.ring_body = model.body(self.target_body).id
         for body in (self.human_body, self.ring_body):
             joint = int(model.body_jntadr[body])
             if (model.body_parentid[body] != 0 or model.body_jntnum[body] != 1 or joint < 0
@@ -132,6 +143,10 @@ class HumanGrasp:
         relative_quaternion = np.empty(4)
         mujoco.mju_mulQuat(relative_quaternion, inverse, data.xquat[self.ring_body])
         model.eq_data[self.eq_id, :3] = 0
+        if self.free_rotation:
+            # 고정점(anchor) = 잡는 점 (대상 몸체 좌표). 손 몸체 좌표에서는 지금 잡는 점이 있는 자리
+            model.eq_data[self.eq_id, :3] = model.site_pos[self.ring_site]
+            relative_position = rotation.T @ (data.site_xpos[self.ring_site] - data.xpos[self.grasp_body])
         model.eq_data[self.eq_id, 3:6] = relative_position
         model.eq_data[self.eq_id, 6:10] = relative_quaternion
         data.eq_active[self.eq_id] = True

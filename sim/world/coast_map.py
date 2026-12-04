@@ -55,18 +55,21 @@ class CoastalMap:
 
     REQUIRES = {}
 
-    def __init__(self, *, scene='hanagae', wave_amplitude=0.0, surface_height=None):
+    def __init__(self, *, scene='hanagae', wave_amplitude=0.0, surface_height=None, route=None):
         """wave_amplitude: 파도 진폭 합 [m]. 0 보다 크면 맵은 바다 판을 그리지 않고 갯벌을 파도 골 아래로 내린다.
         파도가 있을 때 수면은 Water(wave_visual=True, sea_bounds=SEA_BOUNDS) 가 한 겹으로 그린다
         (배 주변 파도 패치 + 둘레 평평한 바다를 메시 하나로). 맵 판까지 겹치면 "물 위에 물"처럼 보였다.
         surface_height(x, y, t): 헤엄치는 사람이 따라 뜨는 수면 높이. 생략하면 잔잔한 SURFACE_Z.
+        route: (출항 지점 xy, 익수자 xy). 주면 그 항로를 가로지르며 헤엄치는 사람을 둔다 (화면 전용, bathers._lap).
         """
         if scene != 'hanagae':
             raise ValueError('지원하는 장면은 hanagae뿐입니다.')
         self.scene = scene
         self.wave_amplitude = float(wave_amplitude)
-        from sim.world.bathers import Bathers
+        from sim.world.bathers import Bathers, route_swimmer_layout
         self.bathers = Bathers(surface_height=surface_height)
+        layout = () if route is None else route_swimmer_layout(*route)
+        self.route_swimmers = Bathers(layout, surface_height=surface_height, prefix='hanagae_route_swimmer')
 
     def build(self, spec):
         surface = config.WaterParams.SURFACE_Z
@@ -130,17 +133,20 @@ class CoastalMap:
                                 size=(.5, .5, .5), rgba=(.95, .75, .1, 1),
                                 type=mujoco.mjtGeom.mjGEOM_SPHERE)
         self.bathers.build(spec)
+        self.route_swimmers.build(spec)
         _add_reef(spec, surface)
 
     def bind(self, model):
         self.bathers.bind(model)
+        self.route_swimmers.bind(model)
 
     def add_forces(self, model, data, acc):
         self.animate(model, data)
 
     def animate(self, model, data):
-        """data.time 기준으로 물놀이 사람들 자세를 갱신한다. 힘과 익수자 물리는 바꾸지 않는다."""
+        """data.time 기준으로 물놀이 사람들·항로 수영자 자세를 갱신한다. 힘과 익수자 물리는 바꾸지 않는다."""
         self.bathers.animate(model, data)
+        self.route_swimmers.animate(model, data)
 
 
 # 암초: 수평 길이는 선체 길이의 약 5배. 바닥은 수면 아래, 꼭대기는 수면 위라 배가 타고 넘지 못한다.
@@ -407,6 +413,8 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
 
     rescue_kit: LaunchSettings 를 주면 구조 장비(윈치 달린 배, 발사대에 실린 구명환, 줄, 사람 잡기)를 함께 싣는다
       (2026-12-02 동경, 하나개 발사·견인). world.parts 에서 Launcher·HumanGrasp·Tether 로 찾는다.
+      튜브 없는 배(TETHER_ROBOT=no_tube)는 구명환·발사대·윈치 대신 배 손잡이와 배를 잡는 HumanGrasp 만 싣는다
+      (2026-12-04 태수, sim/world/hold_mission.py). 사람은 잡은 뒤 눕지 않는다.
     """
     from sim.robot.robot import Robot
     from sim.water.water import Water, wave_amplitude
@@ -419,19 +427,24 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
         waves = hanagae_splash_sea()
     position, yaw = land_boat_pose() if boat_on_land else water_launch_pose()
     # Water의 50m 기본 평면은 끈다. 잔잔하면 맵이 넓은 수면 판을, 파도가 있으면 Water가 배 주변 패치와 평평한 둘레를 한 겹으로 그린다.
-    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if rescue_kit is not None else [])
+    ring_kit = rescue_kit is not None and config.ROBOT_VARIANT == 'tube'
+    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if ring_kit else [])
     fx_parts = []
     if splash_sea:
         water, fx_parts = _hanagae_splash_water(waves, floating)
     else:
         water = Water(waves=waves, surface_visual=False, wave_visual=True, sea_bounds=SEA_BOUNDS, sea_rgba=SEA_RGBA,
                       floating_bodies=floating)
-    robot = Robot(surface_height=water.wave_height, position=position, winch=rescue_kit is not None)
+    robot = Robot(surface_height=water.wave_height, position=position, winch=ring_kit)
     # 익수자는 해안(동쪽)을 본다. 구조 장비가 없으면 발버둥만 켠다.
     victim_xy = victim_spawn_position(range_m=victim_range)
     kit = []
     grasp = None
-    if rescue_kit is not None:
+    if rescue_kit is not None and not ring_kit:
+        from sim.world.hold_mission import hold_parts
+        kit = hold_parts()
+        grasp = kit[1]
+    elif rescue_kit is not None:
         from sim.robot.launcher import Launcher
         from sim.world.grasp import GraspSettings, HumanGrasp
         from sim.world.lifebuoy import Lifebuoy
@@ -440,8 +453,10 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
                                                   max_relative_speed=rescue_kit.grab_relative_speed))
         kit = [Lifebuoy(grip_sites=True), Tether(enabled=True, attached=True), grasp,
                Launcher(ring_site=grasp.ring_name)]
-    human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp)
-    coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height)
+    human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp, lay_back=not (rescue_kit is not None and not ring_kit))
+    # 항로 수영자: 물에서 출발하는 자리(water_launch_pose) → 익수자 사이. 육지 출항도 같은 자리로 띄워 나간다
+    coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height,
+                       route=(water_launch_pose()[0][:2], victim_xy[:2]))
     parts = [water, *fx_parts, coast, robot, human, *kit, victim]
     if boat_on_land:
         from sim.world.shore_call import hanagae_shore_call

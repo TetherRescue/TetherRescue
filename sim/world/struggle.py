@@ -88,12 +88,15 @@ class Struggle:
              'leg_l', 'leg_r', 'shin_l', 'shin_r', 'foot_l', 'foot_r')
     SKIN, SHIRT, TROUSERS, SHOES = (.72, .48, .32, 1), (.12, .39, .52, 1), (.10, .14, .20, 1), (.055, .065, .075, 1)
 
-    def __init__(self, human, grasp, *, facing=0.0, seed=0):
-        """facing: 선 자세에서 얼굴이 보는 수평 방향 [rad] (월드)."""
+    def __init__(self, human, grasp, *, facing=0.0, seed=0, lay_back=True):
+        """facing: 선 자세에서 얼굴이 보는 수평 방향 [rad] (월드).
+        lay_back: 잡은 뒤 뒤로 눕는다 (구명환). False 면 선 자세 그대로 끌려간다 — 배를 직접 잡는 no_tube 구조
+        (2026-12-04 태수: 누우면 앞으로 뻗은 손이 수면 위 0.25 m 로 올라가 배 꼬리를 들고, 흡입구가 물 밖으로 나와 추력이 끊김)."""
         if human.articulated_arms:
             raise ValueError("발버둥은 고정 팔 사람 모델에 쓴다 (관절 팔은 부력에서 빠짐).")
         self.human, self.grasp = human, grasp
         self.facing = float(facing)
+        self.lay_back = bool(lay_back)
         self.phase = np.random.default_rng(seed).uniform(0, 2 * math.pi)
         self.limb_geoms = {}
         self._rgba = None
@@ -103,6 +106,7 @@ class Struggle:
         self._grip_from = None
         self._model = None
         self._mount_eq = -1   # 배 발사대 weld (없으면 -1): 켜져 있으면 구명환이 아직 배에 실려 있다
+        self._keypoint_sites = {}   # 팔다리 12점 이름 → site 번호 (sync_keypoints)
 
     # ── 조립 ──────────────────────────────────────────────
     def build(self, spec):
@@ -140,6 +144,14 @@ class Struggle:
         import mujoco
         self._model = model
         self._mount_eq = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, names.LAUNCHER_MOUNT_EQ)
+        from sim.world import keypoints
+        self._keypoint_sites = {}
+        for side in ('l', 'r'):
+            for joint in keypoints.LIMB_JOINTS:
+                name = keypoints.joint_name(side, joint)
+                site = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, keypoints.site_name(names.HUMAN_BODY, name))
+                if site >= 0:
+                    self._keypoint_sites[name] = site
 
     def reach(self, data):
         """(뻗는 정도 0~1, 손 → 구명환 잡는 점 벡터 [월드]). 구명환이 물에 떠 있고 손에서 REACH_RANGE 안일 때만 뻗는다.
@@ -193,6 +205,8 @@ class Struggle:
         if self._held_since is None:
             self._held_since = data.time
         after = data.time - self._held_since
+        if not self.lay_back:
+            return 0., 1.
         x = float(np.clip(after / self.LAY_SECONDS, 0., 1.))
         lay = x * x * (3 - 2 * x)
         return lay, 1.
@@ -299,8 +313,10 @@ class Struggle:
         u = x * x * (3 - 2 * x)
         rotation = np.empty(9)
         mujoco.mju_quat2Mat(rotation, model.eq_data[eq, 6:10])
-        # 구명환 원점 = 손 잡기 점 − (구명환 기울기 × 구명환 안의 잡는 점), 사람 몸 좌표
-        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ model.site_pos[grasp.ring_site]
+        # 고정점 자리 = 손 잡기 점 − (구명환 기울기 × (구명환 안의 잡는 점 − 고정점)), 사람 몸 좌표.
+        #   고정점(eq_data 0:3)은 구명환 weld 는 원점(0), 배를 잡는 HumanGrasp(free_rotation) 은 잡는 점 (2026-12-04 태수)
+        anchor = model.eq_data[eq, :3]
+        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ (model.site_pos[grasp.ring_site] - anchor)
         model.eq_data[eq, 3:6] = (1 - u) * self._grip_from + u * target
 
     def _hold_head_up(self, model, data, acc):
@@ -347,9 +363,42 @@ class Struggle:
         return shoulder, elbow, elbow + fore * d_fore, d_fore
 
     def limb_segments(self, data, k):
-        """(시작점, 끝점, 반지름, 색) 목록 [월드 좌표]. k = 발버둥 세기 (0이면 쉬는 자세)."""
+        """(시작점, 끝점, 반지름, 색) 목록 [월드 좌표]. k = 발버둥 세기 (0이면 쉬는 자세).
+
+        순서: 한쪽마다 [위팔, 아래팔, 손, 허벅지, 정강이, 발] (왼쪽, 오른쪽).
+        """
         cfg = config.Human
         s, g = self.human.length_scale, self.human.girth_scale
+        rotation, origin = data.xmat[self.human.body_id].reshape(3, 3), data.xpos[self.human.body_id]
+
+        def world(point):
+            return origin + rotation @ point
+
+        segments = []
+        for p in self.limb_points(data, k):
+            segments += [(world(p['shoulder']), world(p['elbow']), cfg.ARM_RADIUS * g, self.SHIRT),
+                         (world(p['elbow']), world(p['wrist']), cfg.ARM_RADIUS * .78 * g, self.SKIN),
+                         (world(p['wrist']), world(p['wrist'] + .06 * s * p['d_fore']), .045 * s, self.SKIN),
+                         (world(p['hip']), world(p['knee']), cfg.LEG_RADIUS * g, self.TROUSERS),
+                         (world(p['knee']), world(p['ankle']), cfg.LEG_RADIUS * .7 * g, self.TROUSERS),
+                         (world(p['ankle']), world(p['ankle'] + .13 * s * p['d_foot']), .05 * s, self.SHOES)]
+        return segments
+
+    def sync_keypoints(self, model, data):
+        """자세추정 17점 중 팔다리 12점(sim.world.keypoints)을 지금 그려지는 팔다리 관절 자리로 옮긴다.
+        얼굴 5점은 몸에 붙어 있어 그대로다. 사람 모델에 표시점이 없으면(box) 아무것도 안 한다."""
+        if not self._keypoint_sites:
+            return
+        for p in self.limb_points(data, self.intensity(data)):
+            for joint in ('shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle'):
+                name = f"{'left' if p['side'] == 'l' else 'right'}_{joint}"
+                model.site_pos[self._keypoint_sites[name]] = p[joint]
+
+    def limb_points(self, data, k):
+        """발버둥 팔다리 관절 [몸 좌표]: 한쪽마다 dict(side, shoulder, elbow, wrist, hip, knee, ankle,
+        d_fore = 아래팔 방향, d_foot = 발끝 방향). 왼쪽, 오른쪽 순서. k = 발버둥 세기."""
+        cfg = config.Human
+        s = self.human.length_scale
         rotation, origin = data.xmat[self.human.body_id].reshape(3, 3), data.xpos[self.human.body_id]
         w = 2 * math.pi * self.FREQUENCY
         t = data.time + self.phase / w
@@ -368,7 +417,7 @@ class Struggle:
             reach_side = 'l' if self.grasp.hand == 'left' else 'r'
             ring = data.site_xpos[self.grasp.ring_site]
 
-        segments = []
+        points = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):
             # 팔: 위로 높이 들었다가 수면을 세게 내리친다(lift). 박자가 다른 사인을 섞어 불규칙하게, 두 팔은 어긋나게.
             #   (2026-11-23: 앞뒤로 일정하게 휘저으면 걷는 팔처럼 보여서 위아래 내리치기 위주로 바꿈)
@@ -399,9 +448,6 @@ class Struggle:
                 wrist = (1 - reach_weight) * wrist + reach_weight * (shoulder + (upper + fore) * aim)
                 d_fore = (1 - reach_weight) * d_fore + reach_weight * aim
                 d_fore /= max(np.linalg.norm(d_fore), 1e-9)
-            segments += [(world(shoulder), world(elbow), cfg.ARM_RADIUS * g, self.SHIRT),
-                         (world(elbow), world(wrist), cfg.ARM_RADIUS * .78 * g, self.SKIN),
-                         (world(wrist), world(wrist + .06 * s * d_fore), .045 * s, self.SKIN)]
             # 다리: 두 다리를 반 박자 어긋나게 자전거 페달 밟듯 부드럽게 돌린다 (물에서 버티는 발차기).
             #   2026-11-23: 팔 박자에 묶여 너무 빠르고(초당 2.8번) 들쭉날쭉해 부자연스러웠음 → 다리는 팔과 따로
             #   LEG_FREQUENCY로 느리게, 사인 하나로 매끄럽게. 허벅지가 앞으로 올라올 때 무릎이 더 굽는다.
@@ -425,10 +471,9 @@ class Struggle:
             forward /= np.linalg.norm(forward)
             d_foot = .75 * forward + .66 * d_shin
             d_foot /= np.linalg.norm(d_foot)
-            segments += [(world(hip), world(knee), cfg.LEG_RADIUS * g, self.TROUSERS),
-                         (world(knee), world(ankle), cfg.LEG_RADIUS * .7 * g, self.TROUSERS),
-                         (world(ankle), world(ankle + .13 * s * d_foot), .05 * s, self.SHOES)]
-        return segments
+            points.append(dict(side=side, shoulder=shoulder, elbow=elbow, wrist=wrist, d_fore=d_fore,
+                               hip=hip, knee=knee, ankle=ankle, d_foot=d_foot))
+        return points
 
     SPLASH_DROPS = 18       # 손 하나당 물보라 방울 수 (화면 표시만). 10 → 18
 
@@ -461,6 +506,7 @@ class Struggle:
             for gid, rgba in self._rgba.items():
                 model.geom_rgba[gid] = (*rgba[:3], 0.)
             self._hidden = True
+        self.sync_keypoints(model, data)   # 뷰어에서 사이트 그룹 5를 켜면 17점이 팔다리를 따라 보인다
         for start, end, radius, color in self.limb_segments(data, k):
             if scene.ngeom >= scene.maxgeom:
                 return

@@ -552,6 +552,33 @@ python -m pytest tests/world/test_coast_map.py -q
 
 지면은 수면 아래까지 내려 붙여 떠 보이지 않게 했습니다. 얕은 바다에 물장구·개헤엄·배영·다이빙·공놀이를 하는 사람 10명을 표시합니다. 출항 직선 한가운데에는 선체 길이의 약 5배인 돌섬이 수면 아래부터 위까지 솟아 배의 직진을 막습니다. 바위 여러 개가 겹친 모양입니다. 육지 충돌 비트·밀물 수면 상승·실측 GIS는 없습니다.
 
+전체 시나리오(`python -m sim.run_sim`)의 하나개 맵에는 **항로 수영자**가 한 명 있습니다 (2026-12-04, 태수).
+배가 물에 뜨는 자리(해안 앞 20 m)에서 익수자까지 거리의 1/4 지점(익수자 200 m면 해안 앞 약 65 m)에서
+항로를 가로질러 양옆 8 m를 자유형으로 오갑니다. 화면 전용이라 배와 부딪히지 않고, 배의 장애물 카메라도 장애물로 보지 않습니다.
+배가 이 사람을 피하는 동작은 나중에 카메라 영상 학습으로 만듭니다.
+항로가 짧아 출항 지점이나 익수자에서 20 m를 띄울 수 없으면(`--victim-range` 약 60 m 미만) 두지 않습니다.
+
+## 사람 자세추정 17점 (COCO keypoints)
+
+익수자·물놀이 사람·해안 행인·항로 수영자 모두 자세추정 표준 17점을 표시점(MuJoCo site)으로 가집니다 (2026-12-04, 태수).
+순서는 COCO와 같습니다: 코, 왼·오른 눈, 왼·오른 귀, 어깨, 팔꿈치, 손목, 엉덩이, 무릎, 발목 (왼·오른은 그 사람 기준).
+물리 관절이 아니라서 익수자의 부력·잡기·견인은 그대로이고, 점은 화면에 보이는 자세(발버둥 팔다리, 헤엄 동작)를 따라갑니다.
+사이트 그룹 5라 평소 화면과 배 카메라 영상에는 안 보입니다. 시뮬 창 왼쪽 메뉴 Rendering → Site groups에서 5번을 켜면 분홍 점으로 보입니다.
+
+```python
+from sim.world import keypoints
+points = keypoints.all_world_points(world)          # {사람 이름: (17, 3) 월드 좌표}, 익수자는 'human'
+labels = keypoints.label_camera(world, 'cam_bow', 640, 480, depth_image)   # 사람마다 COCO keypoints [x, y, v] × 17
+```
+
+```bash
+python -m pytest tests/world/test_keypoints.py -q
+```
+
+`depth_image`(같은 카메라·크기의 깊이 영상)를 주면 수면·배 뒤로 가려진 점은 v=1, 화면 밖은 v=0, 보이는 점은 v=2입니다.
+발버둥 팔다리는 시뮬 창 장면에만 그려집니다. 학습용 카메라 영상에도 팔다리가 나오게 하려면 `renderer.update_scene` 다음에
+`Struggle.draw(renderer.scene, model, data)`를 불러야 영상과 라벨이 맞습니다 (이때 머리 위 HELP! 글자도 같이 그려지니 주의).
+
 ## 잡기·착용 시연의 코드 위치
 
 실행 명령은 `python -m sim.world.view_grasp`, `python -m sim.world.view_wear`입니다.

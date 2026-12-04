@@ -9,8 +9,9 @@ from sim.world.human import Human
 from sim.world.struggle import Struggle
 
 
-def make_victim(xy, facing, *, grasp=None):
-    """(Human, Struggle)를 만든다. parts 순서는 Human, (구명환·잡기), Struggle 이다."""
+def make_victim(xy, facing, *, grasp=None, lay_back=True):
+    """(Human, Struggle)를 만든다. parts 순서는 Human, (구명환·잡기), Struggle 이다.
+    lay_back=False: 잡은 뒤 눕지 않고 선 자세로 끌려간다 (배를 직접 잡는 no_tube 구조, hold_mission.py)."""
     x, y = float(xy[0]), float(xy[1])
     human = Human(position=(x, y, config.WaterParams.SURFACE_Z - .03), grip_sites=True)
-    return human, Struggle(human, grasp, facing=float(facing))
+    return human, Struggle(human, grasp, facing=float(facing), lay_back=lay_back)

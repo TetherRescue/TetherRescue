@@ -218,7 +218,9 @@ class RescueSortie:
         return True
 
     def _start_rescue(self):
-        """도착한 자리에서 발사 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지."""
+        """도착한 자리에서 발사 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
+
+        튜브 없는 배(발사대 없음)는 사람이 배를 직접 잡는 HoldMission 으로 (2026-12-04 태수, hold_mission.py)."""
         from sim.robot.launcher import Launcher
         from sim.world.grasp import HumanGrasp
         from sim.world.launch_mission import LaunchMission
@@ -232,11 +234,22 @@ class RescueSortie:
         self.tow_goal = float(x_at_depth(TOW_END_DEPTH) - victim_x)
         # 견인이 200 m 가까이 되므로 월미도(견인 100 초·전체 240 초)보다 넉넉히. [시험값]
         watchdog = WatchdogSettings(attach_timeout=20., tow_timeout=600., mission_timeout=900.)
+        tow = RescueMissionSettings(tow_distance=self.tow_goal, tow_speed=TOW_SPEED)
+        camera = self.person_camera if self.settings.aim == 'camera' else None
+        if not any(isinstance(part, Launcher) for part in parts):
+            from dataclasses import replace
+            from sim.world.hold_mission import HoldMission
+            # 잡기는 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지라 발사(쏘고 떨어지면 바로 잡음)보다 길게 [시험값]
+            self.mission = HoldMission(
+                self.world, self.robot, find(HumanGrasp), tow_heading=0., settings=tow,
+                watchdog_settings=replace(watchdog, attach_timeout=40.), tow_avoid=self.settings.tow_avoid,
+                person_camera=camera)
+            self.stage = SortieStage.RESCUE
+            return
         self.mission = LaunchMission(
             self.world, self.robot, find(Launcher), find(HumanGrasp), find(Tether), tow_heading=0.,
-            settings=RescueMissionSettings(tow_distance=self.tow_goal, tow_speed=TOW_SPEED),
-            launch=self.launch, watchdog_settings=watchdog, tow_avoid=self.settings.tow_avoid,
-            person_camera=self.person_camera if self.settings.aim == 'camera' else None)
+            settings=tow, launch=self.launch, watchdog_settings=watchdog, tow_avoid=self.settings.tow_avoid,
+            person_camera=camera)
         self.stage = SortieStage.RESCUE
 
     def close(self):

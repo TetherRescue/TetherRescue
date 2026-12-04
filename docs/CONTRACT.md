@@ -228,6 +228,38 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
   추력 0일 때 양쪽 이동 및 총 선운동량 보존, 줄이 없을 때 사람 정지를 별도로 검사합니다.
 - 기본 `view_towing`은 처음부터 로프가 연결된 수상 견인 시험입니다. 접근·자동 연결·견인 전환은 아래 전체 시나리오에서 실행합니다.
 
+## 사람 자세추정 17점 표시점 (2026-12-04, 태수)
+
+자세추정 학습(익수자/일반인 구별, 동경)용으로 사람마다 COCO 17점 site를 둔다. 코드는 `sim/world/keypoints.py`.
+
+- 이름: `{사람 이름}_kp_{COCO 점 이름}`. 익수자는 `human_kp_left_wrist`, 물놀이 사람은 `hanagae_bather_3_kp_nose` 식이다.
+- 순서는 `keypoints.NAMES`(COCO 표준), 뼈대 연결은 `keypoints.SKELETON`. 왼·오른은 사람 자신 기준 (몸 좌표 +y = 왼쪽).
+- 사이트 그룹 5 (`keypoints.SITE_GROUP`): 뷰어·카메라 기본 설정에서 안 보인다. 학습 영상에 점이 찍히면 안 되므로 이 그룹을 바꾸지 않는다.
+- 물리 관절이 아니다. 질량·접촉이 없어 사람 질량·부력·잡기에 영향이 없다. humanoid 형상에만 있고 box 형상에는 없다.
+- 발버둥(`Struggle`) 중 팔다리 12점은 `Struggle.sync_keypoints`가 그려지는 팔다리 관절 자리로 `model.site_pos`를 옮긴다.
+  그래서 월드 좌표는 `data.site_xpos` 대신 `keypoints.all_world_points(world)`로 읽는다 (옮긴 값을 바로 반영).
+
+## 튜브 없는 배 구조: 사람이 배를 직접 잡음 (2026-12-04, 태수)
+
+`TETHER_ROBOT=no_tube` 이면 하나개·월미도(`run_sim`)가 구명환·발사대·줄·윈치 없이 조립되고, 구조는
+`sim/world/hold_mission.py`의 `HoldMission`이 맡는다 (전에는 맵이 늘 발사 구조를 조립해 tube 만 제대로 돌았다).
+
+- 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배 손잡이를 잡음 → 견인 → 완료.
+  겉모습(step·readings·failed·arrived·stage·settings·controller·approach·watchdog)은 `LaunchMission`과 같고 `rope`는 `None`.
+- 배 손잡이 site `boat_grip`(`BoatHandle`): 선미 홈 입구 가운데, 선체 바닥 위 3cm. 질량·접촉 없음.
+  선미 정렬의 기준점만 줄 묶는 점 대신 이 손잡이를 쓴다 (`HandleApproach`).
+- 잡기는 `HumanGrasp(target_body=Names.BOAT_BODY, ring_site='boat_grip', free_rotation=True)`.
+  `target_body`·`free_rotation`은 새 인자이고 기본값(구명환, 회전 고정)이면 예전과 같다.
+  `free_rotation`은 weld 고정점을 손잡이로 두고 torque scale 0 → 손잡이 한 점만 손에 묶이고 서로 돌 수 있다.
+  회전까지 묶으면 사람(70kg)을 따라 배(13.7kg)가 들려 뒤집혔다.
+- 사람은 잡은 뒤 눕지 않는다 (`make_victim(..., lay_back=False)` → `Struggle(lay_back=False)`). 누우면 앞으로 뻗은 손이
+  수면 위 0.25m로 올라가 배 꼬리를 들고 흡입구가 물 밖으로 나와 추력이 끊긴다. 구명환 구조는 그대로 눕는다.
+- 후진하며 잡기를 기다릴 때, 손 ↔ 손잡이가 `freeze_range`(2.5m) 안이면 멈출 자리를 고정한다 (사람이 헤엄쳐 오는 만큼
+  배가 물러나 서로 쫓던 문제). 선체 ↔ 사람 간격 하한은 0.1 → 0.03m (잡을 때 몸이 선체에 닿을 수 있음).
+- 견인 힘: 추진기 둘 다(156N), 속도 이득 600. 선 자세 사람은 저항이 커서 발사 구조 값(100N, 200)이면 0.27m/s 였다
+  (잔잔한 물 측정, 600·156N → 0.43m/s, 머리 수면 위 0.22m). `tension` 값은 잡기 제약의 수평 힘이다.
+- 발사 구조 단독 실행(`build_launch_mission`, `view_launch`)은 지금처럼 tube 만 된다.
+
 ## 사람 외형 개선 (2026-11-13)
 
 몸통은 어깨·허리·골반 단면으로 만든 mesh, 머리는 타원체를 사용합니다.
@@ -477,7 +509,7 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
   | 무게 | 12.0kg (+ 구명환 2.5kg) | 13.7kg (U-Safe 와 같음) |
   | 흘수 | 0.0195m | 0.033m |
   | 잔잔한 물 최고 속도 | 4.17m/s (15.0km/h) | 4.23m/s (15.2km/h) |
-  | 구조 방식 | 홈 안 구명환을 쏘고 줄로 견인 | 사람이 배를 직접 잡음 (시나리오 미구현) |
+  | 구조 방식 | 홈 안 구명환을 쏘고 줄로 견인 | 사람이 선미 손잡이를 직접 잡음 (`HoldMission`, 2026-12-04) |
 
 - 외곽은 `config.hull_u_pairs()` 한 곳(바깥 반타원 아치 + 안쪽 반타원, 아치 `Hull.U_ARCH_SAMPLES`=25점 꺾은선).
   물 `config.hull_contains`는 그 다각형, 로봇 충돌 형상은 곧은 다리 상자 `hull_leg_l/r` + 볼록 기둥 `hull_arch_00`~`25`

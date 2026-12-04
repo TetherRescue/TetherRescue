@@ -59,6 +59,7 @@ class Human:
 
         if self.shape == "humanoid":
             self._build_humanoid(spec, body, mass)
+            self._add_keypoint_sites(spec, body)
             if self.grip_sites and not self.articulated_arms:
                 for name, position in ((config.Names.HUMAN_GRIP_L_SITE, cfg.GRIP_L_POINT_B),
                                         (config.Names.HUMAN_GRIP_R_SITE, cfg.GRIP_R_POINT_B)):
@@ -271,6 +272,25 @@ class Human:
         grip_name = names.HUMAN_GRIP_L_SITE if side == 'l' else names.HUMAN_GRIP_R_SITE
         hand.add_site(name=grip_name, pos=np.array([.022, sign * .035, 0]) * s, size=[.014, 0, 0],
                       rgba=[.2, 1, .3, 1])
+
+    def _add_keypoint_sites(self, spec, body):
+        """자세추정 표준 17점 표시점 (sim.world.keypoints). 질량·접촉이 없어 물리는 그대로다.
+
+        관절 팔이면 어깨·팔꿈치·손목은 각 팔 몸체의 원점(그 관절 자리)에 붙여 팔과 같이 움직인다.
+        발버둥(Struggle) 중에는 Struggle.sync_keypoints 가 팔다리 점을 그려지는 자리로 옮긴다.
+        """
+        from sim.world import keypoints
+
+        person = config.Names.HUMAN_BODY
+        for name, pos in keypoints.rest_points_b(self.length_scale).items():
+            parent = body
+            if self.articulated_arms:
+                for joint, link in (('shoulder', 'upper'), ('elbow', 'forearm'), ('wrist', 'hand')):
+                    for side in ('l', 'r'):
+                        if name == keypoints.joint_name(side, joint):
+                            parent = spec.body(f"{config.Names.HUMAN_ARM_BODY_PREFIX}_{side}_{link}")
+                            pos = np.zeros(3)
+            keypoints.add_site(parent, person, name, pos)
 
     @staticmethod
     def _segment_fractions(name):

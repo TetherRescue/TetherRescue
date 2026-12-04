@@ -54,6 +54,8 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watc
     조립 순서·부품은 동경 build_launch_mission과 같고, 맵(WolmidoMap)과 환경의 파도만 더한다 (그 파일은 바꾸지 않음).
     weather: 날씨 이름(None이면 날씨 부품 없음). 표시만 바꾼다. struggle=True면 사람이 허우적대고 손을 흔든다(힘이 더해짐).
     환경에 파도가 있으면 평평한 수면 판 대신 파도 모양 수면(WaveSurface)을 그린다 (표시만).
+    튜브 없는 배(TETHER_ROBOT=no_tube)는 구명환·발사대·줄 없이 사람이 배를 직접 잡는 HoldMission 을 돌려준다
+    (2026-12-04 태수, hold_mission.py). 이때 launch 설정은 쓰지 않는다.
     """
     from sim.robot.launcher import Launcher
     from sim.robot.robot import Robot
@@ -77,18 +79,24 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watc
     world_map = WolmidoMap(tide_drop=tide_drop)
     start, yaw, tow_heading, tow_distance = beach_start(world_map, setting['victim'])
     surface = config.WaterParams.SURFACE_Z
-    robot = Robot(position=(*start, surface + config.Hull.HEIGHT / 2 - config.Expect.DRAFT), yaw=yaw, winch=True)
-    grasp = HumanGrasp(settings=GraspSettings(max_distance=launch.reach, max_relative_speed=launch.grab_relative_speed))
-    human, victim = make_victim(setting['victim'], tow_heading, grasp=grasp)
+    ring_kit = config.ROBOT_VARIANT == 'tube'
+    robot = Robot(position=(*start, surface + config.Hull.HEIGHT / 2 - config.Expect.DRAFT), yaw=yaw, winch=ring_kit)
+    if ring_kit:
+        grasp = HumanGrasp(settings=GraspSettings(max_distance=launch.reach,
+                                                  max_relative_speed=launch.grab_relative_speed))
+        kit = [Lifebuoy(grip_sites=True), Tether(enabled=True, attached=True), grasp,
+               Launcher(ring_site=grasp.ring_name)]
+    else:
+        from sim.world.hold_mission import hold_parts
+        kit = hold_parts()
+        grasp = kit[1]
+    human, victim = make_victim(setting['victim'], tow_heading, grasp=grasp, lay_back=ring_kit)
     waves = getattr(config.WaterParams, setting['waves']) if wave_set is None else tuple(wave_set)
-    water = Water(waves=waves, floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY],
-                  surface_visual=not waves)
-    ring = Lifebuoy(grip_sites=True)
-    rope = Tether(enabled=True, attached=True)
-    launcher = Launcher(ring_site=grasp.ring_name)
+    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if ring_kit else [])
+    water = Water(waves=waves, floating_bodies=floating, surface_visual=not waves)
     from sim.world.shore_call import wolmido_shore_call
     shore = wolmido_shore_call(world_map, start, yaw, setting['victim'])
-    parts = [water, robot, human, ring, rope, grasp, launcher, world_map, shore]
+    parts = [water, robot, human, *kit, world_map, shore]
     if waves:
         parts.append(WaveSurface(waves))
     if struggle:
@@ -97,9 +105,15 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watc
         parts.append(WolmidoWeather(weather))
     world = build_world(parts=parts)
     mujoco.mj_forward(world.model, world.data)
+    tow = RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7)
+    if not ring_kit:
+        from sim.world.hold_mission import HoldMission
+        mission = HoldMission(world, robot, grasp, tow_heading=tow_heading, settings=tow,
+                              watchdog_settings=watchdog_settings)
+        return mission, world_map
+    _ring, rope, _grasp, launcher = kit
     mission = LaunchMission(world, robot, launcher, grasp, rope, tow_heading=tow_heading,
-                            settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7),
-                            launch=launch, watchdog_settings=watchdog_settings)
+                            settings=tow, launch=launch, watchdog_settings=watchdog_settings)
     return mission, world_map
 
 
@@ -163,6 +177,8 @@ def run_headless(mission, timeout):
         raise RuntimeError(f'{timeout:g}초 안에 구조를 끝내지 못했습니다 ({mission.readings()["phase"]}).')
     state = mission.readings()
     shot, landing = state['shot'], state['landing']
+    if shot is None:   # 튜브 없는 배: 발사 없이 사람이 배를 잡음
+        return (f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
     return (f"발사 {shot['time']:.1f}초 (거리 {shot['distance']:.2f} m) → 착수 잡는 점-손 {landing['grip_to_hand']:.2f} m → "
             f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
 
@@ -238,7 +254,8 @@ def run_viewer(mission, title, speed=1.):
                 if not mission.failed and not mission.arrived:
                     playback.advance(step_once)
                 viewer.user_scn.ngeom = 0   # 매 화면 줄·팔다리·빗줄기를 새로 그린다
-                draw_rope(viewer.user_scn, world.model, world.data, mission.rope)
+                if mission.rope is not None:   # 튜브 없는 배는 줄이 없다
+                    draw_rope(viewer.user_scn, world.model, world.data, mission.rope)
                 if shore is not None:
                     shore.draw(viewer.user_scn)
                 if struggle is not None:
