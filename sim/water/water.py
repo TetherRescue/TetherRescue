@@ -480,17 +480,19 @@ def water_drag(model, data, body_id, coeffs, heave_world_only=False):
 # ─────────────────────────────────────────────────────────────
 # 고속 활주 양력: 빨리 달리는 배가 물을 아래로 밀어내며 떠오르는 힘 (2026-11-21, 동경 님 요청 1)
 # ─────────────────────────────────────────────────────────────
-def planing_lift(data, body_id, voxels, forces_w, gravity, vel_b):
+def planing_lift(data, body_id, voxels, forces_w, gravity, vel_b, waves=()):
     """활주 양력 (월드 좌표 힘, 작용점). 힘이 없으면 (None, None).
 
     voxels   : 이 몸체의 (칸 중심(몸체 좌표), 칸 크기, 칸 부피). Water.targets 의 값
     forces_w : voxel_buoyancy 가 돌려준 칸별 부력 → 칸마다 얼마나 잠겼는지 거꾸로 구하는 데 씀
     gravity  : 중력 크기 [m/s²]
     vel_b    : 물에 대한 무게중심 속도 (몸체 좌표) [m/s]
+    waves    : 파도 (wave_height 와 같은 값). 트림·위아래 속도를 배 아래 수면 기준으로 잴 때 쓴다
 
     순서 (식과 출처는 config.WaterParams.PLANING_* 주석)
       1) 뱃머리 방향 수평 속도 V, 뱃머리 들린 각도 τ, 받음각 α = τ − atan(vz / V).
-         뒤로 가거나 α ≤ 0 이면 양력 없음
+         τ·vz 는 배 아래 수면 기준 (2026-12-04): τ 에서 수면 기울기를, vz 에서 배가 지나는 자리의 수면 오르내림
+         속도를 뺀다. 잔잔한 물에서는 수면이 평평해 그대로다. 뒤로 가거나 α ≤ 0 이면 양력 없음
       2) 바닥 칸 중 젖은 칸으로 젖은 바닥의 길이·넓이 → 평균 폭 b, 길이비 λ
       3) L = ½ρV² · b² · C · λ^0.5 · α^1.1  (α 는 도 단위, Savitsky 의 속도 항만. 위아래로 안 움직이면 α = τ)
       4) 힘은 바닥에 수직(몸체 +z). 수직 성분이 L 이 되도록 L / cos τ 로 건다
@@ -510,36 +512,76 @@ def planing_lift(data, body_id, voxels, forces_w, gravity, vel_b):
     speed = float((vel_w[0] * fwd_w[0] + vel_w[1] * fwd_w[1]) / horiz)
     if speed <= 0:
         return None, None
-    # 1-1) 받음각 α = τ − atan(위아래 속도 ÷ V)   (2026-11-21, 300 N 출렁임 보완)
-    #   바닥이 물을 치는 실제 각도. 배가 내려앉는 중이면(vz < 0) 더 세게 치고, 떠오르는 중이면 약하게 친다.
-    #   → 활주 양력이 위아래 움직임을 스스로 멈추게 하는 감쇠 역할을 한다 (실제 활주선의 위아래 감쇠).
-    #   이게 없으면 떠오른 배는 잠긴 부피가 줄어 heave 감쇠(damping_scale)도 사라져서, 300 N 에서
-    #   떴다 가라앉았다를 반복했다.
-    alpha = trim - math.atan2(vel_w[2], speed)
-    if alpha <= 0:
-        return None, None
-    alpha_deg = min(math.degrees(alpha), config.WaterParams.PLANING_MAX_TRIM_DEG)
-    trim_deg = min(math.degrees(trim), config.WaterParams.PLANING_MAX_TRIM_DEG)
-
     # 2) 젖은 바닥의 길이·넓이 → 평균 폭 b, 길이비 λ
     wet = wet_bottom(voxels, forces_w, gravity)
     if wet is None:
         return None, None
     beam = wet['area'] / wet['length']
     lam = wet['length'] / beam
+    #    Savitsky 검증 범위(Cv ≥ 0.6) 아래는 활주가 아니라 배수량 상태 → PLANING_CV_FADE 로 0 까지 줄인다
+    cv = speed / math.sqrt(gravity * beam)
+    lo, hi = config.WaterParams.PLANING_CV_FADE
+    u = min(max((cv - lo) / (hi - lo), 0.0), 1.0)
+    fade = u * u * (3.0 - 2.0 * u)
+    if fade <= 0:
+        return None, None
+
+    # 1-2) 배 아래 수면 기준 (2026-12-04). 파도 비탈을 따라 기운 만큼은 트림이 아니고, 수면과 같이 오르내리는
+    #   만큼은 바닥이 물을 치는 속도가 아니다. 수평 기준으로 재면 파도에서 위로만 미는 힘이 쌓여 배가 떠올랐다
+    #   (내려갈 때는 양력이 커지고, 올라갈 때는 0 으로 잘려 아래로 당기지 않는다).
+    surface_slope, surface_rise = _surface_under_bottom(data, body_id, wet, fwd_w, horiz, speed, waves)
+    # 1-1) 받음각 α = τ − atan(위아래 속도 ÷ V)   (2026-11-21, 300 N 출렁임 보완)
+    #   바닥이 물을 치는 실제 각도. 배가 내려앉는 중이면(vz < 0) 더 세게 치고, 떠오르는 중이면 약하게 친다.
+    #   → 활주 양력이 위아래 움직임을 스스로 멈추게 하는 감쇠 역할을 한다 (실제 활주선의 위아래 감쇠).
+    #   이게 없으면 떠오른 배는 잠긴 부피가 줄어 heave 감쇠(damping_scale)도 사라져서, 300 N 에서
+    #   떴다 가라앉았다를 반복했다.
+    trim -= math.atan(surface_slope)
+    alpha = trim - math.atan2(vel_w[2] - surface_rise, speed)
+    # 1-3) 받음각을 트림 중심으로 위아래 같은 폭(0 ~ 2τ)으로 제한한다 (2026-12-04).
+    #   양력은 음수가 될 수 없어 0 에서 잘린다. 위쪽만 열어 두면 피칭·출렁임마다 위로 미는 힘만 쌓였다
+    #   (수면 기준으로 고친 뒤에도 파도 최대 명령 4.46 m/s, 잔잔한 물 4.19). 제한 후 4.12 m/s.
+    #   뱃머리가 숙여진(τ ≤ 0) 채 내려앉을 때의 충격(슬래밍)은 Savitsky 활주 식의 범위가 아니라 넣지 않는다.
+    alpha = min(alpha, 2.0 * trim)
+    if alpha <= 0:
+        return None, None
+    alpha_deg = min(math.degrees(alpha), config.WaterParams.PLANING_MAX_TRIM_DEG)
+    # 힘 방향은 실제 바닥 기울기 (수평 기준 트림)
+    trim_deg = min(math.degrees(math.atan2(fwd_w[2], horiz)), config.WaterParams.PLANING_MAX_TRIM_DEG)
 
     # 3) 양력 크기 (수직 성분)
-    lift = (0.5 * config.Physics.RHO_WATER * speed ** 2 * beam ** 2
+    lift = (fade * 0.5 * config.Physics.RHO_WATER * speed ** 2 * beam ** 2
             * config.WaterParams.PLANING_LIFT_COEF * lam ** 0.5 * alpha_deg ** 1.1)
 
     # 4) 바닥에 수직인 힘 → 월드. 방향은 실제 바닥 기울기(τ)를 따른다. 뱃머리가 숙여져 있으면(τ < 0) 그대로 cos τ
     force_w = frames.body_to_world(data, body_id, (0.0, 0.0, lift / math.cos(math.radians(trim_deg))))
 
     # 5) 압력 중심: lp / (λ b) = 0.75 − 1 / (5.21 · Cv² / λ² + 2.39),  Cv = V / √(g b)
-    cv = speed / math.sqrt(gravity * beam)
     lp = lam * beam * (0.75 - 1.0 / (5.21 * cv ** 2 / lam ** 2 + 2.39))
     point_b = (wet['x_aft'] + lp, wet['y_mid'], wet['z'])
     return force_w, frames.point_body_to_world(data, body_id, point_b)
+
+
+def _surface_under_bottom(data, body_id, wet, fwd_w, horiz, speed, waves):
+    """젖은 바닥 아래 수면의 (뱃머리 방향 기울기, 배가 지나는 자리에서 본 수면 오르내림 속도 [m/s]).
+
+    기울기 = 젖은 바닥 앞끝·뒤끝 자리 수면 높이 차 ÷ 젖은 길이.
+    오르내림 = ∂η/∂t + V · 기울기 (배가 V 로 지나가며 보는 수면 높이의 변화). 잔잔한 물이면 (0, 0).
+    """
+    if not waves:
+        return 0.0, 0.0
+    center = frames.point_body_to_world(data, body_id, (wet['x_mid'], wet['y_mid'], wet['z']))
+    ux, uy = fwd_w[0] / horiz, fwd_w[1] / horiz
+    half = 0.5 * wet['length']
+    xs = np.array([center[0] + ux * half, center[0] - ux * half, center[0]])
+    ys = np.array([center[1] + uy * half, center[1] - uy * half, center[1]])
+    t, step = data.time, 1e-3
+    now = wave_height(xs, ys, t, waves)
+    slope = float(now[0] - now[1]) / (2.0 * half)
+    # ∂η/∂t 는 같은 세 점을 1 ms 뒤에 다시 물어 차이로 (FastSea 는 짧은 시간 재사용에 걸려 거의 공짜.
+    #   sea.rise 를 따로 부르면 재사용이 없어 하나개에서 스텝당 약 0.19 ms 들었다)
+    later = wave_height(xs, ys, t + step, waves)
+    rate = float(later[2] - now[2]) / step
+    return slope, rate + speed * slope
 
 
 def wet_bottom(voxels, forces_w, gravity):
@@ -1019,7 +1061,8 @@ class Water:
             if body_id == self.body_id:
                 vel_w, _ = frames.body_velocity_w(model, data, body_id)
                 vel_b = frames.world_to_body(data, body_id, vel_w - current)
-                lift_w, lift_point_w = planing_lift(data, body_id, target['voxels'], forces_w, gravity, vel_b)
+                lift_w, lift_point_w = planing_lift(data, body_id, target['voxels'], forces_w, gravity, vel_b,
+                                                    self.waves)
                 if lift_w is not None:
                     acc.add(body_id, lift_w, point_w=lift_point_w)
                 # 젖은 바닥 마찰: 떠올라도 바닥이 닿아 있는 한 저항이 남게 (동경 님 요청 2)

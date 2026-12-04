@@ -1012,6 +1012,43 @@ def test_planing_lift_can_be_turned_off(monkeypatch):
     assert force_w is None and point_w is None
 
 
+def test_planing_lift_measures_trim_and_heave_against_the_wave_surface():
+    # 2026-12-04: 파도 비탈을 따라 기울고 수면과 같이 오르내리는 배는 물을 치지 않는다 → 양력 없음.
+    #   수평 기준으로 재면 "뱃머리를 들고 활주 중"으로 세어 파도에서 배가 떠올랐다 (최대 명령 5.96 vs 잔잔한 물 4.19 m/s)
+    from sim import frames
+    wave = ((0.1, 8.0, 0.0, 0.0),)
+    speed, t = 4.0, 0.0
+    world, robot, voxels, forces_w = _pitched_boat_buoyancy(0.0)
+    wet = water.wet_bottom(voxels, forces_w, config.Physics.GRAVITY)
+    center = frames.point_body_to_world(world.data, robot.body_id, (wet['x_mid'], wet['y_mid'], wet['z']))
+    k, omega = 2 * math.pi / 8.0, math.sqrt(config.Physics.GRAVITY * 2 * math.pi / 8.0)
+    t = (k * center[0] + math.pi / 2) / omega                       # 그 자리 수면 기울기가 가장 큰 순간 (뱃머리 쪽이 높음)
+    slope = -0.1 * k * math.sin(k * center[0] - omega * t)
+    rise = 0.1 * omega * math.sin(k * center[0] - omega * t) + speed * slope
+    assert slope > 0.05
+    world, robot, voxels, forces_w = _pitched_boat_buoyancy(math.degrees(math.atan(slope)))
+    world.data.time = t
+    vel_b = frames.world_to_body(world.data, robot.body_id, np.array([speed, 0.0, rise]))
+    calm_ref, _ = water.planing_lift(world.data, robot.body_id, voxels, forces_w, config.Physics.GRAVITY,
+                                     frames.world_to_body(world.data, robot.body_id, np.array([speed, 0.0, 0.0])))
+    riding, _ = water.planing_lift(world.data, robot.body_id, voxels, forces_w, config.Physics.GRAVITY, vel_b, wave)
+    assert calm_ref is not None and calm_ref[2] > 0                 # 잔잔한 물이라면 트림만큼 양력
+    assert riding is None or riding[2] < 0.05 * calm_ref[2]         # 수면을 따라가면 (거의) 없음
+
+
+def test_planing_lift_fades_below_savitsky_speed_range():
+    # Cv = V / √(g b) < PLANING_CV_FADE[0] 이면 양력 0, 범위 위쪽 끝 이상이면 그대로 (L ∝ V²)
+    _, _, voxels, forces_w = _pitched_boat_buoyancy(3.0)
+    wet = water.wet_bottom(voxels, forces_w, config.Physics.GRAVITY)
+    beam = wet['area'] / wet['length']
+    v_of = lambda cv: cv * math.sqrt(config.Physics.GRAVITY * beam)
+    lo, hi = WaterParams.PLANING_CV_FADE
+    assert _lift(3.0, v_of(0.9 * lo))[0] is None
+    middle, _ = _lift(3.0, v_of(0.5 * (lo + hi)))
+    full_mid = _lift(3.0, v_of(hi))[0][2] * (0.5 * (lo + hi) / hi) ** 2
+    assert 0 < middle[2] < full_mid
+
+
 # ─────────────────────────────────────────────────────────────
 # 젖은 바닥 마찰 (2026-11-21, 동경 님 요청 2: 떠올라도 저항이 사라지지 않게)
 # ─────────────────────────────────────────────────────────────
@@ -1060,7 +1097,7 @@ def test_bottom_friction_zero_at_rest_or_out_of_water_or_off(monkeypatch):
 
 
 def test_planing_lift_damps_heave():
-    # 300 N 출렁임 보완 (2026-11-21): 받음각 α = τ − atan(vz / V)
+    # 300 N 출렁임 보완 (2026-11-21): 받음각 α = τ − atan(vz / V), 0 ~ 2τ 로 제한 (2026-12-04)
     #   내려앉는 중(vz < 0)이면 더 세게, 떠오르는 중(vz > 0)이면 약하게 받친다 → 위아래 움직임을 멈추게 함
     steady, _ = _lift(2.0, 8.0)
     falling, _ = _lift(2.0, 8.0, vz=-0.2)
@@ -1069,8 +1106,14 @@ def test_planing_lift_damps_heave():
     # 배 앞축을 따라 미끄러지면(받음각 0) 양력 없음
     along_keel, _ = _lift(2.0, 8.0, vz=8.0 * math.tan(math.radians(2.0)))
     assert along_keel is None or np.linalg.norm(along_keel) < 1e-9   # 반올림 오차로 아주 작은 값이 남을 수 있음
-    # 뱃머리가 숙여져 있어도 빠르게 내려앉으면 바닥이 물을 쳐서 받친다
-    assert _lift(-1.0, 8.0, vz=-0.5)[0] is not None
+    # 받음각은 트림 중심으로 0 ~ 2τ (2026-12-04): 아무리 빨리 내려앉아도 2τ 를 넘지 않는다
+    #   → 위로만 쌓이는 힘이 없어 파도에서 배가 떠오르지 않음
+    hard, _ = _lift(2.0, 8.0, vz=-2.0)
+    harder, _ = _lift(2.0, 8.0, vz=-5.0)
+    assert hard[2] > falling[2]
+    assert harder[2] == pytest.approx(hard[2], rel=1e-9)
+    # 뱃머리가 숙여진 채 내려앉는 충격(슬래밍)은 활주 식의 범위가 아니라 양력 없음 (예전에는 받쳤음)
+    assert _lift(-1.0, 8.0, vz=-0.5)[0] is None
 
 
 # ─────────────────────────────────────────────────────────────
