@@ -132,6 +132,8 @@ class Robot:
         body.add_site(name=Names.THRUSTER_R_SITE, pos=Thruster.POS_R_B, size=SITE_SIZE)
         body.add_site(name=Names.TOW_POINT_SITE, pos=Hull.TOW_POINT_B if self.tow_point_b is None else self.tow_point_b, size=SITE_SIZE)
         body.add_site(name=Names.SONAR_SITE, pos=Sensors.SONAR_POS_B, size=SITE_SIZE)
+        if Hull.GRIP_POINT_B is not None:   # 사람이 잡는 손잡이 점 (튜브 없는 배 잡기 구조)
+            body.add_site(name=Names.BOAT_GRIP_SITE, pos=Hull.GRIP_POINT_B, size=SITE_SIZE)
 
         # MuJoCo 카메라는 자기 −z 로 보고 +y 가 화면 위. 몸체(FLU)로 쓰면
         #   화면 오른쪽 = −y_b, 화면 위 = (sin p, 0, cos p), 보는 방향 = (cos p, 0, −sin p)  (p = 아래로 숙인 각)

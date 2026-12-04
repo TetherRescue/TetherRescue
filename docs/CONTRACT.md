@@ -246,7 +246,8 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
 
 - 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배 손잡이를 잡음 → 견인 → 완료.
   겉모습(step·readings·failed·arrived·stage·settings·controller·approach·watchdog)은 `LaunchMission`과 같고 `rope`는 `None`.
-- 배 손잡이 site `boat_grip`(`BoatHandle`): 선미 홈 입구 가운데, 선체 바닥 위 3cm. 질량·접촉 없음.
+- 배 손잡이 site `boat_grip`: 선미 홈 입구 가운데, 선체 바닥 위 3cm. 질량·접촉 없음.
+  2026-12-04 부터 `Robot`이 `Hull.GRIP_POINT_B`에 만들고 `BoatHandle`은 확인만 합니다 (아래 U-Safe 선체 "손잡이 점").
   선미 정렬의 기준점만 줄 묶는 점 대신 이 손잡이를 쓴다 (`HandleApproach`).
 - 잡기는 `HumanGrasp(target_body=Names.BOAT_BODY, ring_site='boat_grip', free_rotation=True)`.
   `target_body`·`free_rotation`은 새 인자이고 기본값(구명환, 회전 고정)이면 예전과 같다.
@@ -519,6 +520,9 @@ small은 ANSUR II 여성 하위 5%(152.5cm·51.3kg), large는 남성 상위 5%(1
   → 물 부력이 실제로 보는 넓이와 `Expect.DRAFT`가 같고, 실제 모양 넓이·중심과도 0.1%·1 mm 안입니다 (2026-12-01).
   전에는 칸 중심만 봐서 no_tube 는 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 넓이 −6%, 부력 중심 +25 mm 였습니다.
 - 배터리 x 를 무게중심 = 부력 중심이 되게 맞춥니다 (`BATTERY_X_TUBE`·`BATTERY_X_NO_TUBE`). 소나는 팀 결정(11/27)으로 무게 0, 자리만.
+- 손잡이 점 (2026-12-04 동경): `Names.BOAT_GRIP_SITE`(`boat_grip`)를 `Robot`이 `Hull.GRIP_POINT_B`에 만듭니다.
+  두 배 모두 같은 규칙(선미 홈 입구 가운데)으로 있고 잡기 구조는 no_tube 만 씁니다. 질량·접촉 없는 점입니다. 값은 `hold_mission.BoatHandle`이 붙이던 자리 그대로
+  (선미 홈 입구 가운데, 선체 바닥 위 3cm) → `hold_mission.BoatHandle`은 site 를 만들지 않고 확인만 합니다 (같은 이름을 또 만들면 MuJoCo 이름 중복 오류).
 - 자리: 줄 묶는 점 `TOW_POINT_B` = 홈 앞끝 가운데 **높이 가운데(z 0)**, 추진기 = 선미 5cm 앞·다리 가운데·바닥,
   흡입구 = 선미 0.30m 앞·바닥 아래 6cm, 카메라 = 앞 아치 윗면 위 7cm.
 - 구명환(tube): `Launcher.MOUNT_B` = 홈 안 **높이 가운데**(안쪽 반원 중심), 환 둘레와 홈 벽 사이 3.5cm, 환 두께 0.15 < 배 높이 0.19.

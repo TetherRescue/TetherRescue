@@ -28,8 +28,8 @@ from sim.robot.rescue_approach import RescueApproach, RescueApproachSettings
 from sim.world.rescue_mission import RescueMissionSettings
 from sim.world.watchdog import FailureCode, MissionWatchdog, WatchdogSettings
 
-BOAT_GRIP_SITE = 'boat_grip'
-GRIP_ABOVE_BOTTOM = .03   # 손잡이 높이: 선체 바닥 위 [m]
+BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot 이 만든다 (config.Hull.GRIP_POINT_B, 2026-12-04)
+GRIP_ABOVE_BOTTOM = .03   # 손잡이 높이: 선체 바닥 위 [m] (config.Hull.GRIP_POINT_B 와 같은 값)
 
 
 class HoldStage(str, Enum):
@@ -83,15 +83,15 @@ class HoldSettings:
 
 
 class BoatHandle:
-    """배 손잡이 site: 선미 홈 입구 가운데, 바닥 위 GRIP_ABOVE_BOTTOM (배 몸체 좌표). 물리 영향 없음. Robot 다음에 조립."""
+    """배 손잡이 확인 부품. 손잡이 site 는 Robot 이 config.Hull.GRIP_POINT_B 에 만든다 (2026-12-04 동경: 배 쪽으로 옮김,
+    같은 이름을 여기서 또 만들면 MuJoCo 이름 중복 오류). 부르는 곳을 바꾸지 않으려고 부품은 남겨 둔다. Robot 다음에 조립."""
     REQUIRES = {}
 
     def build(self, spec):
-        boat = spec.body(config.Names.BOAT_BODY)
-        if boat is None:
+        if spec.body(config.Names.BOAT_BODY) is None:
             raise ValueError('BoatHandle.build 전에 Robot build 가 필요합니다.')
-        boat.add_site(name=BOAT_GRIP_SITE, pos=(-config.Hull.LENGTH / 2, 0., -config.Hull.HEIGHT / 2 + GRIP_ABOVE_BOTTOM),
-                      size=[.02, 0, 0])
+        if config.Hull.GRIP_POINT_B is None:
+            raise ValueError('config.Hull.GRIP_POINT_B 가 없어 배 손잡이 site 가 없습니다.')
 
     def bind(self, model):
         pass

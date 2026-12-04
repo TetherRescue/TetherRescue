@@ -52,6 +52,10 @@ class Names:
     # 무엇: 줄(tether)을 배에 묶는 점. PoC 에서는 선미(배 뒤쪽).
     # 사용: 가영 tether.py — 줄의 한쪽 끝을 이 점에 연결
     TOW_POINT_SITE = "tow_point"
+    # 무엇: 사람이 직접 잡는 배 손잡이 점 (튜브 없는 배 no_tube 구조에서 씀). 위치는 Hull.GRIP_POINT_B
+    # 사용: 로봇 build(site 생성), 태수 hold_mission.py(잡기·후진 기준점)
+    # 변경: 2026-12-04 동경 — hold_mission.BoatHandle 이 세계 조립 때 붙이던 같은 이름의 site 를 배(로봇) 쪽으로 옮김
+    BOAT_GRIP_SITE = "boat_grip"
     # 무엇: 앞을 보는 듀얼 카메라(일반 + 열화상)의 이름표 (MuJoCo camera). 선수 윗면에 붙는다.
     # 사용: 로봇 build(카메라 생성), 비전(영상 읽기). 열화상은 Sensors.THERMAL_ENABLED 로 켬
     CAMERA_BOW = "cam_bow"
@@ -284,6 +288,14 @@ class Hull:
     # 이유: 구명환이 홈 가운데를 지나 뒤로 끌려 나가도록 홈 앞끝 가운데에 묶음 (양쪽 다리에 줄이 걸리지 않음)
     #   2026-11-30: 홈 앞끝 가운데, 높이 가운데(z 0) → 뒤집혀도 같은 자리 (A형 때 (0.15, 0, 0.1) 윗면)
     TOW_POINT_B = (-_HULL_VARIANT["LENGTH"] / 2 + _HULL_VARIANT["SLOT_DEPTH"], 0.0, 0.0)
+    # 무엇: 사람이 잡는 손잡이 점 위치 [m], 몸체 좌표(FLU). Names.BOAT_GRIP_SITE 가 이 자리에 놓인다.
+    #   잡기 구조는 튜브 없는 배(no_tube)만 쓰지만, 예전 BoatHandle 처럼 두 배 모두 같은 규칙으로 둔다 (질량·접촉 없음).
+    #   None 이면 site 를 만들지 않는다.
+    #   지금 값 = 선미 홈 입구 가운데, 선체 바닥 위 3 cm (2026-12-04 태수 hold_mission.BoatHandle 값 그대로)
+    # 사용: 로봇 build(site 위치), 태수 hold_mission.py
+    # 변경: 2026-12-04 동경 — 위치를 세계 조립(BoatHandle)에서 배 계약으로 옮김. 값은 그대로.
+    #   위치 변경(홈 앞끝 가운데·선체 높이 가운데, 사람이 눕게)은 태수 님과 합의 후 따로 바꾼다
+    GRIP_POINT_B = (-_HULL_VARIANT["LENGTH"] / 2, 0.0, -_HULL_VARIANT["HEIGHT"] / 2 + 0.03)
 
 
 def hull_contains(points_b):
@@ -1303,7 +1315,7 @@ def _check_water_robot():
     # 추진기 위치: 선체 상자 안(표면 포함), 왼쪽은 y>0 · 오른쪽은 y<0 (FLU 에서 왼쪽이 +y)
     # 줄 묶는 점도 같은 검사
     half = None if None in (Hull.LENGTH, Hull.BEAM, Hull.HEIGHT) else (Hull.LENGTH / 2, Hull.BEAM / 2, Hull.HEIGHT / 2)
-    for owner, name in ((Thruster, "POS_L_B"), (Thruster, "POS_R_B"), (Hull, "TOW_POINT_B")):
+    for owner, name in ((Thruster, "POS_L_B"), (Thruster, "POS_R_B"), (Hull, "TOW_POINT_B"), (Hull, "GRIP_POINT_B")):
         pos = getattr(owner, name)
         if pos is None:
             continue

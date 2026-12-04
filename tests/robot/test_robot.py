@@ -277,7 +277,7 @@ def test_hull_mass_geometry_and_optional_tow_site():
     data, b = world.data, robot.body_id
     np.testing.assert_allclose(data.xmat[b].reshape(3, 3).T @ (data.subtree_com[b] - data.xpos[b]), config.Hull.COM,
                                atol=1e-12)
-    assert world.model.nsite == 4  # 추진기 2 + main의 합의된 선미 연결점 + 소나 자리
+    assert world.model.nsite == 5  # 추진기 2 + main의 합의된 선미 연결점 + 소나 자리 + 손잡이(boat_grip, 12/04)
 
 
 @pytest.mark.parametrize('command,force', [(1, 2 * config.Thruster.MAX_FORWARD),
@@ -531,3 +531,26 @@ def test_camera_sits_on_bridge_center():
     x, y, z = Sensors.CAMERA_POS_B
     assert -Hull.LENGTH / 2 + Hull.SLOT_DEPTH < x < Hull.BOW_START_X and y == 0
     assert z > Hull.HEIGHT / 2
+
+
+def test_robot_builds_grip_site():
+    """손잡이 점(boat_grip)은 Robot 이 config.Hull.GRIP_POINT_B 에 만든다 (두 배 모두, 2026-12-04).
+
+    배 종류는 import 때 환경변수로 정해지므로 하위 프로세스로 두 배를 다 본다."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    code = ('import mujoco; from sim import config; from sim.robot.robot import Robot; '
+            'from sim.world.world import build_world; w = build_world(parts=[Robot()], gravity=0); '
+            'site = w.model.site(config.Names.BOAT_GRIP_SITE); '
+            'print(w.model.body(int(site.bodyid[0])).name == config.Names.BOAT_BODY, '
+            'site.pos.tolist() == list(config.Hull.GRIP_POINT_B))')
+    for variant in ('tube', 'no_tube'):
+        env = dict(os.environ, TETHER_ROBOT=variant, PYTHONPATH=str(root))
+        done = subprocess.run([sys.executable, '-c', code], cwd=root, env=env, capture_output=True, text=True,
+                              timeout=300)
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert done.stdout.split()[-2:] == ['True', 'True'], (variant, done.stdout)
