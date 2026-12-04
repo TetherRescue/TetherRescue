@@ -1,5 +1,6 @@
 """물 단위 테스트 (담당: 미현). 1~3 은 MuJoCo 없이, 4(복셀 부력)는 상자 하나짜리 MuJoCo 모델로 확인합니다."""
 import math
+import types
 
 import mujoco
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 from sim import config
 from sim.water import water
 from sim.config import WaterParams
+from sim.water.sea import Sea
 
 
 # ─────────────────────────────────────────────────────────────
@@ -272,6 +274,68 @@ def test_uses_simulation_time():
     data.time = 1.3
     late = water.voxel_buoyancy(data, bid)[2]
     assert early != pytest.approx(late)
+
+
+class _CountingSea(Sea):
+    """sea.eta 를 몇 점으로 불렀는지 기록하는 불규칙 바다 (하나개와 같은 Hs·Tp·성분 수)."""
+
+    def __init__(self):
+        super().__init__('irregular', hs=1.0, tp=4.0, n=16, seed=1004)
+        self.asked = []
+
+    def eta(self, x, y, t):
+        self.asked.append(np.size(x))
+        return super().eta(x, y, t)
+
+
+def _body_cloud(cx, cy, n=1284, length=1.8, width=0.5, yaw=0.6, seed=0):
+    """사람 크기 몸체를 덮는 점들 (월드 x, y). 기울어진 방향으로 놓는다."""
+    rng = np.random.default_rng(seed)
+    a, b = rng.uniform(-length / 2, length / 2, n), rng.uniform(-width / 2, width / 2, n)
+    return cx + a * math.cos(yaw) - b * math.sin(yaw), cy + a * math.sin(yaw) + b * math.cos(yaw)
+
+
+def test_sparse_surface_matches_every_point_on_irregular_sea():
+    # 몸체가 파장(주 약 25 m)보다 훨씬 작아서 성긴 격자 보간이 칸마다 계산한 값과 거의 같다 (2026-12-03)
+    sea = _CountingSea()
+    for k, (cx, cy) in enumerate(((0.0, 0.0), (-12.0, 7.0), (30.0, -4.0))):
+        x, y = _body_cloud(cx, cy, seed=k)
+        for t in (3.0, 7.7, 12.4):
+            sea.asked.clear()
+            got = water.sparse_surface(x, y, t, sea)
+            assert sea.asked and max(sea.asked) < 40               # 1284 점 대신 격자 점만 계산
+            want = Sea.eta(sea, x, y, t)
+            assert np.abs(got - want).max() < 0.01
+
+
+def test_sparse_surface_asks_every_point_when_it_would_not_save_work():
+    sea = _CountingSea()
+    x, y = np.array([0.0, 3.0, 6.0]), np.array([0.0, 0.0, 1.0])   # 격자가 점보다 많아진다
+    np.testing.assert_allclose(water.sparse_surface(x, y, 2.0, sea), Sea.eta(sea, x, y, 2.0))
+    assert sea.asked == [3]
+
+
+def test_sparse_surface_asks_every_point_inside_rock_water_box():
+    # 바위 둘레 얕은 물 계산 상자에 걸치면 보간하지 않는다 (바위 앞 물은 짧은 거리에서 갑자기 솟는다)
+    sea = _CountingSea()
+    sea.swe = types.SimpleNamespace(t=0.0, bounds=(0.5, 10.0, -5.0, 5.0))
+    x, y = _body_cloud(0.0, 0.0)
+    water.sparse_surface(x, y, 2.0, sea)
+    assert sea.asked == [x.size]
+    sea.asked.clear()
+    sea.swe.t = None                                            # 아직 계산 전이면 상자가 없는 것과 같다
+    water.sparse_surface(x, y, 2.0, sea)
+    assert max(sea.asked) < 40
+
+
+def test_buoyancy_on_sea_uses_sparse_surface_and_matches_full_volume(monkeypatch):
+    _, data, bid = _boat()
+    sea = _CountingSea()
+    _, _, volume = water.voxel_buoyancy(data, bid, t=5.0, waves=sea)
+    assert max(sea.asked) < len(water.make_hull_voxels()[0])
+    monkeypatch.setattr(water, 'sparse_surface', lambda x, y, t, s, **k: s.eta(x, y, t))   # 칸마다 계산
+    _, _, full = water.voxel_buoyancy(data, bid, t=5.0, waves=sea)
+    assert volume == pytest.approx(full, rel=0.01)
 
 
 def _tilt_torque(**tilt):
