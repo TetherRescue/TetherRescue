@@ -368,7 +368,7 @@ def boat_drag_coefficients(mass, inertia, size=None, gravity=config.Physics.GRAV
                              config.WaterParams.ROT_DRAG_QUAD, size)
 
 
-def wetted_drag(coeffs, wet_ratio, damping_scale):
+def wetted_drag(coeffs, wet_ratio, damping_scale, flat_axis=2):
     """잠긴 정도에 맞춰 저항 계수를 줄인다. 물 밖으로 나오면 저항이 사라진다.
 
     wet_ratio     : 잠긴 부피 ÷ 전체 부피 (0 ~ 1). 2차 항 중 앞뒤·옆(surge·sway) 면적을 이만큼 줄인다
@@ -380,8 +380,11 @@ def wetted_drag(coeffs, wet_ratio, damping_scale):
       위아래로 물을 미는 면은 바닥(길이 × 폭)이라, 얼마나 잠겼든 넓이가 같기 때문.
       (wet_ratio 를 곱하면 흘수 상태에서 바닥 넓이가 약 1/8 로 줄어든 것처럼 계산됨)
       물 밖으로 나오면 사라지도록 damping_scale 만 곱한다.
+    flat_axis     : 그렇게 다루는 몸체 축 (물에 누웠을 때 위아래가 되는 축). 배·사람 2 (z),
+                    구명환 0 (x, 고리 면에 수직) — config.LifebuoyWater.FLAT_AXIS (2026-12-04)
     """
-    quad_scale = np.array([wet_ratio, wet_ratio, damping_scale])   # (surge, sway, heave)
+    quad_scale = np.full(3, float(wet_ratio))
+    quad_scale[flat_axis] = damping_scale
     return {
         "lin": coeffs["lin"] * damping_scale,
         "quad": coeffs["quad"] * quad_scale,
@@ -607,7 +610,7 @@ def bottom_friction(data, body_id, voxels, forces_w, gravity, vel_b):
 # ─────────────────────────────────────────────────────────────
 # 부가질량: 배가 속도를 바꾸면 주변 물도 같이 밀려서 배가 더 무겁게 움직인다
 # ─────────────────────────────────────────────────────────────
-# 기본값은 꺼져 있다 (config.WaterParams.ADDED_MASS_ENABLED 주석 참고).
+# 2026-12-04 부터 켜져 있다 (config.WaterParams.ADDED_MASS_ENABLED 주석 참고).
 # 이번 구현 범위: surge·sway 만. heave·yaw, 축끼리 섞이는 결합항(Munk 모멘트 등)은 아직 없음.
 def added_mass(mass):
     """축별 부가질량 [kg] = (surge, sway, heave). heave 는 미지원이라 0.
@@ -622,6 +625,21 @@ def added_mass(mass):
         if not 0.0 <= coef < 1.0:
             raise ValueError(f"{name} 부가질량 계수는 0 이상 1 미만이어야 합니다 (지금 {coef}).")
     return np.array([surge * mass, sway * mass, 0.0])
+
+
+# 사람·구명환 부가질량에서 "부가질량 없을 때의 가속도" 추정을 거르는 시간 [s] (Water._rescue_added_mass_w)
+ADDED_MASS_FILTER_TIME = 0.01
+
+
+def rescue_added_mass_coef(coef):
+    """사람·구명환 부가질량 계수 (잠긴 물 질량 대비, 몸체 축 3개)를 확인해 배열로 돌려준다.
+
+    배(added_mass)와 달리 1 이상도 된다 (Water._rescue_added_mass_w 가 비율을 m/(m+m_a) 로 다룬다).
+    """
+    coef = np.asarray(coef, dtype=float)
+    if coef.shape != (3,) or not np.isfinite(coef).all() or np.any(coef < 0):
+        raise ValueError("부가질량 계수는 0 이상 유한한 값 3개여야 합니다.")
+    return coef
 
 
 def added_mass_force_w(data, body_id, accel_w, added_mass_b):
@@ -938,10 +956,17 @@ class Water:
             seen.add(extra_id)
             points, half, dimensions = body_voxels(model, extra_id, config.RescueWater.VOXEL_SIZE)
             voxels = (points, 2 * half, float(np.prod(2 * half)))
-            coeffs = drag_coefficients(config.RescueWater.DRAG_LINEAR, config.RescueWater.ROT_DRAG_LINEAR,
-                                       config.RescueWater.DRAG_CD, config.RescueWater.ROT_DRAG_QUAD,
-                                       dimensions)
-            self.targets.append(dict(body_id=extra_id, voxels=voxels, coeffs=coeffs))
+            # 구명환은 전용 계수 (2026-12-04). 그 밖의 몸체(사람)는 RescueWater
+            ring = name == config.Names.LIFEBUOY_BODY
+            params = config.LifebuoyWater if ring else config.RescueWater
+            coeffs = drag_coefficients(params.DRAG_LINEAR, params.ROT_DRAG_LINEAR,
+                                       params.DRAG_CD, params.ROT_DRAG_QUAD, dimensions)
+            target = dict(body_id=extra_id, voxels=voxels, coeffs=coeffs, dimensions=dimensions,
+                          flat_axis=config.LifebuoyWater.FLAT_AXIS if ring else 2)
+            if config.RescueWater.ADDED_MASS_ENABLED:
+                target['added_mass_coef'] = rescue_added_mass_coef(params.ADDED_MASS_COEF)
+                target['added_state'] = None
+            self.targets.append(target)
 
     def add_forces(self, model, data, acc):
         """부력은 잠긴 복셀 중심에, 저항은 현재 물 상대 속도에 적용한다.
@@ -962,6 +987,11 @@ class Water:
             body_id = target['body_id']
             forces_w, points_w, volume = voxel_buoyancy(data, body_id, waves=self.waves,
                                                         voxels=target['voxels'], gravity=gravity)
+            # 사람·구명환 부가질량: 물 밖(volume 0)이어도 속도 기록은 이어 가야 해서 continue 보다 먼저
+            if 'added_mass_coef' in target:
+                added_w = self._rescue_added_mass_w(model, data, target, volume)
+                if added_w is not None:
+                    acc.add(body_id, added_w)
             if volume == 0:
                 continue
             if body_id == self.body_id:
@@ -977,7 +1007,7 @@ class Water:
             # 평형 잠김량에서는 감쇠비 계약값이 그대로 적용되고, 물 밖에서는 사라진다.
             wet_ratio = volume / total_voxel_volume(target['voxels'])
             damping_scale = min(1.0, volume * config.Physics.RHO_WATER / model.body_subtreemass[body_id])
-            coeffs = wetted_drag(target['coeffs'], wet_ratio, damping_scale)
+            coeffs = wetted_drag(target['coeffs'], wet_ratio, damping_scale, target.get('flat_axis', 2))
             force_w, torque_w = water_drag(model, data, body_id, coeffs,
                                            heave_world_only=(body_id == self.body_id))
             # 저항은 물에 잠긴 부분이 받으므로 잠긴 부분의 가운데(= 부력 중심)에 건다 (2026-11-20).
@@ -1000,6 +1030,36 @@ class Water:
             # 부가질량도 감쇠처럼 물 밖으로 나오면 줄어든다 (같이 밀 물이 없으므로)
             if body_id == self.body_id and accel_w is not None:
                 acc.add(body_id, damping_scale * added_mass_force_w(data, body_id, accel_w, self.added_mass_b))
+
+    def _rescue_added_mass_w(self, model, data, target, volume):
+        """사람·구명환 부가질량 힘 (월드 좌표, 무게중심에 건다). 걸 힘이 없으면 None.
+
+        부가질량 m_a = 계수 × 잠긴 부피 × ρ (몸체 축마다). 이 몸체에 걸린 다른 힘들만으로 생겼을 가속도 a0 를
+        알면, 물까지 같이 밀 때의 가속도는 a = m·a0 / (m + m_a) 이고 그 차이만큼의 힘이 F = −m_a·m/(m+m_a)·a0.
+        a0 는 직접 모르니 한 스텝 늦게 추정한다: 관측 가속도 − (직전에 건 부가질량 힘 ÷ m).
+          → 배용(added_mass_force_w, 직전 가속도에 −m_a 를 곱함)과 달리 m_a 가 m 보다 커도 되먹임이 커지지 않는다.
+        추정값은 ADDED_MASS_FILTER_TIME 저역 필터를 거친다. 사람이 환을 잡아(용접) 둘이 같이 움직이면 두 몸체의
+          추정이 서로를 되먹여 스텝마다 부호가 바뀌는 떨림이 커졌다 (2026-12-04, 수면 견인 시험에서 발산).
+          부가질량이 중요한 느린 움직임(파도 주기 수 초)에는 수십 ms 지연이 거의 영향이 없다.
+        리셋 등으로 시간이 한 칸 흐르지 않았으면 기록만 새로 하고 힘은 걸지 않는다.
+        """
+        body_id = target['body_id']
+        mass = float(model.body_subtreemass[body_id])
+        vel_w, _ = frames.body_velocity_w(model, data, body_id)
+        prev, target['added_state'] = target['added_state'], None
+        force_w = None
+        base_w = np.zeros(3)
+        if prev is not None and np.isclose(data.time - prev[0], model.opt.timestep) and mass > 0:
+            accel_w = (vel_w - prev[1]) / model.opt.timestep          # 해류는 일정 → 물에 대한 가속도와 같다
+            raw_w = accel_w - prev[2] / mass                           # 부가질량 힘이 없었다면의 가속도 a0
+            alpha = min(1.0, model.opt.timestep / ADDED_MASS_FILTER_TIME)
+            base_w = prev[3] + alpha * (raw_w - prev[3])
+            added_b = target['added_mass_coef'] * volume * config.Physics.RHO_WATER
+            if np.any(added_b > 0):
+                base_b = frames.world_to_body(data, body_id, base_w)
+                force_w = frames.body_to_world(data, body_id, -added_b * mass / (mass + added_b) * base_b)
+        target['added_state'] = (data.time, vel_w.copy(), np.zeros(3) if force_w is None else force_w, base_w)
+        return force_w
 
     def _boat_accel_w(self, model, data):
         """배 무게중심의 가속도 (월드 좌표) = (지금 속도 − 직전 스텝 속도) ÷ 시간 간격.
