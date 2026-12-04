@@ -262,16 +262,12 @@ class GimbalCamera:
 
     def render(self, data):
         """(구분 영상 (H, W, 2), 깊이 영상 (H, W) [m, 카메라 축 방향], 카메라 자세)."""
+        from sim.robot.camera_render import render_segment_depth
+
         pose = self.pose(data)
-        renderer = self.renderer
         with self._projection():
             self._update_scene(data, pose)
-            renderer.enable_segmentation_rendering()
-            segment = renderer.render().copy()
-            renderer.disable_segmentation_rendering()
-            renderer.enable_depth_rendering()
-            depth = renderer.render().copy()
-            renderer.disable_depth_rendering()
+            segment, depth = render_segment_depth(self.renderer)   # 한 번 그려 둘 다 읽는다
         return segment, depth, pose
 
     def render_color(self, data):
