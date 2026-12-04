@@ -323,7 +323,7 @@ def heave_damping(mass, area=None, gravity=config.Physics.GRAVITY):
     return 2.0 * config.WaterParams.HEAVE_DAMPING_RATIO * math.sqrt(mass * k)
 
 
-def drag_coefficients(linear, angular, cd, angular_quad, dimensions):
+def drag_coefficients(linear, angular, cd, angular_quad, dimensions, area=None):
     """완전히 잠겼을 때 기준 저항 계수. 몸 모양은 안 변하니 bind 때 한 번만 부르면 됨.
 
     linear       : 이동 선형 계수 (surge, sway, heave)       [N·s/m]
@@ -331,6 +331,9 @@ def drag_coefficients(linear, angular, cd, angular_quad, dimensions):
     cd           : 이동 항력 계수 Cd (surge, sway, heave)
     angular_quad : 회전 2차 계수 (roll, pitch, yaw)          [N·m·s²/rad²]
     dimensions   : 몸체 상자 크기 (길이, 폭, 높이) [m]
+    area         : 축별 정면 면적 (x, y, z) [m²]. 주면 상자 면적 대신 쓴다.
+                   사람·구명환은 buoyancy.projected_areas (복셀 그림자 넓이), 배는 None (상자 면적).
+                   (2026-12-04, 미현) 팔 벌린 사람·가운데 빈 고리는 상자 면적이 실제의 2~5배라서.
 
     돌려주는 dict (모두 길이 3 배열, 축 순서는 위 설명 참고)
       lin      : 이동 선형 계수 c        [N·s/m]       → F = −lin · v
@@ -342,9 +345,14 @@ def drag_coefficients(linear, angular, cd, angular_quad, dimensions):
     coeffs = np.asarray([linear, angular, cd, angular_quad], dtype=float)
     if coeffs.shape != (4, 3) or not np.isfinite(coeffs).all() or np.any(coeffs < 0):
         raise ValueError("물 저항 계수는 유한한 0 이상 값이어야 합니다.")
-    L, B, H = dimensions
-    # 각 방향에서 "물을 정면으로 미는 면적" A [m²]: 앞뒤 = 폭 × 높이, 좌우 = 길이 × 높이, 위아래 = 길이 × 폭
-    area = np.array([B * H, L * H, L * B])
+    if area is None:
+        L, B, H = dimensions
+        # 각 방향에서 "물을 정면으로 미는 면적" A [m²]: 앞뒤 = 폭 × 높이, 좌우 = 길이 × 높이, 위아래 = 길이 × 폭
+        area = np.array([B * H, L * H, L * B])
+    else:
+        area = np.asarray(area, dtype=float)
+        if area.shape != (3,) or not np.isfinite(area).all() or np.any(area < 0):
+            raise ValueError("저항 면적은 유한한 0 이상 값 3개여야 합니다.")
     return {
         "lin": coeffs[0],
         "quad": 0.5 * config.Physics.RHO_WATER * coeffs[2] * area,  # ½ · ρ · Cd · A (속도만 빼고 미리 곱함)
@@ -923,7 +931,7 @@ class Water:
 
     def bind(self, model):
         """선체 복셀과 명시한 고정 연결 몸체의 합집합 복셀을 준비한다."""
-        from sim.water.buoyancy import body_voxels
+        from sim.water.buoyancy import body_voxels, projected_areas
         import mujoco
 
         self.targets = []
@@ -1001,9 +1009,11 @@ class Water:
             # 구명환은 전용 계수 (2026-12-04). 그 밖의 몸체(사람)는 RescueWater
             ring = name == config.Names.LIFEBUOY_BODY
             params = config.LifebuoyWater if ring else config.RescueWater
+            # 2차 저항 면적은 상자 대신 복셀 그림자 넓이 (2026-12-04). DRAG_CD 는 실제 면적 기준 Cd.
+            area = projected_areas(points, half)
             coeffs = drag_coefficients(params.DRAG_LINEAR, params.ROT_DRAG_LINEAR,
-                                       params.DRAG_CD, params.ROT_DRAG_QUAD, dimensions)
-            target = dict(body_id=extra_id, voxels=voxels, coeffs=coeffs, dimensions=dimensions,
+                                       params.DRAG_CD, params.ROT_DRAG_QUAD, dimensions, area=area)
+            target = dict(body_id=extra_id, voxels=voxels, coeffs=coeffs, dimensions=dimensions, area=area,
                           flat_axis=config.LifebuoyWater.FLAT_AXIS if ring else 2)
             if config.RescueWater.ADDED_MASS_ENABLED:
                 target['added_mass_coef'] = rescue_added_mass_coef(params.ADDED_MASS_COEF)

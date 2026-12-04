@@ -240,16 +240,44 @@ def test_lifebuoy_uses_its_own_drag_coefficients():
     np.testing.assert_allclose(ring['coeffs']['rot_quad'], config.LifebuoyWater.ROT_DRAG_QUAD)
     np.testing.assert_allclose(person['coeffs']['lin'], config.RescueWater.DRAG_LINEAR)
     assert ring['flat_axis'] == 0 and person['flat_axis'] == 2
-    # 같은 상자 크기라면 사람 계수(Cd 0.8)를 쓸 때보다 고리 면 수직(x) 2차 계수가 작다 (고리 넓이 비율 0.45 반영)
-    assert ring['coeffs']['quad'][0] == pytest.approx(
-        ring['coeffs']['quad'][1] * config.LifebuoyWater.DRAG_CD[0] / config.LifebuoyWater.DRAG_CD[1]
-        * _box_area_ratio(ring), rel=1e-9)
+    # 2차 계수 = ½ρ · Cd · 그림자 넓이 (상자 넓이 아님)
+    for target, params in ((ring, config.LifebuoyWater), (person, config.RescueWater)):
+        np.testing.assert_allclose(target['coeffs']['quad'],
+                                   0.5 * config.Physics.RHO_WATER * np.asarray(params.DRAG_CD) * target['area'])
 
 
-def _box_area_ratio(target):
-    """상자 x 면 넓이 ÷ y 면 넓이 = (폭·높이) ÷ (길이·높이) = 폭 ÷ 길이. drag_coefficients 와 같은 면적 정의."""
-    L, B, H = target['dimensions']
-    return (B * H) / (L * H)
+def _box_areas(dimensions):
+    L, B, H = dimensions
+    return np.array([B * H, L * H, L * B])
+
+
+def test_projected_area_of_box_equals_box_faces():
+    from sim.water.buoyancy import body_voxels, projected_areas
+    world = build_world(parts=[Water(waves=(), include_boat=False, floating_bodies=[config.Names.HUMAN_BODY]),
+                               Human(shape='box')])
+    points, half, dims = body_voxels(world.model, world.model.body(config.Names.HUMAN_BODY).id, 0.04)
+    np.testing.assert_allclose(projected_areas(points, half), _box_areas(dims), rtol=1e-9)
+
+
+def test_projected_area_skips_gaps_between_arms_and_ring_hole():
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY])
+    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03)), Lifebuoy()])
+    by_name = {world.model.body(t['body_id']).name: t for t in water.targets}
+    person, ring = by_name[config.Names.HUMAN_BODY], by_name[config.Names.LIFEBUOY_BODY]
+    # 팔 벌린 사람의 머리 방향: 어깨·팔 단면만 (상자의 약 40 %). 위아래(z)는 몸 윤곽만 (약 20 %)
+    ratio = person['area'] / _box_areas(person['dimensions'])
+    assert 0.3 < ratio[0] < 0.5 and 0.15 < ratio[2] < 0.3
+    # 고리 면 수직: 고리 띠 넓이 4π·R·r ≈ 0.31 m² (가운데 구멍 제외). 12각 고리·칸 크기만큼 오차 허용
+    annulus = 4 * np.pi * config.Lifebuoy.CENTERLINE_RADIUS * config.Lifebuoy.TUBE_RADIUS
+    assert ring['area'][0] == pytest.approx(annulus, rel=0.1)
+
+
+def test_drag_coefficients_area_overrides_box():
+    coeffs = water_module.drag_coefficients((0, 0, 0), (0, 0, 0), (1, 1, 1), (0, 0, 0), (2, 1, 1),
+                                            area=(0.1, 0.2, 0.3))
+    np.testing.assert_allclose(coeffs['quad'], 0.5 * config.Physics.RHO_WATER * np.array([0.1, 0.2, 0.3]))
+    with pytest.raises(ValueError):
+        water_module.drag_coefficients((0, 0, 0), (0, 0, 0), (1, 1, 1), (0, 0, 0), (2, 1, 1), area=(0.1, -1, 0))
 
 
 def test_wetted_drag_keeps_full_area_on_flat_axis():
