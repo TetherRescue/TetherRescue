@@ -88,3 +88,25 @@ def body_voxels(model, body_id, spacing):
     if not inside.any():
         raise ValueError("복셀 간격이 너무 커 부력 형상을 표현할 수 없습니다.")
     return points[inside], cell / 2, high - low
+
+
+def projected_areas(points, half):
+    """복셀을 몸체 축 방향으로 비췄을 때 그림자 넓이 (x, y, z) [m²]. 저항의 "물을 정면으로 미는 면적".
+
+    points, half : body_voxels 결과 (같은 격자 위 칸 중심, 칸 반크기).
+    상자 면적(폭 × 높이 등)과 달리 팔 사이·고리 가운데 같은 빈 공간을 세지 않는다 (2026-12-04, 미현).
+      예) 팔 벌린 사람의 머리 방향(x): 상자 0.38 m² → 실제 0.15 m²
+    x 방향 면적 = (y, z) 평면에 겹치지 않게 찍힌 칸 수 × 칸 넓이. 칸 크기만큼 계단 오차가 있다.
+    """
+    points = np.asarray(points, dtype=float)
+    cell = 2 * np.asarray(half, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) == 0 or np.any(cell <= 0):
+        raise ValueError("투영 면적에는 비어 있지 않은 복셀 중심과 양수 칸 크기가 필요합니다.")
+    # 칸 중심은 격자 위에 있으므로 최솟값 기준 정수 번호로 바꿔 겹치는 칸을 정확히 합친다.
+    index = np.rint((points - points.min(axis=0)) / cell).astype(np.int64)
+    areas = []
+    for axis in range(3):
+        a, b = [i for i in range(3) if i != axis]
+        cells = np.unique(index[:, [a, b]], axis=0)
+        areas.append(len(cells) * cell[a] * cell[b])
+    return np.array(areas)
