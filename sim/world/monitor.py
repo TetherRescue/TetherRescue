@@ -27,6 +27,7 @@ from sim.robot.distress import (
     DANGER, NORMAL, SAMPLE_DT, WATCH, DistressJudge, bather_observation, human_observation,
 )
 from sim.world.alarm import ALARM_TEXT, NONE, AlarmFilter
+from sim.world.detection_log import DetectionLog
 
 # 화면 표시 이름과 색 (정상 / 의심 / 익수)
 LEVEL_TEXT = {NORMAL: '정상', WATCH: '의심', DANGER: '익수'}
@@ -94,6 +95,7 @@ class PeopleWatch:
         self.people = dict(people)
         self.judges = {pid: DistressJudge() for pid in self.people}
         self.alarms = {pid: AlarmFilter() for pid in self.people}
+        self.log = DetectionLog()
         self.since = {pid: 0.0 for pid in self.people}
         self.last_pos = {pid: (0.0, 0.0) for pid in self.people}
         self.last_observation = {}
@@ -122,7 +124,9 @@ class PeopleWatch:
             mark = len(alarm.events)
             alarm.update(time, after)
             for ev in alarm.events[mark:]:
+                self.log.suppressed[pid] = alarm.suppressed
                 if ev.kind == 'raise':
+                    self.log.alarm(pid, label, ev.after, time, self.last_pos[pid], self.people[pid][2], ev.started)
                     self.event(time, f'{label} {ALARM_TEXT[ev.after]} (조건 {time - ev.started:.0f}초 이어짐)')
                 elif ev.kind == 'lower':
                     self.event(time, f'{label} {ALARM_TEXT[ev.before]} 해제')
@@ -1187,6 +1191,7 @@ class Session:
 
     def __init__(self, map_name, env, skip_intro, weather='clear', wait=False):
         self.started, self.t0 = not wait, 0.0
+        self.meta, self._saved = dict(map=map_name, env=env, weather=weather), False
         if map_name == 'hanagae':
             from sim.world.sortie import RescueSortie
 
@@ -1240,8 +1245,16 @@ class Session:
         self.started, self.t0 = True, float(self.data.time)
         watch = self.source.watch
         watch.events.clear()
+        watch.log.reset(self.t0)
         if hasattr(self.source, '_stage'):
             self.source._stage = None   # 단계 기록을 시작 시점부터 다시 남긴다
+
+    def save_log(self):
+        """감지 기록을 한 번만 저장한다 (시작하지 않은 세션은 저장하지 않는다). 저장한 경로 또는 None."""
+        if self._saved or not self.started:
+            return None
+        self._saved = True
+        return self.source.watch.log.save(dict(self.meta, seconds=round(float(self.data.time) - self.t0, 1)))
 
     def snapshot(self):
         """모니터 화면용 Snapshot. 시계·기록 시각은 start() 시점부터 센다."""
@@ -1322,6 +1335,7 @@ def main():
         window.bar.set_note('불러오는 중…')
         window.win.update()
         if state['session'] is not None:
+            state['session'].save_log()
             state['session'].close()
             state['session'] = None
         try:
@@ -1350,6 +1364,7 @@ def main():
         state['demo'] += 1
         if state['demo'] >= len(DEMO_SCENARIOS):
             if state['session'] is not None:
+                state['session'].save_log()
                 state['session'].close()
                 state['session'] = None
             window.bar.set_title('시연 종료')
@@ -1380,6 +1395,8 @@ def main():
         snap = session.snapshot()
         window.show(snap)
         over = session.finished() or session.data.time - session.t0 >= limit
+        if over:
+            session.save_log()
         if not over:
             schedule(1, tick)
         elif args.demo and not state['recorded']:
@@ -1402,6 +1419,7 @@ def main():
         root.mainloop()
     finally:
         if state['session'] is not None:
+            state['session'].save_log()
             state['session'].close()
 
 
