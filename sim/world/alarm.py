@@ -10,6 +10,12 @@ DistressJudge(동경 distress.py)의 NORMAL/WATCH/DANGER 는 한 시각의 판�
   끊김 허용   기준 아래로 떨어져도 DROP_GRACE 초 안에 돌아오면 이어진 것으로 본다 (관측 공백·파도에 의한 깜빡임)
   해제        기준 아래가 RELEASE_HOLD 초 이어지면 한 단계 내려간다
   오탐 후보   기준에 닿았다가 경보가 되기 전에 사라진 횟수 = suppressed (경보를 막아 낸 횟수, 감지 기록용)
+
+한계 (2026-12-05 tools/alarm_noise_eval.py 로 잼): 이 필터는 판정기의 오판을 걸러 내지 못한다.
+DistressJudge 는 시간 확인을 안에서 끝내고 DANGER 를 한 번 내면 유지하므로, 필터 입력에 '잠깐 튄 판정'이 없다.
+관측 끊김 40%·관절 오차 5cm 에서도 판정기 DANGER 는 필터를 모두 통과했고 막은 횟수는 0 이었다.
+이 필터가 하는 일은 경보를 ALARM_HOLD·CAUTION_HOLD 만큼 늦추고 경보 올림·해제를 기록하는 것까지다.
+오탐을 줄이려면 판정기 쪽 (손 속도가 관절 오차로 부풀려지는 문제, DANGER 유지) 을 고쳐야 한다.
 """
 import dataclasses
 
