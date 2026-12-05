@@ -26,6 +26,7 @@ from sim import config
 from sim.robot.distress import (
     DANGER, NORMAL, SAMPLE_DT, WATCH, DistressJudge, bather_observation, human_observation,
 )
+from sim.world.alarm import ALARM_TEXT, NONE, AlarmFilter
 
 # 화면 표시 이름과 색 (정상 / 의심 / 익수)
 LEVEL_TEXT = {NORMAL: '정상', WATCH: '의심', DANGER: '익수'}
@@ -46,6 +47,7 @@ class PersonState:
     reason: str = ''
     since: float = 0.0    # 지금 상태가 시작된 시각 [s]
     is_victim: bool = False
+    alarm: str = NONE     # 경보 단계 (NONE / CAUTION / ALARM), alarm.py
 
 
 @dataclass
@@ -91,6 +93,7 @@ class PeopleWatch:
     def __init__(self, people):
         self.people = dict(people)
         self.judges = {pid: DistressJudge() for pid in self.people}
+        self.alarms = {pid: AlarmFilter() for pid in self.people}
         self.since = {pid: 0.0 for pid in self.people}
         self.last_pos = {pid: (0.0, 0.0) for pid in self.people}
         self.last_observation = {}
@@ -115,6 +118,14 @@ class PeopleWatch:
                 if judge.reason:
                     text += f' — {judge.reason}'
                 self.event(time, text)
+            alarm = self.alarms[pid]
+            mark = len(alarm.events)
+            alarm.update(time, after)
+            for ev in alarm.events[mark:]:
+                if ev.kind == 'raise':
+                    self.event(time, f'{label} {ALARM_TEXT[ev.after]} (조건 {time - ev.started:.0f}초 이어짐)')
+                elif ev.kind == 'lower':
+                    self.event(time, f'{label} {ALARM_TEXT[ev.before]} 해제')
 
     def event(self, time, text):
         self.events.append((float(time), text))
@@ -122,7 +133,7 @@ class PeopleWatch:
     def states(self):
         """위험한 사람부터, 같은 단계면 오래된 순서로."""
         rows = [PersonState(pid, label, self.last_pos[pid], self.judges[pid].level, self.judges[pid].reason,
-                            self.since[pid], victim)
+                            self.since[pid], victim, self.alarms[pid].level)
                 for pid, (label, _observe, victim) in self.people.items()]
         return sorted(rows, key=lambda p: (LEVEL_ORDER[p.level], p.since))
 
@@ -498,7 +509,7 @@ def phase_color(stage):
 
 
 def event_color(text):
-    for word, color in (('익수', '#f08a8d'), ('실패', '#f08a8d'), ('의심', '#e6c47a'), ('완료', '#7fd1a9')):
+    for word, color in (('경보', '#f08a8d'), ('익수', '#f08a8d'), ('실패', '#f08a8d'), ('의심', '#e6c47a'), ('완료', '#7fd1a9')):
         if word in text:
             return color
     return TEXT
