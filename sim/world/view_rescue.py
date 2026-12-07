@@ -1,7 +1,9 @@
-"""사람·구명환에 접근·로프 연결·견인 후 정지: python -m sim.world.view_rescue [--headless]."""
+"""떠 있는 사람·구명환에 선미를 맞춰 다가가 정지 (접근만): python -m sim.world.view_rescue [--headless] [--no-ring].
+
+2026-12-07 튜브 정리: 줄 연결·견인 전체 흐름(RescueMission)은 뺐다 → 잡기 구조는 view_hold. 이 접근 시연은
+test_rescue_approach 가 쓰고, 2-4 단계에서 접근 기본 목표(구명환)를 바꿀 때 함께 정리한다."""
 
 import argparse
-from dataclasses import replace
 import math
 import time
 
@@ -13,14 +15,11 @@ from sim.world.grasp import HumanGrasp
 from sim.world.human import Human
 from sim.world.lifebuoy import Lifebuoy
 from sim.robot.rescue_approach import RescueApproach
-from sim.world.rescue_mission import RescueMission, RescueMissionSettings
-from sim.world.rope_visual import draw_rope
 from sim.robot.robot import Robot
 from sim.world.tether import Tether
 from sim.world.view_approach import decorate_goal
 from sim.water.water import Water
 from sim.world.world import build_world
-from sim.world.watchdog import WatchdogSettings
 
 
 HANDOFF_SITE = 'human_handoff_point'
@@ -90,30 +89,10 @@ def build_rescue_demo(*, start=(6., 3.), victim=(0., 0.), yaw=0., tow_heading=0.
     return RescueApproach(world, robot, tow_heading=tow_heading, target_site=None if ring else HANDOFF_SITE)
 
 
-def build_rescue_mission(*, start=(6., 3.), victim=(0., 0.), yaw=0., tow_heading=0., tow_distance=6.,
-                         watchdog_settings=None, inference_settings=None, inference_clock=None, waves=(),
-                         extra_parts=()):
-    """처음에는 미연결인 tendon을 생성한 전체 구조 시험. 각도 rad."""
-    rope = Tether(enabled=True, attached=False)
-    world, robot = _build_rescue_world(start=start, victim=victim, yaw=yaw,
-                                       tow_heading=tow_heading, rope=rope, waves=waves, extra_parts=extra_parts)
-    return RescueMission(world, robot, rope, tow_heading=tow_heading,
-                         settings=RescueMissionSettings(tow_distance=tow_distance),
-                         watchdog_settings=watchdog_settings, inference_settings=inference_settings,
-                         inference_clock=inference_clock)
-
-
 def run_headless(manager, timeout):
-    if isinstance(manager, RescueMission):
-        manager.watchdog.settings = replace(manager.watchdog.settings,
-                                             mission_timeout=min(timeout, manager.watchdog.settings.mission_timeout))
     ready_since = None
-    while not math.isfinite(manager.world.data.time) or manager.world.data.time < timeout:
+    while manager.world.data.time < timeout:
         manager.step()
-        if isinstance(manager, RescueMission) and manager.failed:
-            failure = manager.failure
-            raise RuntimeError(f'STOPPED: {failure.code.value} at {failure.time:.3f}s '
-                               f'[{failure.stage}] - {failure.message}')
         world = manager.world
         if world.data.warning.number.any() or not all(np.isfinite(state).all() for state in
                                                       (world.data.qpos, world.data.qvel, world.data.qacc)):
@@ -124,52 +103,18 @@ def run_headless(manager, timeout):
             ready_since = float(world.data.time)
         if ready_since is not None and world.data.time >= ready_since + 5:
             state = manager.readings()
-            if isinstance(manager, RescueMission):
-                print(f"접근·연결·견인 완료: {ready_since:.2f}초, 5초 추가 정지 유지, "
-                      f"사람 진행 {state['tow_progress']:.3f}m, 장력 {state['tension']:.2f}N, "
-                      f"최소 표면 간격 {manager.minimum_observed_clearance:.3f}m")
-            else:
-                print(f"연결 대기 성공: {ready_since:.2f}초, 5초 추가 유지, "
-                      f"연결점 간격 {state['endpoint_gap']:.3f}m, 상대속도 {state['relative_speed']:.3f}m/s, "
-                      f"최소 표면 간격 {manager.minimum_observed_clearance:.3f}m (로프 미연결)")
+            print(f"연결 대기 성공: {ready_since:.2f}초, 5초 추가 유지, "
+                  f"연결점 간격 {state['endpoint_gap']:.3f}m, 상대속도 {state['relative_speed']:.3f}m/s, "
+                  f"최소 표면 간격 {manager.minimum_observed_clearance:.3f}m")
             return
-    raise RuntimeError(f'{timeout:g}초 안에 시나리오와 추가 정지 유지를 완료하지 못했습니다.')
-
-
-def decorate_rescue(manager, scene):
-    decorate_goal(manager, scene)
-    if not isinstance(manager, RescueMission):
-        return
-    draw_rope(scene, manager.world.model, manager.display_data, manager.rope)
-
-
-def apply_failure_demo(manager, kind):
-    """사용자가 명시적으로 요청한 중단 시연에만 상태·제한 시간을 변경한다."""
-    if not isinstance(manager, RescueMission):
-        raise ValueError('실패 시연은 전체 시나리오에서만 지원합니다.')
-    if kind == 'timeout':
-        manager.watchdog.settings = replace(manager.watchdog.settings, approach_timeout=1.)
-    elif kind == 'nonfinite':
-        manager.world.data.qpos[0] = float('nan')
-    elif kind == 'warning':
-        manager.world.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number += 1
-    elif kind == 'inference':
-        # 다음 step이 시계를 읽을 때 제한 시각이 되도록, 요청은 0초에 고정한다.
-        manager.request_inference(now=0.0)
-        manager.inference.clock = lambda: manager.inference.settings.response_timeout
-    else:
-        raise ValueError('알 수 없는 실패 시연입니다.')
+    raise RuntimeError(f'{timeout:g}초 안에 접근과 추가 정지 유지를 완료하지 못했습니다.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--headless', action='store_true')
-    parser.add_argument('--failure-demo', choices=('timeout', 'nonfinite', 'warning', 'inference'),
-                        help='Watchdog 중단 동작을 확인하는 오류 주입 시연')
-    parser.add_argument('--approach-only', action='store_true', help='기존 로프 없는 연결 대기 시험')
     parser.add_argument('--no-ring', action='store_true',
-                        help='구명환 없이 사람에게 접근만 (건네줄 자리에서 정지). --approach-only 포함')
-    parser.add_argument('--tow-distance', type=float, default=6., help='연결 후 배의 이동 거리 [m], 4m 초과')
+                        help='구명환 없이 사람에게 접근만 (건네줄 자리에서 정지)')
     parser.add_argument('--start', type=float, nargs=2, default=(6, 3), metavar=('X', 'Y'))
     parser.add_argument('--victim', type=float, nargs=2, default=(0, 0), metavar=('X', 'Y'))
     parser.add_argument('--yaw', type=float, default=0, help='배의 출발 방향 [도]')
@@ -178,17 +123,8 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
-    if args.no_ring:
-        args.approach_only = True  # 구명환이 없으면 줄을 묶을 곳이 없어 견인 단계는 실행하지 않는다.
-    builder = build_rescue_demo if args.approach_only else build_rescue_mission
-    options = (dict(ring=not args.no_ring) if args.approach_only
-               else dict(tow_distance=args.tow_distance))
-    manager = builder(start=args.start, victim=args.victim, yaw=math.radians(args.yaw),
-                      tow_heading=math.radians(args.heading), **options)
-    if args.failure_demo:
-        if args.approach_only:
-            parser.error('--failure-demo는 --approach-only와 함께 사용할 수 없습니다.')
-        apply_failure_demo(manager, args.failure_demo)
+    manager = build_rescue_demo(start=args.start, victim=args.victim, yaw=math.radians(args.yaw),
+                                tow_heading=math.radians(args.heading), ring=not args.no_ring)
     if args.headless:
         try:
             run_headless(manager, args.timeout)
@@ -199,16 +135,11 @@ def main():
                distance=max(10., np.linalg.norm(np.asarray(args.start) - np.asarray(args.victim)) + 4))
 
 
-def run_viewer(manager, *, lookat, distance, title='RESCUE SIMULATION'):
-    """구조 시나리오 GUI. view_wolmido 같은 맵 시연도 같은 화면을 쓴다."""
+def run_viewer(manager, *, lookat, distance, title='RESCUE APPROACH'):
     import mujoco.viewer
 
     world = manager.world
-    if isinstance(manager, RescueMission):
-        manager.step()  # 초기 오류 주입도 렌더러에 전달하기 전에 검사한다.
-    display = mujoco.MjData(world.model)
-    mujoco.mj_copyData(display, world.model, manager.display_data if isinstance(manager, RescueMission) else world.data)
-    with mujoco.viewer.launch_passive(world.model, display) as viewer:
+    with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
         viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
         viewer.cam.lookat[:] = [*lookat, 0]
         viewer.cam.distance = distance
@@ -218,30 +149,19 @@ def run_viewer(manager, *, lookat, distance, title='RESCUE SIMULATION'):
         while viewer.is_running():
             started = time.monotonic()
             with viewer.lock():
-                if not (isinstance(manager, RescueMission) and manager.failed):
-                    while budget < 1 / 60:
-                        if manager.step() is False:
-                            break
-                        budget += world.model.opt.timestep
-                    budget = max(0., budget - 1 / 60)
-                source = manager.display_data if isinstance(manager, RescueMission) else world.data
-                mujoco.mj_copyData(display, world.model, source)
-                decorate_rescue(manager, viewer.user_scn)
-                viewer.cam.lookat[:] = (display.xpos[manager.robot.body_id]
-                                       + display.site_xpos[manager.ring_site]) / 2
+                while budget < 1 / 60:
+                    manager.step()
+                    budget += world.model.opt.timestep
+                budget = max(0., budget - 1 / 60)
+                decorate_goal(manager, viewer.user_scn)
+                viewer.cam.lookat[:] = (world.data.xpos[manager.robot.body_id]
+                                        + world.data.site_xpos[manager.ring_site]) / 2
             state = manager.readings()
-            mission = isinstance(manager, RescueMission)
-            extra_labels = '\nRope connected\nTension\nPerson progress' if mission else ''
-            extra_values = (f"\n{state['attached']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m"
-                            if mission else '')
-            failure_label = '\nStop reason' if mission and manager.failed else ''
-            failure_value = (f"\n{manager.failure.code.value} / {manager.failure.stage} @ {manager.failure.time:.2f}s"
-                             if mission and manager.failed else '')
             viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                               title + '\nPhase\nTime\nEndpoint gap\n'
-                               'Relative speed\nSurface clearance' + extra_labels + failure_label + '\n\nGreen: current boat target',
-                               f"\n{state['phase']}\n{display.time:.1f} s\n{state['endpoint_gap']:.3f} m\n"
-                               f"{state['relative_speed']:.3f} m/s\n{state['clearance']:.3f} m" + extra_values + failure_value)])
+                               title + '\nPhase\nTime\nEndpoint gap\nRelative speed\nSurface clearance'
+                               '\n\nGreen: current boat target',
+                               f"\n{state['phase']}\n{world.data.time:.1f} s\n{state['endpoint_gap']:.3f} m\n"
+                               f"{state['relative_speed']:.3f} m/s\n{state['clearance']:.3f} m")])
             viewer.sync()
             time.sleep(max(0., 1 / 60 - (time.monotonic() - started)))
 

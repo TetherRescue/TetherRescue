@@ -220,7 +220,7 @@ class RescueSortie:
         사람이 배를 직접 잡는 HoldMission (2026-12-04 태수, hold_mission.py). 12-07 동경: 구명환 발사 구조는 뺐다."""
         from sim.world.grasp import HumanGrasp
         from sim.world.hold_mission import HoldMission
-        from sim.world.rescue_mission import RescueMissionSettings
+        from sim.world.hold_mission import RescueMissionSettings
         from sim.world.watchdog import WatchdogSettings
 
         grasp = next(part for part in self.world.parts if isinstance(part, HumanGrasp))

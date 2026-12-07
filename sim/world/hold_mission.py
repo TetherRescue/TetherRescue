@@ -11,7 +11,8 @@
   다가갈 기준 = 사람 손 (카메라 추정도 가능)
 - 잡기: HumanGrasp(target_body=배). 손이 손잡이에서 reach 안이고 느리면 잡는다. 발버둥(Struggle)은
   손잡이가 REACH_RANGE 안에 오면 팔을 뻗어 헤엄쳐 오고, 잡은 뒤에는 손잡이를 손으로 끌어온다 (구명환과 같음)
-- 견인·완료 판정은 발사 구조(launch_mission.LaunchMission)와 같은 설정값을 쓴다
+- 견인·완료 판정 설정값은 RescueMissionSettings (튜브 정리 2026-12-07: 옛 rescue_mission.py 에서 옮김)
+- 실패하면 추진 0·물리 동결, 화면은 마지막 정상 자세 (옛 RescueMission 과 같음). 추론 응답 감시(InferenceWatchdog)도 같다
 근사: 손으로 잡는 동작은 손잡이 한 점 고정(weld, 회전 자유). 줄이 없으므로 tension 은 잡기 제약 힘 [N].
 """
 
@@ -25,8 +26,7 @@ from sim import config
 from sim.frames import body_velocity_w
 from sim.robot.phase_manager import ApproachSettings, WindowMean
 from sim.robot.rescue_approach import RescueApproach, RescueApproachSettings
-from sim.world.rescue_mission import RescueMissionSettings
-from sim.world.watchdog import FailureCode, MissionWatchdog, WatchdogSettings
+from sim.world.watchdog import FailureCode, InferenceWatchdog, MissionWatchdog, WatchdogSettings
 
 BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot 이 만든다 (config.Hull.GRIP_POINT_B, 2026-12-04)
 GRIP_ABOVE_BOTTOM = .03   # 손잡이 높이: 선체 바닥 위 [m] (config.Hull.GRIP_POINT_B 와 같은 값)
@@ -41,6 +41,22 @@ class HoldStage(str, Enum):
 
 
 _WATCHDOG_STAGE = {HoldStage.GRAB: 'ATTACH'}
+
+
+@dataclass(frozen=True)
+class RescueMissionSettings:
+    """견인·완료 판정 설정 (거리 m, 속도 m/s, 힘 N, 시간 s). 옛 rescue_mission.py 에서 옮김 (2026-12-07 튜브 정리)."""
+    tow_distance: float = 6.0  # 잡은 순간의 배 무게중심에서 견인 방향으로 이동할 거리
+    tow_speed: float = .4
+    minimum_tow_progress: float = 2.0  # 사람의 실제 진행 거리가 이 이상이어야 완료
+    human_speed_tolerance: float = .05
+    residual_tension: float = 10.0
+    completion_hold_seconds: float = 1.0
+
+    def __post_init__(self):
+        for value in vars(self).values():
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError('견인 설정은 유한한 양수여야 합니다.')
 
 
 @dataclass(frozen=True)
@@ -134,7 +150,7 @@ class HandleApproach(RescueApproach):
 
 
 class HoldMission:
-    """LaunchMission 과 같은 겉모습 (step·readings·failed·arrived·stage·settings·controller·approach·watchdog).
+    """구조 임무 겉모습 (옛 LaunchMission 과 같음) (step·readings·failed·arrived·stage·settings·controller·approach·watchdog).
 
     rope 는 None (줄 없음). person_camera: 사람 손 위치를 카메라 추정으로 쓴다 (접근). 잡았는지는 물리 정답.
     tow_avoid: 견인 중에만 배 카메라로 고정 장애물을 돌아간다 (하나개 암초).
@@ -142,7 +158,8 @@ class HoldMission:
     rope = None
 
     def __init__(self, world, robot, grasp, *, tow_heading=0., settings=None, hold=None,
-                 watchdog_settings=None, person_camera=None, tow_avoid=None):
+                 watchdog_settings=None, person_camera=None, tow_avoid=None, inference_settings=None,
+                 inference_clock=None):
         import mujoco
 
         if grasp not in world.parts or grasp.ring_body != robot.body_id:
@@ -169,6 +186,7 @@ class HoldMission:
         # 견인: 선 자세 사람은 0.43 m/s 라 구명환 견인보다 느리다 → 견인 200초·전체 400초 [시험값]
         self.watchdog = MissionWatchdog(WatchdogSettings(attach_timeout=30., tow_timeout=200., mission_timeout=400.)
                                         if watchdog_settings is None else watchdog_settings)
+        self.inference = InferenceWatchdog(inference_settings, clock=inference_clock)
         self._initial = mujoco.MjData(world.model)
         mujoco.mj_copyData(self._initial, world.model, world.data)
         self.reset()
@@ -188,7 +206,8 @@ class HoldMission:
 
     @property
     def display_data(self):
-        return self.world.data
+        """화면에 그릴 data. 실패하면 마지막 정상 자세 (수치 오류가 난 실제 data 는 렌더러에 넘기지 않는다)."""
+        return self._failure_display if self.failed else self.world.data
 
     @property
     def target_xy(self):
@@ -225,6 +244,9 @@ class HoldMission:
         self._complete_since = None
         self._tow_recent = WindowMean(self.hold.completion_average_seconds)   # (사람 vx, vy, 잡기 힘)
         self.watchdog.reset(data.time, self.stage.value)
+        self.inference.reset()
+        self._failure_display = None
+        self._save_valid_state()
 
     def grip_force(self):
         """잡기 제약(weld)이 사람·배 사이에 내는 수평 힘 크기 [N] (줄 장력에 해당). 안 잡았으면 0. 호출 전 mj_forward.
@@ -241,6 +263,12 @@ class HoldMission:
         return float(np.linalg.norm(data.efc_force[rows[:2]])) if rows.size else 0.
 
     def readings(self):
+        if self.failed:
+            state = self._last_readings.copy()
+            state.update(phase=self.stage.value, failure_code=self.failure.code.value,
+                         failure_message=self.failure.message, failure_time=self.failure.time,
+                         forward=0., steering=0.)
+            return state
         model, data = self.world.model, self.world.data
         state = self.approach.readings()
         grab = self.grasp.metrics(model, data)
@@ -248,26 +276,68 @@ class HoldMission:
             (data.xpos[self.human_body, :2] - self._human_start) @ self.approach.direction))
         velocity, _ = body_velocity_w(model, data, self.human_body)
         phase = f'APPROACH / {self.approach.stage.value}' if self.stage == HoldStage.APPROACH else self.stage.value
-        # launcher·shot·landing: 발사 구조 화면(view_wolmido)과 같은 칸을 쓰려고 둔다 (발사대 없음)
-        state.update(phase=phase, launcher='NONE', shot=None, landing=None, held=grab['held'], hand_gap=grab['distance'],
+        state.update(phase=phase, held=grab['held'], hand_gap=grab['distance'],
                      hand_relative_speed=grab['relative_speed'], tension=self.grip_force(), tow_progress=progress,
                      human_speed=float(np.linalg.norm(velocity[:2])), inverted=self.robot.inverted)
         if self.person_camera is not None:
             state.update(self.person_camera.readings())
-        if self.failed:
-            state.update(failure_code=self.failure.code.value, failure_message=self.failure.message,
-                         failure_time=self.failure.time)
         return state
 
     # ── 한 스텝 ──────────────────────────────────────────────
     def _watch_stage(self):
         return _WATCHDOG_STAGE.get(self.stage, self.stage.value)
 
+    def _save_valid_state(self):
+        data = self.world.data
+        self._valid_pose = (data.qpos.copy(), data.act.copy(), float(data.time))
+        self._last_readings = self.readings()
+
     def _stop(self):
+        """추진·외력을 비우고 실패를 고정한다. 실제 물리 상태는 고치지 않는다."""
+        import mujoco
+
         self.stage = HoldStage.FAILED
         self.robot.set_command(0, 0)
         self.controller.forward = self.controller.steering = 0.
+        self.world.acc.reset()
+        self.world.acc.apply(self.world.model, self.world.data)
+        # 시간 초과면 지금 자세가 정상이라 그대로, 수치 오류면 마지막 정상 자세를 그린다
+        if self.failure.code in (FailureCode.STAGE_TIMEOUT, FailureCode.MISSION_TIMEOUT,
+                                 FailureCode.INFERENCE_TIMEOUT):
+            data = self.world.data
+            pose = (data.qpos, data.act, data.time)
+        else:
+            pose = self._valid_pose
+        display = mujoco.MjData(self.world.model)
+        display.qpos[:] = pose[0]
+        display.act[:] = pose[1]
+        display.time = pose[2]
+        mujoco.mj_forward(self.world.model, display)
+        self._failure_display = display
         return False
+
+    def request_inference(self, now=None):
+        """정책 추론을 요청한 실제 시각을 기록한다. 이미 실패했으면 그 기록을 유지한다."""
+        if self.failed:
+            self.robot.set_command(0, 0)
+            return self.failure
+        return self.inference.request(now)
+
+    def receive_inference(self, now=None):
+        """응답을 기록한다. 제한 시간을 넘기면 안전 모드로 멈추고 False 를 돌려준다."""
+        if self.failed:
+            self.robot.set_command(0, 0)
+            return False
+        self.inference.respond(now)
+        if self.inference.failure is not None:
+            self._stop_for_inference()
+            return False
+        return True
+
+    def _stop_for_inference(self):
+        self.watchdog.trip(FailureCode.INFERENCE_TIMEOUT, self.world.data.time, self._watch_stage(),
+                           self.inference.failure.message)
+        return self._stop()
 
     def step(self):
         """제어 + 물리 한 스텝. 실패하면 False (명령 0 으로 멈춤)."""
@@ -275,6 +345,8 @@ class HoldMission:
             self.robot.set_command(0, 0)
             return False
         world = self.world
+        if self.inference.check():
+            return self._stop_for_inference()
         if self.watchdog.check(world.model, world.data, self.robot.body_id, self._watch_stage()):
             return self._stop()
         try:
@@ -284,6 +356,7 @@ class HoldMission:
             return self._stop()
         if self.watchdog.check(world.model, world.data, self.robot.body_id, self._watch_stage()):
             return self._stop()
+        self._save_valid_state()
         return True
 
     def _camera_hand(self):
@@ -375,8 +448,13 @@ class HoldMission:
 
 
 def build_hold_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0., tow_distance=10., waves=(),
-                       hand='left', hold=None, watchdog_settings=None):
-    """튜브 없는 배·물에 빠져 허우적대는 사람으로 잡기 구조 시나리오를 만든다 (단독 시험용). 각도 rad."""
+                       hand='left', hold=None, watchdog_settings=None, camera=False, report_offset=(3., -2.),
+                       camera_settings=None, inference_settings=None, inference_clock=None):
+    """튜브 없는 배·물에 빠져 허우적대는 사람으로 잡기 구조 시나리오를 만든다 (단독 시험용). 각도 rad.
+
+    camera=True: 사람 손 위치를 카메라로 찾는다 (person_camera.py). 처음엔 신고 위치 = 사람 + report_offset [m]
+    쪽을 보고 출발한다 (정답 위치를 주지 않으려고 일부러 어긋나게 둔다).
+    """
     import mujoco
 
     from sim.robot.robot import Robot
@@ -395,6 +473,31 @@ def build_hold_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0
     human, struggle = make_victim(victim, tow_heading, grasp=grasp, lay_back=False)
     world = build_world(parts=[water, robot, human, handle, grasp, struggle])
     mujoco.mj_forward(world.model, world.data)
+    person_camera = None
+    if camera:
+        from sim.robot.person_camera import PersonCamera
+
+        person_camera = PersonCamera(world, robot, settings=camera_settings,
+                                     initial_guess=victim + np.asarray(report_offset, dtype=float))
     return HoldMission(world, robot, grasp, tow_heading=tow_heading, hold=hold,
                        settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7),
-                       watchdog_settings=watchdog_settings)
+                       watchdog_settings=watchdog_settings, person_camera=person_camera,
+                       inference_settings=inference_settings, inference_clock=inference_clock)
+
+
+def apply_failure_demo(mission, kind):
+    """Watchdog 중단 동작 확인용 오류 주입 (시험·시연에서만). kind: timeout·nonfinite·warning·inference."""
+    import mujoco
+
+    if kind == 'timeout':
+        mission.watchdog.settings = replace(mission.watchdog.settings, approach_timeout=1.)
+    elif kind == 'nonfinite':
+        mission.world.data.qpos[0] = float('nan')
+    elif kind == 'warning':
+        mission.world.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number += 1
+    elif kind == 'inference':
+        # 다음 step 이 시계를 읽을 때 제한 시각이 되도록, 요청은 0초에 고정한다
+        mission.request_inference(now=0.0)
+        mission.inference.clock = lambda: mission.inference.settings.response_timeout
+    else:
+        raise ValueError('알 수 없는 실패 시연입니다.')

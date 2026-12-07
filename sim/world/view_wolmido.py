@@ -59,7 +59,7 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings
     from sim.robot.robot import Robot
     from sim.water.water import Water
     from sim.world.hold_mission import HoldMission, hold_parts
-    from sim.world.rescue_mission import RescueMissionSettings
+    from sim.world.hold_mission import RescueMissionSettings
     from sim.world.victim import make_victim
     from sim.world.wave_visual import WaveSurface
     from sim.world.weather_wolmido import WolmidoWeather
@@ -155,11 +155,7 @@ def run_headless(mission, timeout):
     if not mission.arrived:
         raise RuntimeError(f'{timeout:g}초 안에 구조를 끝내지 못했습니다 ({mission.readings()["phase"]}).')
     state = mission.readings()
-    shot, landing = state['shot'], state['landing']
-    if shot is None:   # 튜브 없는 배: 발사 없이 사람이 배를 잡음
-        return (f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
-    return (f"발사 {shot['time']:.1f}초 (거리 {shot['distance']:.2f} m) → 착수 잡는 점-손 {landing['grip_to_hand']:.2f} m → "
-            f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
+    return f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m"
 
 
 def _part(world, kind):
@@ -186,7 +182,7 @@ def run_viewer(mission, title, speed=1.):
     import time
     import mujoco.viewer
     from sim.world.struggle import Struggle
-    from sim.world.view_launch import FRAME, TEXT_INTERVAL, Playback
+    from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
     from sim.world.wave_visual import WaveSurface
     from sim.world.weather_wolmido import WolmidoWeather
 
@@ -209,7 +205,7 @@ def run_viewer(mission, title, speed=1.):
         viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 55., 140., -28.
         if sky is not None:
             viewer.user_scn.flags[mujoco.mjtRndFlag.mjRND_FOG] = sky.foggy
-        # 흐른 실제 시간 × 배속만큼 진행하고, 글자는 TEXT_INTERVAL 마다만 바꾼다 (동경 view_launch 의 Playback 그대로).
+        # 흐른 실제 시간 × 배속만큼 진행하고, 글자는 TEXT_INTERVAL 마다만 바꾼다 (view_hold 의 Playback 그대로).
         # 예전처럼 매 장 set_texts 를 부르면 WSL 에서 렌더를 기다리느라 배속보다 훨씬 느리게 보였다 (2026-11-25)
         playback = Playback(speed, world.model.opt.timestep)
         text_due, shown = 0., (time.monotonic(), world.data.time)
@@ -250,7 +246,6 @@ def run_viewer(mission, title, speed=1.):
                 actual = (world.data.time - shown[1]) / max(started - shown[0], 1e-9)   # 실제로 나온 배속
                 text_due, shown = started + TEXT_INTERVAL, (started, world.data.time)
                 state = mission.readings()
-                landing = state['landing']
                 if shore is not None and not shore.done:
                     status = shore.label()
                 else:
@@ -258,11 +253,10 @@ def run_viewer(mission, title, speed=1.):
                 weather = '' if sky is None else 'Weather\n'
                 weather_value = '' if sky is None else f'{sky.name}  (F6 clear / F7 rain / F8 fog)\n'
                 viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                   f'{title} (x{speed:g}, now x{actual:.1f})\n{weather}Phase\nTime\nLauncher\nGrip-hand gap\nLanding miss\nHeld\n'
-                                   'Tension\nPerson towed',
-                                   f"\n{weather_value}{status}\n{world.data.time:.1f} s\n{state['launcher']}\n{state['hand_gap']:.2f} m\n"
-                                   + (f"{landing['grip_to_hand']:.2f} m" if landing else '-')
-                                   + f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m")])
+                                   f'{title} (x{speed:g}, now x{actual:.1f})\n{weather}Phase\nTime\nHandle-hand gap\nHeld\n'
+                                   'Grip force\nPerson towed',
+                                   f"\n{weather_value}{status}\n{world.data.time:.1f} s\n{state['hand_gap']:.2f} m"
+                                   f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m")])
             viewer.sync()
             time.sleep(max(0., FRAME - (time.monotonic() - started)))
 
@@ -282,7 +276,7 @@ def main():
         parser.error('--speed 는 양수여야 합니다.')
     mission, world_map = build_wolmido(args.env, weather=args.weather, struggle=not args.calm_person)
     if args.no_shadow:
-        mission.world.model.light_castshadow[:] = 0   # 그리기에만 쓰는 값 (물리와 무관, 동경 view_launch 와 같은 옵션)
+        mission.world.model.light_castshadow[:] = 0   # 그리기에만 쓰는 값 (물리와 무관, view_hold 와 같은 옵션)
     if args.headless:
         try:
             print(f'[{args.env}] ' + run_headless(mission, args.timeout))
