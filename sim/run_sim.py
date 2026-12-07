@@ -186,6 +186,7 @@ class HanagaeSession:
         if box is not None:
             box.draw_fog(viewer.user_scn, viewer.cam, self.world.data.time)
             box.draw_rain(viewer.user_scn, viewer.cam.lookat, self.world.data.time)
+        _draw_wind(self, viewer)
         return meshes, None
 
     def lines(self):
@@ -274,6 +275,7 @@ class WolmidoSession:
         if self.sky is not None:
             self.sky.draw_fog(viewer.user_scn, viewer.cam, world.data.time)
             self.sky.draw_rain(viewer.user_scn, viewer.cam.lookat, world.data.time)
+        _draw_wind(self, viewer)
         if wave is not None and surface:
             wave.update(world.model, world.data.time)
             return None, wave.hfield_id
@@ -295,6 +297,7 @@ def apply_controls(session, state):
     """파도 높이·배 속도·날씨를 지금 시뮬레이션에 바로 반영한다. 창을 다시 열지 않는다."""
     _apply_wave_height(session, state.get('wave_height', 0.0))
     _apply_boat_speed(session, state.get('boat_speed', BOAT_SPEED_DEFAULT))
+    _apply_wind(session, state.get('wind_speed', 0.0), state.get('wind_dir', 0.0))
     return _apply_weather(session, state.get('weather', session.setup.weather))
 
 
@@ -380,6 +383,22 @@ def _apply_tow_speed(mission, speed):
     if (getattr(mission, 'stage', None) == HoldStage.TOW and controller is not None
             and getattr(controller, 'settings', None) is not None):
         controller.settings = replace(controller.settings, max_speed=speed)
+
+
+def _apply_wind(session, speed, direction_deg):
+    """바람 세기 [m/s]·불어 가는 방향 [°, 월드 x 축에서 반시계]. 처음 부를 때 바람을 세계에 붙인다 (sim.water.wind)."""
+    from sim.water.wind import SPEED_MAX, Wind
+    wind = getattr(session, 'wind', None)
+    if wind is None:
+        wind = session.wind = Wind().attach(session.world)
+    wind.speed = float(np.clip(speed, 0.0, SPEED_MAX))
+    wind.direction = math.radians(float(direction_deg))
+
+
+def _draw_wind(session, viewer):
+    wind = getattr(session, 'wind', None)
+    if wind is not None:
+        wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat)
 
 
 def _apply_weather(session, name):
@@ -764,11 +783,17 @@ def _build_panel(root, state):
             now += f"  ·  {names[picks['tide'].get()]}  ·  {names[picks['weather'].get()]}"
         _paint(status, now, bg='#efeae2', pad_width=280)
         state['setup'] = chosen()
+        # 창 높이를 내용에 맞춘다 (고정 780 px 이면 슬라이더가 늘었을 때 아래 맵·파도 버튼이 잘려 안 보였다, 2026-12-07)
+        root.update_idletasks()
+        height = min(max(780, root.winfo_reqheight()), root.winfo_screenheight() - 80)
+        root.geometry(f'320x{height}')
 
     state.setdefault('paused', False)
     state.setdefault('reset', False)
     state.setdefault('wave_height', wave_height_on(setup.map) if setup.waves else 0.0)
     state.setdefault('boat_speed', BOAT_SPEED_DEFAULT)
+    state.setdefault('wind_speed', 0.0)
+    state.setdefault('wind_dir', 0.0)
     state.setdefault('play_speed', 1)
     state.setdefault('camera_view', CAMERA_VIEWS[0][0])
     state.setdefault('weather', setup.weather)
@@ -807,6 +832,28 @@ def _build_panel(root, state):
            '배가 사람 쪽으로 가는 최고 속도입니다(월미도는 견인 속도). 바로 반영되고, 창을 다시 열지 않습니다. '
            '기본값이 U-Safe 최고 속도 15 km/h이고, 암초를 돌아갈 때도 이 속도를 유지합니다. '
            '지금 추진기로는 약 4.2 m/s 위로 더 빨라지지 않습니다.')
+    # 바람: 세기·방향을 한 줄에 (조종창이 화면 높이를 넘지 않게)
+    from sim.water.wind import SPEED_MAX as WIND_MAX
+    wind_caption = f'바람  세기 0–{WIND_MAX:g} m/s  ·  방향 0–355°'
+    wind_label = tk.Label(root, text=wind_caption, anchor='w', bg='#efeae2')
+    wind_label.pack(fill='x', padx=12, pady=(10, 0))
+    _paint(wind_label, wind_caption, bg='#efeae2', pad_width=280)
+    wind_row = tk.Frame(root, bg='#efeae2')
+    wind_row.pack(fill='x', padx=12)
+    for key, low, high, step, help_text in (
+            ('wind_speed', 0.0, WIND_MAX, 0.5,
+             '바람 세기 [m/s]. 물 위로 나온 배·사람·구명환을 바람이 밉니다 (공기 저항, 돌풍으로 ±15% 흔들림). '
+             '바로 반영됩니다. 배 위 깃발과 파란 화살표, 공중을 흘러가는 흰 줄로 세기와 방향이 보입니다. '
+             '아직 바람으로 파도가 커지거나 물이 흘러가지는 않습니다.'),
+            ('wind_dir', 0.0, 355.0, 5.0,
+             '바람이 불어 가는 쪽 [°]. 0° = 월드 x 축(하나개는 바다 → 육지 쪽), 반시계로 돕니다. '
+             '배 위 파란 화살표가 가리키는 쪽입니다.')):
+        variable = tk.DoubleVar(value=state[key])
+        variable.trace_add('write', lambda *_args, name=key, var=variable: state.__setitem__(name, float(var.get())))
+        scale = tk.Scale(wind_row, from_=low, to=high, resolution=step, orient='horizontal',
+                         variable=variable, bg='#efeae2', highlightthickness=0, length=136)
+        scale.pack(side='left', padx=(0, 8))
+        _hover(scale, help_text)
     play_row = tk.Frame(root, bg='#efeae2')
     play_caption = tk.Label(play_row, text='재생 배속', anchor='w', bg='#efeae2')
     play_caption.pack(fill='x', padx=12, pady=(8, 2))
@@ -1421,7 +1468,8 @@ def _drive_loop(viewer, session, root, state, world, inset, calls):
         rate = (float(world.data.time) - sim_before) / max(wall, frame)
         state['_rate'] = .9 * state.get('_rate', rate) + .1 * rate
         waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {boat:.2f}m/s ({boat * 3.6:.0f}km/h)"
-                 f"  x{play:g} (now x{state['_rate']:.1f})  {state.get('weather', 'clear')}")
+                 f"  x{play:g} (now x{state['_rate']:.1f})  {state.get('weather', 'clear')}"
+                 f"  {session.wind.label(float(world.data.time)) if getattr(session, 'wind', None) else ''}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'
         seen = ''
         if inset is not None and tracking.image is not None:

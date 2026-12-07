@@ -103,7 +103,7 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         next(widget for widget in buttons if text_of(widget) == 'Pause').invoke()
         assert state['paused'] is True
         scales = [widget for widget in walk(root) if isinstance(widget, tk.Scale)]
-        assert len(scales) == 2
+        assert len(scales) == 4   # 파도 높이·배 속도·바람 세기·바람 방향
         assert state['wave_height'] == 0.0
         # 출렁임을 고르면 파도 높이 슬라이더가 올라가고, 창은 다시 열지 않는다
         next(widget for widget in buttons if text_of(widget) == '출렁임').invoke()

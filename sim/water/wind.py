@@ -1,0 +1,239 @@
+"""바람: 세기·방향을 정하면 물 위로 나온 몸체(배·사람·구명환)를 밀고, 화면에 깃발·바람 줄·화살표로 보여 준다.
+
+담당: config.Owner.WIND (= 물). 2026-12-07 태수 요청으로 처음 넣음 — 값은 손 계산 [시험값].
+
+힘: 물 위로 나온 면이 받는 공기 저항 F = ½ ρ_air Cd A |u| u, u = 바람 − 몸체 속도 (수평만).
+  받는 면적 A 는 몸체 앞뒤 방향과 바람이 이루는 각으로 앞면·옆면 넓이를 섞는다. 무게중심에 건다 (돌림힘은 아직 없음).
+  MuJoCo 내장 바람(option.wind)은 쓰지 않는다: 내장 유체 모델은 물 저항과 겹쳐서 꺼 둔다 (config.WaterAPI.BUILTIN_FLUID_OFF).
+아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 바람에 따라 파도가 커지는 것.
+
+화면 (뷰어 user_scn 에만 — 배 카메라 영상에는 들어가지 않는다):
+  배 위 깃발 : 바람 쪽으로 날리고, 약하면 처지며, 셀수록 빨리 펄럭인다.
+  바람 줄    : 화면 가운데 둘레 공중을 바람 속도로 흘러가는 흰 줄. 셀수록 많고 길다.
+  화살표     : 배 위에 바람이 불어 가는 쪽, 길이는 세기에 비례.
+"""
+import math
+
+import numpy as np
+
+from sim import config
+from sim.frames import body_velocity_w
+
+RHO_AIR = 1.225   # 공기 밀도 [kg/m³] (15 °C 해면)
+SPEED_MAX = 20.0  # 슬라이더 최고 풍속 [m/s] (보퍼트 8 큰바람)
+# 물 위로 나온 넓이 [m²] (앞면, 옆면)과 공기 저항 계수. 손 계산 [시험값]
+#   배: U-Safe 0.96 × 0.78 × 0.255 m, 물 위 약 0.15 m + 카메라 팔·장비
+#   사람: 물 위 머리·어깨 (선 자세 / 누운 자세 구분 없이 같은 값)
+#   구명환: 바깥지름 0.8 m, 물 위 약 5 cm
+WINDAGE = {
+    config.Names.BOAT_BODY: dict(front=.16, side=.19, cd=1.0),
+    config.Names.HUMAN_BODY: dict(front=.06, side=.06, cd=1.0),
+    config.Names.LIFEBUOY_BODY: dict(front=.04, side=.04, cd=1.0),
+}
+# 돌풍: 평균 풍속에 느린 사인 둘을 더한 흔들림 (비율). 방향도 조금 흔들린다 [rad]
+GUST = .15
+GUST_TURN = math.radians(6)
+# 바람 줄 (화면)
+STREAK_BOX = 60.0          # 화면 가운데 둘레 이 넓이 [m] 안을 흘러가고, 넘어가면 반대편에서 다시 들어온다
+STREAK_HEIGHT = (.3, 6.0)  # 수면 위 높이 범위 [m]
+STREAK_PER_MS = 12         # 풍속 1 m/s 마다 줄 수
+STREAK_MAX = 240
+STREAK_SECONDS = .25       # 줄 길이 = 풍속 × 이 시간
+# 깃발 (화면)
+POLE_HEIGHT = 1.2          # 배 위 깃대 높이 [m]
+FLAG_LENGTH = .45
+FLAG_SEGMENTS = 4
+FLAG_HEIGHT = .25
+FLAG_FULL = 8.0            # 이 풍속 [m/s] 이상이면 깃발이 수평으로 선다
+
+
+def direction_vector(angle):
+    """바람이 불어 가는 방향 (월드 xy 단위 벡터). angle: 월드 x 축에서 반시계 [rad]."""
+    return np.array([math.cos(angle), math.sin(angle)])
+
+
+class Wind:
+    """world.parts 에 붙이는 바람 부품. build 없이 attach(world) 로 지은 세계에 붙인다 (몸체 번호만 찾음)."""
+
+    REQUIRES = {}
+
+    def __init__(self, speed=0.0, direction=0.0, *, gust=True, seed=0):
+        """speed: 평균 풍속 [m/s]. direction: 불어 가는 방향, 월드 x 축에서 반시계 [rad]."""
+        self.speed = float(speed)
+        self.direction = float(direction)
+        self.gust = bool(gust)
+        self.bodies = {}        # 몸체 번호 → WINDAGE 값
+        self.boat_id = None
+        rng = np.random.default_rng(seed)
+        # 바람 줄 처음 자리 (0~1, 상자 안 비율)와 길이 비율
+        self._streaks = rng.random((STREAK_MAX, 3))
+        self._streak_scale = .6 + .8 * rng.random(STREAK_MAX)
+        self._phase = rng.random(2) * 2 * math.pi
+
+    # ── 세계에 붙이기 (World 부품 규칙: build·bind·add_forces) ─────────
+    def build(self, spec):
+        pass
+
+    def bind(self, model):
+        import mujoco
+
+        self.bodies = {}
+        for name, windage in WINDAGE.items():
+            body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+            if body >= 0:
+                self.bodies[body] = windage
+        boat = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, config.Names.BOAT_BODY)
+        self.boat_id = boat if boat >= 0 else None
+
+    def attach(self, world):
+        """이미 지은 세계에 붙인다. 두 번 붙이지 않는다."""
+        if config.Owner.WIND != config.Owner.WATER:
+            raise RuntimeError('바람 힘은 물 담당일 때만 넣는다 (config.Owner.WIND)')
+        if self not in world.parts:
+            self.bind(world.model)
+            world.parts = (*world.parts, self)
+        return self
+
+    # ── 바람 값 ───────────────────────────────────────────
+    def now(self, t):
+        """지금 바람 (풍속 [m/s], 불어 가는 방향 [rad]). 돌풍이 켜져 있으면 평균 둘레로 천천히 흔들린다."""
+        if not self.gust or self.speed <= 0:
+            return self.speed, self.direction
+        a, b = self._phase
+        wobble = .6 * math.sin(2 * math.pi * t / 7.3 + a) + .4 * math.sin(2 * math.pi * t / 3.1 + b)
+        turn = math.sin(2 * math.pi * t / 11.7 + b)
+        return max(0.0, self.speed * (1 + GUST * wobble)), self.direction + GUST_TURN * turn
+
+    def velocity_w(self, t):
+        """지금 바람 속도 (월드 xyz) [m/s]."""
+        speed, angle = self.now(t)
+        return np.array([*(speed * direction_vector(angle)), 0.0])
+
+    # ── 힘 ────────────────────────────────────────────────
+    def force_w(self, model, data, body, windage, wind_w):
+        """한 몸체가 받는 바람 힘 (월드) [N]."""
+        velocity, _ = body_velocity_w(model, data, body)
+        relative = wind_w[:2] - velocity[:2]
+        speed = float(np.hypot(*relative))
+        if speed < 1e-9:
+            return np.zeros(3)
+        # 몸체 앞(x 축)의 수평 방향과 상대 바람이 이루는 각으로 앞면·옆면 넓이를 섞는다
+        forward = data.xmat[body].reshape(3, 3)[:2, 0]
+        norm = float(np.hypot(*forward))
+        along = abs(float(forward @ relative)) / (norm * speed) if norm > 1e-9 else 1.0
+        area = along * windage['front'] + math.sqrt(max(0.0, 1 - along * along)) * windage['side']
+        return np.array([*(.5 * RHO_AIR * windage['cd'] * area * speed * relative), 0.0])
+
+    def add_forces(self, model, data, acc):
+        if self.speed <= 0 or not self.bodies:
+            return
+        wind_w = self.velocity_w(float(data.time))
+        for body, windage in self.bodies.items():
+            acc.add(body, self.force_w(model, data, body, windage, wind_w))
+
+    # ── 화면 ──────────────────────────────────────────────
+    def label(self, t=0.0):
+        """왼쪽 위 글자용."""
+        if self.speed <= 0:
+            return 'wind 0'
+        speed, angle = self.now(t)
+        return f'wind {speed:4.1f}m/s -> {math.degrees(angle) % 360:3.0f}deg'
+
+    def draw(self, scene, model, data, center):
+        """깃발·화살표(배 위)와 바람 줄(center 둘레)을 뷰어 장면에 더한다. 장면이 차면 남는 것은 그리지 않는다."""
+        t = float(data.time)
+        speed, angle = self.now(t)
+        if self.boat_id is not None:
+            self._draw_flag(scene, data, t, speed, angle)
+        if speed > .3:
+            self._draw_streaks(scene, center, t, speed, angle)
+
+    def _geom(self, scene, kind, rgba):
+        import mujoco
+
+        if scene.ngeom >= scene.maxgeom:
+            return None
+        geom = scene.geoms[scene.ngeom]
+        mujoco.mjv_initGeom(geom, kind, np.zeros(3), np.zeros(3), np.eye(3).ravel(), np.asarray(rgba, np.float32))
+        scene.ngeom += 1
+        return geom
+
+    def _connector(self, scene, kind, width, start, end, rgba):
+        import mujoco
+
+        geom = self._geom(scene, kind, rgba)
+        if geom is not None:
+            mujoco.mjv_connector(geom, kind, width, np.asarray(start, float), np.asarray(end, float))
+
+    def _panel(self, scene, start, end, rgba, half_height=FLAG_HEIGHT / 2, thickness=.004):
+        """깃발 한 조각: start→end 위쪽 모서리에 매달린 얇은 판 (높이 FLAG_HEIGHT)."""
+        import mujoco
+
+        along = end - start
+        length = float(np.linalg.norm(along))
+        if length < 1e-9:
+            return
+        x = along / length
+        z = np.array([0., 0., 1.]) - x[2] * x
+        z /= max(float(np.linalg.norm(z)), 1e-9)
+        y = np.cross(z, x)
+        geom = self._geom(scene, mujoco.mjtGeom.mjGEOM_BOX, rgba)
+        if geom is None:
+            return
+        geom.size[:] = (length / 2, thickness, half_height)
+        geom.pos[:] = (start + end) / 2 - half_height * z
+        geom.mat[:] = np.column_stack([x, y, z])
+
+    def _draw_flag(self, scene, data, t, speed, angle):
+        import mujoco
+
+        base = np.array(data.xpos[self.boat_id], dtype=float)
+        top = base + np.array([0., 0., POLE_HEIGHT])
+        self._connector(scene, mujoco.mjtGeom.mjGEOM_CAPSULE, .012, base, top, (.85, .85, .85, 1.))
+        # 처짐: 바람 0 이면 깃대를 따라 아래로, FLAG_FULL 이상이면 수평. 펄럭임은 셀수록 빠르고 끝으로 갈수록 크다
+        lift = min(speed / FLAG_FULL, 1.0)
+        downwind = direction_vector(angle)
+        side = np.array([-downwind[1], downwind[0]])
+        flap = 2 * math.pi * (1.5 + .5 * speed)
+        point = top.copy()
+        for i in range(FLAG_SEGMENTS):
+            k = (i + 1) / FLAG_SEGMENTS
+            droop = (1 - lift) * (math.pi / 2 - .15) + .1 * (1 - k)
+            wave = (.05 + .15 * lift) * k * math.sin(flap * t - 2.5 * k)
+            step = FLAG_LENGTH / FLAG_SEGMENTS
+            direction = math.cos(droop) * (downwind * math.cos(wave) + side * math.sin(wave))
+            nxt = point + step * np.array([*direction, -math.sin(droop)])
+            self._panel(scene, point, nxt, (.95, .35, .1, 1.))
+            point = nxt
+        if speed > .3:
+            # 바람 화살표: 깃대 꼭대기 위에서 불어 가는 쪽으로, 길이 = 0.1 m × 풍속
+            start = top + np.array([0., 0., .35])
+            end = start + np.array([*(min(.1 * speed, 2.) * downwind), 0.])
+            self._connector(scene, mujoco.mjtGeom.mjGEOM_ARROW, .04, start, end, (.3, .75, 1., .9))
+
+    def streak_segments(self, center, t, speed, angle):
+        """바람 줄 (시작, 끝) 목록 [월드]. 상자 안을 바람 속도로 흘러가며 넘어가면 반대편으로 돌아온다."""
+        count = min(STREAK_MAX, int(STREAK_PER_MS * speed))
+        if count <= 0:
+            return []
+        downwind = direction_vector(angle)
+        travel = speed * t * downwind / STREAK_BOX
+        low, high = STREAK_HEIGHT
+        out = []
+        for (fx, fy, fz), scale in zip(self._streaks[:count], self._streak_scale[:count]):
+            x = ((fx + travel[0]) % 1.0 - .5) * STREAK_BOX + center[0]
+            y = ((fy + travel[1]) % 1.0 - .5) * STREAK_BOX + center[1]
+            z = config.WaterParams.SURFACE_Z + low + fz * (high - low)
+            tail = np.array([*(-speed * STREAK_SECONDS * scale * downwind), 0.0])
+            start = np.array([x, y, z])
+            out.append((start + tail, start))
+        return out
+
+    def _draw_streaks(self, scene, center, t, speed, angle):
+        import mujoco
+
+        alpha = min(.25 + .03 * speed, .7)
+        for start, end in self.streak_segments(center, t, speed, angle):
+            if scene.ngeom >= scene.maxgeom:
+                return
+            self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, 2.0, start, end, (1., 1., 1., alpha))
