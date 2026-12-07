@@ -1,17 +1,20 @@
 """잡기 구조 결과 대시보드 (가영, 2026-12-07).
 
-여러 시나리오(출발 위치·잡은 뒤 자세·파도)를 창 없이 돌려 결과를 모으고, 표와 그래프로 비교한다.
+여러 시나리오(맵·출발 위치·잡은 뒤 자세·파도·물때)를 창 없이 돌려 결과를 모으고, 표와 그래프로 비교한다.
+맵: 'test' = 잡기 구조 단독 시험 장면 (hold_mission.build_hold_mission, 빈 바다),
+    'wolmido'·'hanagae' = 팀 메인 실행(run_sim)과 같은 맵 장면 (run_sim.open_session, 출항 연출 생략).
 
-  python -m sim.world.results_dashboard              # 창을 열고 [시나리오 실행] 또는 [결과 열기]
-  python -m sim.world.results_dashboard --run        # 창 없이 기본 시나리오를 돌려 results/dashboard/ 에 저장
-  python -m sim.world.results_dashboard 결과.json      # 저장한 결과를 창으로 보기
-  python -m sim.world.results_dashboard --play 0     # 기본 묶음 0번 시나리오를 MuJoCo 화면으로 시연 (--speed 2)
+  python -m sim.world.results_dashboard                 # 창을 열고 [시나리오 실행] 또는 [결과 열기]
+  python -m sim.world.results_dashboard --run           # 창 없이 기본 묶음을 돌려 results/dashboard/ 에 저장
+  python -m sim.world.results_dashboard --run --group 맵  # 묶음 고르기 (전체·빈 바다·맵)
+  python -m sim.world.results_dashboard 결과.json         # 저장한 결과를 창으로 보기
+  python -m sim.world.results_dashboard --play 0        # 기본 묶음 0번 시나리오 시연 (--speed 2)
 
-창 구성: 위 = 시나리오별 요약 표 (결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
-[시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면(따로 뜨는 창)으로 재생. 잡은 뒤 머리 위로 모인 팔까지 그린다.
+창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
+[시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면으로 재생. 빈 바다는 이 파일의 재생 화면(잡은 뒤 머리 위로 모인 팔까지),
+  월미도·하나개는 팀 메인 실행 화면(python -m sim.run_sim --map ...)을 같은 맵·파도·물때로 연다.
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
-(사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선).
-시나리오는 hold_mission.build_hold_mission (잡기 구조 단독 시험 장면)을 쓴다. 결과 파일은 results/ (git 에 안 올림).
+(사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선). 결과 파일은 results/ (git 에 안 올림).
 """
 
 from dataclasses import asdict, dataclass, field
@@ -27,35 +30,74 @@ from sim import config
 RESULTS_DIR = os.path.join('results', 'dashboard')
 SAMPLE_SECONDS = .1   # 시간별 기록 간격 [s]
 STEADY_SECONDS = 3.  # 정속 견인 속도를 재는 이동 평균 폭 [s]
-TIME_LIMIT = 150.     # 시나리오 하나 최대 시뮬 시간 [s] (hold_mission 시험과 같음)
-WAVES = {'calm': 'WAVES_CALM', 'default': 'WAVES_DEFAULT'}   # 이름 → config.WaterParams 값 이름
+TIME_LIMIT = 150.     # 빈 바다 시나리오 최대 시뮬 시간 [s] (hold_mission 시험과 같음)
+MAP_TIME_LIMIT = 400.  # 맵 시나리오 최대 시뮬 시간 [s] (run_sim --headless 기본과 같음)
+MAPS = {'test': '빈 바다', 'wolmido': '월미도', 'hanagae': '하나개'}
+WAVES = {'calm': 'WAVES_CALM', 'on': 'WAVES_DEFAULT'}   # 빈 바다: 이름 → config.WaterParams 값 이름
+HANAGAE_VICTIM_RANGE = 200.   # 하나개 해안–익수자 거리 [m] (run_sim 기본과 같음)
 
 
 @dataclass(frozen=True)
 class RunSpec:
-    """시나리오 하나. start: 배 출발 위치 [m] (사람은 원점), after_grab: 잡은 뒤 자세 (Struggle.AFTER_GRAB 중 stand·free·supine),
-    waves: WAVES 의 이름."""
+    """시나리오 하나.
+    map: MAPS 중 하나. waves: 'calm' 잔잔 / 'on' 출렁임 (빈 바다 WAVES_DEFAULT, 맵은 run_sim '출렁임' 높이).
+    빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (stand·free·supine).
+    월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만)."""
     name: str
     start: tuple = (8., 3.)
     after_grab: str = 'supine'
     waves: str = 'calm'
+    map: str = 'test'
+    tide: str = 'high'
+    weather: str = 'clear'
 
     def __post_init__(self):
+        if self.map not in MAPS:
+            raise ValueError(f'map 은 {tuple(MAPS)} 중 하나 (지금 {self.map!r})')
         if self.waves not in WAVES:
             raise ValueError(f'waves 는 {tuple(WAVES)} 중 하나 (지금 {self.waves!r})')
         if self.after_grab not in ('stand', 'free', 'supine'):
             raise ValueError("after_grab 은 'stand'·'free'·'supine' 중 하나")
+        if self.tide not in ('high', 'low') or self.weather not in ('clear', 'rain', 'fog'):
+            raise ValueError("tide 는 high·low, weather 는 clear·rain·fog")
+
+    @classmethod
+    def from_dict(cls, raw):
+        """저장한 결과(dict)에서 다시 만든다. 12-07 첫 버전 파일의 waves='default' 는 'on' 으로 읽는다."""
+        raw = {**raw, 'start': tuple(raw.get('start', (8., 3.)))}
+        if raw.get('waves') == 'default':
+            raw['waves'] = 'on'
+        return cls(**raw)
+
+    def describe(self):
+        """표·시연 화면에 쓰는 짧은 설명."""
+        parts = [MAPS[self.map], '파도' if self.waves == 'on' else '잔잔']
+        if self.map == 'test':
+            parts += [f'출발 ({self.start[0]:g}, {self.start[1]:g})', self.after_grab]
+        if self.map == 'wolmido':
+            parts.append('간조' if self.tide == 'low' else '만조')
+        return ' · '.join(parts)
 
 
-# 기본 묶음: 출발 위치 3곳 (supine, 지금 기본 자세) + 잡은 뒤 자세 비교 (동경 12-07 측정과 같은 조건) + 파도
-DEFAULT_RUNS = (
-    RunSpec('기본 (8, 3)'),
-    RunSpec('먼 출발 (15, 3)', start=(15., 3.)),
-    RunSpec('반대쪽 (5, -4)', start=(5., -4.)),
-    RunSpec('자세 free', after_grab='free'),
-    RunSpec('자세 stand', after_grab='stand'),
-    RunSpec('파도 기본', waves='default'),
-)
+# 기본 묶음 (그룹 이름 → 시나리오). 빈 바다: 출발 위치·잡은 뒤 자세 비교(동경 12-07 측정과 같은 조건)·파도.
+#   맵: 팀 메인 실행과 같은 장면. 하나개는 200 m 를 나가서 구조하므로 시나리오 하나에 실제 4분 넘게 걸린다.
+GROUPS = {
+    '빈 바다': (
+        RunSpec('빈 바다 기본 (8, 3)'),
+        RunSpec('빈 바다 먼 출발 (15, 3)', start=(15., 3.)),
+        RunSpec('빈 바다 자세 free', after_grab='free'),
+        RunSpec('빈 바다 자세 stand', after_grab='stand'),
+        RunSpec('빈 바다 파도', waves='on'),
+    ),
+    '맵': (
+        RunSpec('월미도 만조', map='wolmido'),
+        RunSpec('월미도 간조', map='wolmido', tide='low'),
+        RunSpec('월미도 파도', map='wolmido', waves='on'),
+        RunSpec('하나개 잔잔', map='hanagae'),
+    ),
+}
+DEFAULT_RUNS = GROUPS['빈 바다'] + GROUPS['맵']
+GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
 @dataclass
@@ -74,34 +116,95 @@ class RunResult:
     series: dict = field(default_factory=dict)   # 이름 → 값 목록 (time 과 길이 같음)
 
     SUMMARY = (('result', '결과'), ('total_time', '전체 [s]'), ('grab_time', '잡은 시각 [s]'),
-               ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'), ('min_head', '최저 머리 [m]'),
-               ('max_force', '최대 잡기 힘 [N]'))
+               ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'),
+               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'))
+
+    @property
+    def run_spec(self):
+        return RunSpec.from_dict(self.spec)
 
 
-def run_scenario(spec, *, time_limit=TIME_LIMIT, progress=None):
-    """시나리오 하나를 창 없이 돌려 RunResult 를 돌려준다. progress(시뮬 시간) 를 주면 0.5초마다 부른다."""
-    from sim.world.hold_mission import HoldSettings, build_hold_mission
-    from sim.world.struggle import Struggle
+class _Scene:
+    """시나리오 장면 하나를 한 스텝씩 돌리는 공통 겉모습: step() → 끝났는지, mission (HoldMission 또는 아직 None)."""
 
+    def __init__(self, spec):
+        from sim.world.struggle import Struggle
+
+        self.spec = spec
+        if spec.map == 'test':
+            from sim.world.hold_mission import HoldSettings, build_hold_mission
+
+            waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
+            self._mission = build_hold_mission(start=tuple(spec.start), waves=waves,
+                                               hold=HoldSettings(after_grab=spec.after_grab))
+            self.world, self.session = self._mission.world, None
+        else:
+            self.session = open_map_session(spec)
+            self.world, self._mission = self.session.world, None
+        self.struggle = next(part for part in self.world.parts if isinstance(part, Struggle))
+        self.time_limit = TIME_LIMIT if spec.map == 'test' else MAP_TIME_LIMIT
+
+    @property
+    def mission(self):
+        if self.session is None:
+            return self._mission
+        sortie = getattr(self.session, 'sortie', None)
+        return sortie.mission if sortie is not None else self.session.mission
+
+    def step(self):
+        if self.session is None:
+            self._mission.step()
+            return self._mission.arrived or self._mission.failed
+        return bool(self.session.step())
+
+    def outcome(self):
+        """(결과, 실패 이유)."""
+        mission = self.mission
+        sortie = getattr(self.session, 'sortie', None)
+        if mission is not None and mission.arrived:
+            return 'COMPLETE', ''
+        if mission is not None and mission.failed:
+            return 'FAILED', f'{mission.failure.code.value}: {mission.failure.message}'
+        if sortie is not None and sortie.stage.value == 'FAILED':
+            return 'FAILED', f"출항·항해 중 실패 ({sortie.readings().get('stage')})"
+        phase = mission.stage.value if mission is not None else (sortie.stage.value if sortie else '-')
+        return 'TIMEOUT', f'{self.time_limit:.0f} s 안에 끝나지 않음 (단계 {phase})'
+
+
+def open_map_session(spec):
+    """월미도·하나개 장면을 팀 메인 실행(run_sim)과 같은 방법으로 조립한다 (출항 연출 생략)."""
+    import argparse
+
+    from sim.run_sim import SceneSetup, open_session
+
+    setup = SceneSetup(spec.map, spec.waves == 'on', spec.tide, spec.weather, True)
+    return open_session(setup, argparse.Namespace(launch_delay=3., victim_range=HANAGAE_VICTIM_RANGE))
+
+
+def run_scenario(spec, *, time_limit=None, progress=None):
+    """시나리오 하나를 창 없이 돌려 RunResult 를 돌려준다. progress(시뮬 시간) 를 주면 0.5초마다 부른다.
+    time_limit 을 안 주면 빈 바다 TIME_LIMIT, 맵 MAP_TIME_LIMIT."""
     started = time.perf_counter()
-    waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-    mission = build_hold_mission(start=tuple(spec.start), waves=waves, hold=HoldSettings(after_grab=spec.after_grab))
-    model, data = mission.world.model, mission.world.data
+    scene = _Scene(spec)
+    if time_limit is not None:
+        scene.time_limit = time_limit
+    model, data = scene.world.model, scene.world.data
     boat = model.body(config.Names.BOAT_BODY).id
     human = model.body(config.Names.HUMAN_BODY).id
-    struggle = next(part for part in mission.world.parts if isinstance(part, Struggle))
-    head_b = np.asarray(config.Human.HEAD_POS_B) * struggle.human.length_scale
+    head_b = np.asarray(config.Human.HEAD_POS_B) * scene.struggle.human.length_scale
     series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'progress', 'held')}
     next_sample = next_progress = 0.
-    while data.time < time_limit and not mission.arrived and not mission.failed:
-        mission.step()
+    done = False
+    while data.time < scene.time_limit and not done:
+        done = scene.step()
         if data.time >= next_sample:
             next_sample = data.time + SAMPLE_SECONDS
-            state = mission.readings()
+            mission = scene.mission
+            state = mission.readings() if mission is not None else {}
             head = data.xpos[human] + data.xmat[human].reshape(3, 3) @ head_b
             series['time'].append(round(float(data.time), 3))
             series['boat_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, boat)[:2])))
-            series['human_speed'].append(float(state.get('human_speed', 0.)))
+            series['human_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, human)[:2])))
             series['tilt'].append(math.degrees(math.acos(float(np.clip(data.xmat[boat][8], -1., 1.)))))
             series['head'].append(float(head[2] - config.WaterParams.SURFACE_Z))
             series['force'].append(float(state.get('tension', 0.)))
@@ -110,16 +213,16 @@ def run_scenario(spec, *, time_limit=TIME_LIMIT, progress=None):
         if progress is not None and data.time >= next_progress:
             next_progress = data.time + .5
             progress(float(data.time))
-    if mission.arrived:
-        result, failure = 'COMPLETE', ''
-    elif mission.failed:
-        result, failure = 'FAILED', f'{mission.failure.code.value}: {mission.failure.message}'
-    else:
-        result, failure = 'TIMEOUT', f'{time_limit:.0f} s 안에 끝나지 않음 (단계 {mission.stage.value})'
+    result, failure = scene.outcome()
+    mission = scene.mission
     out = RunResult(spec=asdict(spec), result=result, failure=failure, total_time=round(float(data.time), 2),
                     wall_seconds=round(time.perf_counter() - started, 1), series=series)
-    out.grab_time = None if mission.grab_time is None else round(float(mission.grab_time), 2)
+    grab = None if mission is None else mission.grab_time
+    out.grab_time = None if grab is None else round(float(grab), 2)
     _summarize(out)
+    close = getattr(getattr(scene.session, 'sortie', None), 'close', None)
+    if close is not None:
+        close()   # 하나개 카메라 렌더러 정리
     return out
 
 
@@ -151,7 +254,7 @@ def _summarize(result):
     return result
 
 
-def run_batch(specs=DEFAULT_RUNS, *, time_limit=TIME_LIMIT, progress=None):
+def run_batch(specs=DEFAULT_RUNS, *, time_limit=None, progress=None):
     """여러 시나리오를 차례로 돌린다. progress(번호, 이름, 시뮬 시간) 를 주면 진행을 알린다."""
     results = []
     for index, spec in enumerate(specs):
@@ -188,8 +291,15 @@ def latest_results_path():
 # ── 시연 (MuJoCo 화면) ───────────────────────────────────────
 
 def play_scenario(spec, *, speed=2., no_shadow=False):
-    """시나리오 하나를 MuJoCo 화면으로 실시간 재생한다 (view_hold 와 같은 화면 + 발버둥 팔 그리기).
-    창을 닫으면 끝난다. 끝(COMPLETE·실패) 뒤에도 마지막 장면을 보여 준다."""
+    """시나리오 하나를 MuJoCo 화면으로 실시간 재생한다. 창을 닫으면 끝난다.
+    빈 바다: view_hold 와 같은 화면 + 발버둥 팔 그리기 (끝난 뒤에도 마지막 장면을 보여 줌).
+    월미도·하나개: 팀 메인 실행 화면(run_sim)을 같은 맵·파도·물때·날씨로 연다 (설정 창·카메라 작은 화면 포함)."""
+    if spec.map != 'test':
+        import subprocess
+        import sys
+
+        subprocess.call(map_player_command(spec, sys.executable))
+        return
     import mujoco
     import mujoco.viewer
 
@@ -204,7 +314,8 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
     if no_shadow:
         world.model.light_castshadow[:] = 0
-    label = (f'start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}')
+    label = f'empty sea  start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}'
+
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
         viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
         viewer.cam.azimuth, viewer.cam.elevation = 100, -30
@@ -235,6 +346,16 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
             time.sleep(max(0., FRAME - (time.monotonic() - started)))
 
 
+def map_player_command(spec, python):
+    """월미도·하나개 시연 = 팀 메인 실행 명령 (출항 연출 생략은 run_sim 기본)."""
+    command = [python, '-m', 'sim.run_sim', '--map', spec.map, '--victim-range', f'{HANAGAE_VICTIM_RANGE:g}']
+    if spec.waves == 'on':
+        command.append('--waves')
+    if spec.map == 'wolmido':
+        command += ['--tide', spec.tide, '--weather', spec.weather]
+    return command
+
+
 def spawn_player(spec, speed=2.):
     """시연 화면을 따로 프로세스로 연다 (tkinter 창과 MuJoCo 창이 서로 막지 않게)."""
     import subprocess
@@ -242,6 +363,8 @@ def spawn_player(spec, speed=2.):
 
     env = dict(os.environ)
     env.setdefault('MUJOCO_GL', 'glfw')
+    if spec.map != 'test':
+        return subprocess.Popen(map_player_command(spec, sys.executable), env=env)
     return subprocess.Popen([sys.executable, '-m', 'sim.world.results_dashboard', '--play-spec',
                              json.dumps(asdict(spec), ensure_ascii=False), '--speed', str(speed)], env=env)
 
@@ -309,8 +432,10 @@ class Dashboard:
 
         bar = ttk.Frame(root, padding=6)
         bar.pack(fill='x')
+        self.group = tk.StringVar(value='빈 바다')
+        ttk.Combobox(bar, textvariable=self.group, values=tuple(GROUPS), width=7, state='readonly').pack(side='left')
         self.run_button = ttk.Button(bar, text='시나리오 실행', command=self.run_default)
-        self.run_button.pack(side='left')
+        self.run_button.pack(side='left', padx=(2, 0))
         ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=4)
         ttk.Button(bar, text='저장', command=self.save_file).pack(side='left')
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
@@ -322,13 +447,15 @@ class Dashboard:
         self.status = tk.StringVar(value='')
         ttk.Label(bar, textvariable=self.status).pack(side='left', padx=12)
 
-        columns = ('name',) + tuple(key for key, _ in RunResult.SUMMARY)
-        self.table = ttk.Treeview(root, columns=columns, show='headings', height=7, selectmode='browse')
+        columns = ('name', 'map') + tuple(key for key, _ in RunResult.SUMMARY)
+        self.table = ttk.Treeview(root, columns=columns, show='headings', height=9, selectmode='browse')
         self.table.heading('name', text='시나리오')
-        self.table.column('name', width=170, anchor='w')
+        self.table.column('name', width=190, anchor='w')
+        self.table.heading('map', text='맵')
+        self.table.column('map', width=70, anchor='center')
         for key, label in RunResult.SUMMARY:
             self.table.heading(key, text=label)
-            self.table.column(key, width=125, anchor='center')
+            self.table.column(key, width=112, anchor='center')
         for result, color in self.COLORS.items():
             self.table.tag_configure(result, foreground=color)
         self.table.pack(fill='x', padx=6)
@@ -349,7 +476,8 @@ class Dashboard:
     def refresh(self):
         self.table.delete(*self.table.get_children())
         for index, result in enumerate(self.results):
-            values = (result.spec['name'],) + tuple(_fmt(getattr(result, key)) for key, _ in RunResult.SUMMARY)
+            values = ((result.spec['name'], MAPS.get(result.spec.get('map', 'test'), '-'))
+                      + tuple(_fmt(getattr(result, key)) for key, _ in RunResult.SUMMARY))
             self.table.insert('', 'end', iid=str(index), values=values, tags=(result.result,))
         if self.results:
             self.table.selection_set('0')
@@ -367,7 +495,11 @@ class Dashboard:
         grid = self.figure.add_gridspec(4, 2, width_ratios=(1, 1.6), hspace=.55, wspace=.25)
         self._draw_bars(self.figure.add_subplot(grid[:, 0]))
         result = self.selected()
-        self.detail.set('' if result is None or not result.failure else f'실패 이유: {result.failure}')
+        if result is None:
+            self.detail.set('')
+        else:
+            text = result.run_spec.describe()
+            self.detail.set(text if not result.failure else f'{text}   실패 이유: {result.failure}')
         if result is not None and result.series.get('time'):
             self._draw_series(result, [self.figure.add_subplot(grid[i, 1]) for i in range(4)])
         self.canvas.draw_idle()
@@ -414,12 +546,13 @@ class Dashboard:
                 ax.axvline(result.grab_time, color='#555', linestyle=':', linewidth=1)
 
     # ── 버튼 ──
-    def run_default(self, specs=DEFAULT_RUNS):
-        """기본 시나리오를 별도 스레드에서 돌린다 (창은 계속 움직임). 끝나면 저장하고 표를 바꾼다."""
+    def run_default(self, specs=None):
+        """고른 묶음(전체·빈 바다·맵)을 별도 스레드에서 돌린다 (창은 계속 움직임). 끝나면 저장하고 표를 바꾼다."""
         import threading
 
         if self._busy:
             return
+        specs = GROUPS[self.group.get()] if specs is None else specs
         self._busy = True
         self.run_button.state(['disabled'])
         box = {}
@@ -456,9 +589,10 @@ class Dashboard:
         if result is None:
             self.status.set('표에서 시연할 시나리오를 고르세요')
             return
-        spec = RunSpec(**{**result.spec, 'start': tuple(result.spec['start'])})
+        spec = result.run_spec
         spawn_player(spec, float(self.speed.get()))
-        self.status.set(f"시연 창 여는 중: {spec.name} (MuJoCo 창이 따로 뜹니다, 처음 몇 초 걸림)")
+        where = '팀 메인 실행 화면(run_sim)' if spec.map != 'test' else 'MuJoCo 창'
+        self.status.set(f"시연 창 여는 중: {spec.name} — {where}이 따로 뜹니다 (처음 몇 초 걸림)")
 
     def open_file(self):
         from tkinter import filedialog
@@ -479,6 +613,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='잡기 구조 결과 대시보드')
     parser.add_argument('path', nargs='?', help='열 결과 JSON (생략하면 results/dashboard/ 의 가장 최근 파일)')
     parser.add_argument('--run', action='store_true', help='창 없이 기본 시나리오를 돌려 저장만 한다')
+    parser.add_argument('--group', choices=tuple(GROUPS), default='전체', help='--run 으로 돌릴 묶음')
     parser.add_argument('--play', type=int, metavar='N', help='기본 묶음 N번 시나리오를 MuJoCo 화면으로 시연')
     parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
@@ -487,20 +622,21 @@ def main(argv=None):
     if args.play is not None or args.play_spec:
         os.environ.setdefault('MUJOCO_GL', 'glfw')
         if args.play_spec:
-            raw = json.loads(args.play_spec)
-            spec = RunSpec(**{**raw, 'start': tuple(raw['start'])})
+            spec = RunSpec.from_dict(json.loads(args.play_spec))
         else:
             spec = DEFAULT_RUNS[args.play]
         play_scenario(spec, speed=args.speed, no_shadow=args.no_shadow)
         return
     if args.run:
+        specs = GROUPS[args.group]
+
         def progress(index, name, sim_time):
             if sim_time % 10 < .5:   # 10초마다 한 줄
-                print(f'[{index + 1}/{len(DEFAULT_RUNS)}] {name}  시뮬 {sim_time:5.1f} s', flush=True)
+                print(f'[{index + 1}/{len(specs)}] {name}  시뮬 {sim_time:5.1f} s', flush=True)
 
-        results = run_batch(progress=progress)
+        results = run_batch(specs, progress=progress)
         for r in results:
-            print(f"{r.spec['name']:14s} {r.result:8s} 전체 {r.total_time:6.1f} s  견인 평균 {_fmt(r.tow_speed)}·정속 {_fmt(r.steady_speed)} m/s  "
+            print(f"{r.spec['name']:18s} {r.result:8s} 전체 {r.total_time:6.1f} s  견인 평균 {_fmt(r.tow_speed)}·정속 {_fmt(r.steady_speed)} m/s  "
                   f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  {r.failure}")
         print('저장:', save_results(results))
         return

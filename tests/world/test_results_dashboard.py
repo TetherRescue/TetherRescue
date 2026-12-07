@@ -54,7 +54,41 @@ def test_dashboard_window_shows_one_row_per_run(result):
         root.update()
         rows = dashboard.table.get_children()
         assert len(rows) == 2
-        assert dashboard.table.item(rows[0])['values'][1] == 'COMPLETE'
+        values = dashboard.table.item(rows[0])['values']
+        assert values[1] == '빈 바다' and values[2] == 'COMPLETE'
         assert dashboard.selected() is result
     finally:
         root.destroy()
+
+
+def test_run_spec_reads_old_files_and_describes_itself():
+    spec = rd.RunSpec.from_dict({'name': 'old', 'start': [8, 3], 'after_grab': 'supine', 'waves': 'default'})
+    assert spec.waves == 'on' and spec.map == 'test' and spec.start == (8, 3)
+    assert '빈 바다' in spec.describe()
+    assert '간조' in rd.RunSpec('w', map='wolmido', tide='low').describe()
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', map='busan')
+
+
+def test_default_groups_cover_both_maps():
+    maps = {spec.map for spec in rd.GROUPS['맵']}
+    assert maps == {'wolmido', 'hanagae'}
+    assert rd.GROUPS['전체'] == rd.GROUPS['빈 바다'] + rd.GROUPS['맵']
+
+
+def test_map_demo_opens_the_team_main_viewer_with_the_same_setup():
+    command = rd.map_player_command(rd.RunSpec('w', map='wolmido', tide='low', waves='on', weather='fog'), 'py')
+    assert command[:4] == ['py', '-m', 'sim.run_sim', '--map']
+    assert command[4] == 'wolmido'
+    assert '--waves' in command
+    assert command[command.index('--tide') + 1] == 'low'
+    assert command[command.index('--weather') + 1] == 'fog'
+    assert '--tide' not in rd.map_player_command(rd.RunSpec('h', map='hanagae'), 'py')
+
+
+def test_wolmido_scene_records_a_short_run():
+    short = rd.run_scenario(rd.RunSpec('월미도 짧게', map='wolmido'), time_limit=5.)
+    assert short.result == 'TIMEOUT'
+    assert short.spec['map'] == 'wolmido'
+    assert 4.5 < short.series['time'][-1] <= 5.1
+    assert len({len(v) for v in short.series.values()}) == 1
