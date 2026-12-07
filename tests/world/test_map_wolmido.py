@@ -115,28 +115,13 @@ def test_environments_are_named_and_unknown_is_rejected():
         WolmidoMap(tide_drop=-1)
 
 
-def test_lifebuoy_starts_on_the_robot_launcher_not_with_the_person():
-    from sim.robot.launcher import LOADED
-    from sim.world.view_wolmido import build_wolmido
-
-    mission, _ = build_wolmido("calm")
-    model, data = mission.world.model, mission.world.data
-    ring = model.body(config.Names.LIFEBUOY_BODY).id
-    boat = mission.robot.body_id
-    assert mission.launcher.state == LOADED
-    assert data.eq_active[model.equality(config.Names.LAUNCHER_MOUNT_EQ).id]   # 발사대에 고정
-    assert np.linalg.norm(data.xpos[ring] - data.xpos[boat]) < 1.0              # 배 위
-    assert np.linalg.norm(data.xpos[ring, :2] - data.xpos[mission.human_body, :2]) > 20   # 사람과는 멀리
-    assert not mission.grasp.is_held(data)
-
-
 @pytest.mark.parametrize("env", ["calm", "waves", "low_tide"])
-def test_robot_launches_lifebuoy_then_tows_without_touching_terrain(env):
+def test_person_grabs_boat_then_is_towed_without_touching_terrain(env):
+    # 2026-12-07 동경: 구명환 발사 시험을 튜브 없는 배 잡기 구조로 바꿈. 사람은 허우적대며 손잡이로 헤엄쳐 와 잡는다
     from sim.world.view_wolmido import boat_terrain_clearance, build_wolmido
 
-    mission, world_map = build_wolmido(env)
+    mission, world_map = build_wolmido(env, struggle=True)
     model = mission.world.model
-    ring_body = model.body(config.Names.LIFEBUOY_BODY).id
 
     def geoms(body):
         return [g for g in range(model.ngeom) if model.geom_bodyid[g] == body and model.geom_contype[g]]
@@ -156,9 +141,10 @@ def test_robot_launches_lifebuoy_then_tows_without_touching_terrain(env):
             human_min = min(human_min, min(mujoco.mj_geomDistance(model, data, a, b, 10., None)
                                            for a in human_geoms for b in terrain))
     assert mission.arrived
-    assert seen == ["APPROACH", "LAUNCH", "GRAB", "TOW", "COMPLETE"]
+    assert seen == ["APPROACH", "GRAB", "TOW", "COMPLETE"]
     assert mission.grasp.is_held(mission.world.data)
     assert mission.readings()["tow_progress"] > 2
-    # 배는 해변 물가(물 깊이 0.6m)에서 출발하므로 바닥과 가깝다. 닿지만 않으면 된다. 사람은 지형에서 멀다.
-    assert boat_min > .2 and human_min > 1.0
-    assert ring_body != mission.human_body
+    # 배는 해변 물가(물 깊이 0.6m)에서 출발하므로 바닥과 가깝다. 닿지만 않으면 된다.
+    # 사람은 선 채로 끌려와(잡은 뒤 눕지 않음) 견인 끝(사람 자리 물 깊이 BEACH_TOW_END_DEPTH 1.2 m)에서 발이 바닥에
+    #   닿을 수 있다 (서 있을 수 있는 깊이). 닿는 건 되고 파고들지만 않으면 된다 (2026-12-07, 예전 구명환 견인은 누워서 1 m 이상 떨어짐)
+    assert boat_min > .2 and human_min > -.02

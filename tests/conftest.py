@@ -10,9 +10,6 @@ from sim import config as sim_config
 
 # 구명환 발사·로프 견인 시험 (튜브 배 전용). 튜브 코드 정리 때 시험과 함께 지운다
 TUBE_ONLY = (
-    'tests/world/test_map_wolmido.py::test_lifebuoy_starts_on_the_robot_launcher_not_with_the_person',
-    'tests/world/test_map_wolmido.py::test_robot_launches_lifebuoy_then_tows_without_touching_terrain',
-    'tests/world/test_sortie.py::test_short_range_sortie_launches_ring_and_tows_to_shallow_water',
 )
 # 튜브 배 치수에 맞춰 판정값을 짠 시험. 물리 문제는 아니고 판정값을 no_tube 기준으로 고쳐야 한다
 TUBE_SIZED = {

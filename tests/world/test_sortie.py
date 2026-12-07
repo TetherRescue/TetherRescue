@@ -75,7 +75,7 @@ def test_ring_stays_loaded_while_passerby_carries_the_boat():
     assert not data.warning.number.any()
 
 
-def test_short_range_sortie_launches_ring_and_tows_to_shallow_water():
+def test_short_range_sortie_person_grabs_boat_and_is_towed_to_shallow_water():
     from sim.world.sortie import TOW_END_DEPTH, x_at_depth
     sortie = RescueSortie(settings=SortieSettings(launch_delay=.05, launch_hold=.05, victim_range=40.),
                           skip_intro=True)

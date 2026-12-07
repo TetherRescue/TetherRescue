@@ -109,10 +109,9 @@ def test_no_tube_maps_build_without_ring_launcher_or_winch():
         from sim import config
         from sim.world.coast_map import build_hanagae_world
         from sim.world.hold_mission import BOAT_GRIP_SITE, HoldMission
-        from sim.world.launch_mission import LaunchSettings
         from sim.world.view_wolmido import build_wolmido
 
-        world, robot, _water, _human = build_hanagae_world(boat_on_land=True, rescue_kit=LaunchSettings())
+        world, robot, _water, _human = build_hanagae_world(boat_on_land=True, rescue=True)
         model = world.model
         names = {model.body(i).name for i in range(model.nbody)}
         print('hanagae', config.Names.LIFEBUOY_BODY in names, robot.winch, model.site(BOAT_GRIP_SITE).id >= 0)

@@ -258,13 +258,10 @@ class WolmidoSession:
         return self.mission.arrived or self.mission.failed
 
     def sync_visuals(self, viewer, surface=True):
-        from sim.world.rope_visual import draw_rope
         from sim.world.struggle import Struggle
         from sim.world.wave_visual import WaveSurface
         world = self.world
         viewer.user_scn.ngeom = 0
-        if self.mission.rope is not None:   # 튜브 없는 배(no_tube)는 줄이 없다
-            draw_rope(viewer.user_scn, world.model, world.data, self.mission.rope)
         struggle = next((part for part in world.parts if isinstance(part, Struggle)), None)
         wave = next((part for part in world.parts if isinstance(part, WaveSurface)), None)
         if struggle is not None:
@@ -375,9 +372,9 @@ def _apply_tow_speed(mission, speed):
         return
     mission.settings = replace(mission.settings, tow_speed=speed)
     # 견인 단계에서만 바꾼다. 접근·후진 정렬 같은 정밀 단계까지 덮어쓰면 슬라이더를 올렸을 때 배를 대는 동작이 흔들린다.
-    from sim.world.launch_mission import LaunchStage
+    from sim.world.hold_mission import HoldStage
     controller = getattr(mission, 'controller', None)
-    if (getattr(mission, 'stage', None) == LaunchStage.TOW and controller is not None
+    if (getattr(mission, 'stage', None) == HoldStage.TOW and controller is not None
             and getattr(controller, 'settings', None) is not None):
         controller.settings = replace(controller.settings, max_speed=speed)
 

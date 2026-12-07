@@ -328,7 +328,12 @@ class HoldMission:
             self.person_camera.update(data)
         if self.stage == HoldStage.APPROACH:
             # 선미 정렬이 끝나 후진(BACK_IN)에 들어서면 사람이 손을 뻗어 잡을 수 있다
-            if self.approach.stage not in (RescueStage.BACK_IN, RescueStage.READY):
+            # 선미 정렬 중에 손이 이미 freeze_range 안이면 바로 잡기 대기로 넘어간다 (2026-12-07 동경).
+            #   정렬 목표가 사람 손을 따라가서, 손잡이로 헤엄쳐 오는 사람만큼 배가 물러나 둘이 같이 해안 쪽으로
+            #   0.27 m/s 로 떠밀려 갔다 (하나개 40 m, 손 ↔ 손잡이 0.8 m 유지, 150 초 APPROACH 시간 초과).
+            near = (self.approach.stage == RescueStage.ALIGN_STERN
+                    and self.grasp.metrics(model, data)['distance'] <= self.hold.freeze_range)
+            if self.approach.stage not in (RescueStage.BACK_IN, RescueStage.READY) and not near:
                 self.approach.step()   # 안에서 controller.step() → 물리 한 스텝
                 return
             self.stage = HoldStage.GRAB

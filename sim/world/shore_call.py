@@ -168,9 +168,6 @@ class ShoreCall:
         self._mocap = None
         self._limbs = []
         self._boat_home = self._boat_quat = None
-        self._ring_adr = self._ring_dof = None
-        self._ring_home = self._ring_quat = None
-        self._eq = None
         self._cache = None
 
     # ── 시간 → 박자 ──
@@ -436,15 +433,6 @@ class ShoreCall:
         self._boat_quat /= np.linalg.norm(self._boat_quat)
         self.route.boat_end = self._boat_home.copy()
         self.route.boat_yaw = _yaw_of(self._boat_quat)
-        # 구명환이 없는 배(no_tube, 2026-12-04)는 배만 옮긴다
-        if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, config.Names.LIFEBUOY_FREE) >= 0:
-            ring = model.joint(config.Names.LIFEBUOY_FREE).id
-            self._ring_adr = int(model.jnt_qposadr[ring])
-            self._ring_dof = int(model.jnt_dofadr[ring])
-            self._ring_home = data.qpos[self._ring_adr:self._ring_adr + 3].copy()
-            self._ring_quat = data.qpos[self._ring_adr + 3:self._ring_adr + 7].copy()
-            self._eq = int(model.equality(config.Names.LAUNCHER_MOUNT_EQ).id)
-            data.eq_active[self._eq] = False
         self._mission = mission
         self._armed = True
         self.playing = True
@@ -453,7 +441,7 @@ class ShoreCall:
         mujoco.mj_forward(model, data)
 
     def place(self, world, robot):
-        """배(와 실려 있는 구명환)를 연출 위치로 둔다. 사람 속도는 건드리지 않는다.
+        """배를 연출 위치로 둔다. 사람 속도는 건드리지 않는다.
 
         배에 달린 관절(카메라 회전 팔 등)의 속도도 0 으로 둔다. 연출은 매 스텝 배를 순간 이동시키므로
         안 막으면 그 관절이 수천 rad/s 까지 빨라져, 연출이 끝나는 첫 물리 스텝에 배가 구명환을 실은 채
@@ -468,11 +456,6 @@ class ShoreCall:
         data.qpos[adr + 3:adr + 7] = quat
         data.qvel[dof:dof + 6] = 0.0
         self._still_boat_joints(model, data, robot)
-        if self._ring_adr is not None:
-            delta = pos - self._boat_home
-            data.qpos[self._ring_adr:self._ring_adr + 3] = self._ring_home + delta
-            data.qpos[self._ring_adr + 3:self._ring_adr + 7] = self._ring_quat
-            data.qvel[self._ring_dof:self._ring_dof + 6] = 0.0
         robot.set_command(0, 0)
 
     @staticmethod
@@ -496,11 +479,6 @@ class ShoreCall:
         data.qpos[self._boat_adr:self._boat_adr + 3] = self._boat_home
         data.qpos[self._boat_adr + 3:self._boat_adr + 7] = self._boat_quat
         data.qvel[self._boat_dof:self._boat_dof + 6] = 0.0
-        if self._ring_adr is not None:
-            data.qpos[self._ring_adr:self._ring_adr + 3] = self._ring_home
-            data.qpos[self._ring_adr + 3:self._ring_adr + 7] = self._ring_quat
-            data.qvel[self._ring_dof:self._ring_dof + 6] = 0.0
-            data.eq_active[self._eq] = True
         mujoco.mj_forward(model, data)
 
     def play_step(self, world, robot):

@@ -292,36 +292,7 @@ def _set_boat_pose(world, robot, position, yaw):
     world.data.qpos[address:address + 3] = position
     world.data.qpos[address + 3:address + 7] = quat
     world.data.qvel[:] = 0
-    carry_loaded_ring(world.model, world.data, robot, initial=True)
     mujoco.mj_forward(world.model, world.data)
-
-
-def carry_loaded_ring(model, data, robot, *, initial=False):
-    """발사대에 실린 구명환을 배 자세 그대로 발사대 자리에 둔다 (배를 순간 이동·연출로 옮길 때).
-
-    weld 가 끌어오게 두면 배가 한 번에 크게 움직일 때 환이 튕긴다. 구명환이 없거나 이미 쏜 뒤면 아무것도 안 한다.
-    initial=True 면 리셋 자세(qpos0)도 같이 맞춘다.
-    """
-    from sim.config import Launcher as Cfg, Names
-
-    try:
-        joint = model.joint(Names.LIFEBUOY_FREE).id
-        eq = model.equality(Names.LAUNCHER_MOUNT_EQ).id
-    except KeyError:
-        return
-    if not data.eq_active[eq]:
-        return
-    boat = int(model.jnt_qposadr[robot.joint_id])
-    boat_pos, boat_quat = data.qpos[boat:boat + 3], data.qpos[boat + 3:boat + 7]
-    offset, quat = np.empty(3), np.empty(4)
-    mujoco.mju_rotVecQuat(offset, np.asarray(Cfg.MOUNT_B, dtype=float), boat_quat)
-    mujoco.mju_mulQuat(quat, boat_quat, np.asarray(Cfg.MOUNT_QUAT_B, dtype=float))
-    ring, dof = int(model.jnt_qposadr[joint]), int(model.jnt_dofadr[joint])
-    data.qpos[ring:ring + 3] = boat_pos + offset
-    data.qpos[ring + 3:ring + 7] = quat
-    data.qvel[dof:dof + 6] = 0.0   # 옮기는 동안 배 속도도 0 (연출·순간 이동)
-    if initial:
-        model.qpos0[ring:ring + 7] = data.qpos[ring:ring + 7]
 
 
 # 하나개 바다: 불규칙 파도 (tools/my_lab/hanagae_irregular_lab.py --hs 1.0 과 같은 바다, 2026-12-03 옮김).
@@ -408,13 +379,12 @@ def _hanagae_splash_water(sea, floating):
 
 
 def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_RANGE, splash_sea=False,
-                        rescue_kit=None):
+                        rescue=False):
     """동쪽 육지 + 서쪽 바다에 배·익수자를 조립한다.
 
-    rescue_kit: LaunchSettings 를 주면 구조 장비(윈치 달린 배, 발사대에 실린 구명환, 줄, 사람 잡기)를 함께 싣는다
-      (2026-12-02 동경, 하나개 발사·견인). world.parts 에서 Launcher·HumanGrasp·Tether 로 찾는다.
-      튜브 없는 배(TETHER_ROBOT=no_tube)는 구명환·발사대·윈치 대신 배 손잡이와 배를 잡는 HumanGrasp 만 싣는다
-      (2026-12-04 태수, sim/world/hold_mission.py). 사람은 잡은 뒤 눕지 않는다.
+    rescue: True 면 구조 장비(배 손잡이 확인 부품과 배를 잡는 HumanGrasp, sim/world/hold_mission.py)를 함께 싣는다.
+      world.parts 에서 HumanGrasp 로 찾는다. 사람은 잡은 뒤 눕지 않는다 (2026-12-04 태수).
+    2026-12-07 동경: 튜브 있는 배(구명환·발사대·윈치·줄) 조립을 뺐다 (팀 결정: 튜브 없는 배로만 견인).
     """
     from sim.robot.robot import Robot
     from sim.water.water import Water, wave_amplitude
@@ -427,33 +397,23 @@ def build_hanagae_world(*, waves=None, boat_on_land=False, victim_range=VICTIM_R
         waves = hanagae_splash_sea()
     position, yaw = land_boat_pose() if boat_on_land else water_launch_pose()
     # Water의 50m 기본 평면은 끈다. 잔잔하면 맵이 넓은 수면 판을, 파도가 있으면 Water가 배 주변 패치와 평평한 둘레를 한 겹으로 그린다.
-    ring_kit = rescue_kit is not None and config.ROBOT_VARIANT == 'tube'
-    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if ring_kit else [])
+    floating = [config.Names.HUMAN_BODY]
     fx_parts = []
     if splash_sea:
         water, fx_parts = _hanagae_splash_water(waves, floating)
     else:
         water = Water(waves=waves, surface_visual=False, wave_visual=True, sea_bounds=SEA_BOUNDS, sea_rgba=SEA_RGBA,
                       floating_bodies=floating)
-    robot = Robot(surface_height=water.wave_height, position=position, winch=ring_kit)
+    robot = Robot(surface_height=water.wave_height, position=position)
     # 익수자는 해안(동쪽)을 본다. 구조 장비가 없으면 발버둥만 켠다.
     victim_xy = victim_spawn_position(range_m=victim_range)
     kit = []
     grasp = None
-    if rescue_kit is not None and not ring_kit:
+    if rescue:
         from sim.world.hold_mission import hold_parts
         kit = hold_parts()
         grasp = kit[1]
-    elif rescue_kit is not None:
-        from sim.robot.launcher import Launcher
-        from sim.world.grasp import GraspSettings, HumanGrasp
-        from sim.world.lifebuoy import Lifebuoy
-        from sim.world.tether import Tether
-        grasp = HumanGrasp(settings=GraspSettings(max_distance=rescue_kit.reach,
-                                                  max_relative_speed=rescue_kit.grab_relative_speed))
-        kit = [Lifebuoy(grip_sites=True), Tether(enabled=True, attached=True), grasp,
-               Launcher(ring_site=grasp.ring_name)]
-    human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp, lay_back=not (rescue_kit is not None and not ring_kit))
+    human, victim = make_victim(victim_xy[:2], 0.0, grasp=grasp, lay_back=not rescue)
     # 항로 수영자: 물에서 출발하는 자리(water_launch_pose) → 익수자 사이. 육지 출항도 같은 자리로 띄워 나간다
     coast = CoastalMap(wave_amplitude=wave_amplitude(waves), surface_height=water.wave_height,
                        route=(water_launch_pose()[0][:2], victim_xy[:2]))
