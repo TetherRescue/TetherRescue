@@ -19,6 +19,7 @@
   이름 `LIFEBUOY_GRIP_L/R_SITE`·`LIFEBUOY_FREE`·`LIFEBUOY_GEOM_PREFIX`·`LIFEBUOY_TOW_SITE`·`TETHER_TENDON`·
   `HUMAN_TOW_SITE`·`TEST_TOW_BODY`·`LAUNCHER_MOUNT_EQ`·`HUMAN_RING_WORN_EQ`.
 - 이름 바뀜: `Names.HUMAN_RING_GRASP_EQ`(`human_ring_grasp`) → `Names.HUMAN_GRASP_EQ`(`human_grasp`).
+- 손잡이 자리 변경 (`Hull.GRIP_POINT_B`, 같은 날 손잡이 작업): 아래 튜브 없는 배 구조 절.
 - 아직 남김: `config.LifebuoyWater`·`Names.LIFEBUOY_BODY` — 물(`water.py`)의 구명환 저항 분기가 읽는다. 쓰는 곳은 없고
   미현 님 확인 후 같이 지운다. `Contacts.LIFEBUOY` 비트도 접촉 표 번호를 바꾸지 않으려고 그대로 둔다.
 - 지운 코드: `lifebuoy`·`tether`·`rope_visual`·`wear`·`scenarios`·`launch_mission`·`rescue_mission`·`launcher`,
@@ -154,27 +155,46 @@
 - 발버둥(`Struggle`) 중 팔다리 12점은 `Struggle.sync_keypoints`가 그려지는 팔다리 관절 자리로 `model.site_pos`를 옮긴다.
   그래서 월드 좌표는 `data.site_xpos` 대신 `keypoints.all_world_points(world)`로 읽는다 (옮긴 값을 바로 반영).
 
-## 튜브 없는 배 구조: 사람이 배를 직접 잡음 (2026-12-04, 태수 · 2026-12-07 유일한 구조 방식)
+## 튜브 없는 배 구조: 사람이 배를 직접 잡음 (2026-12-04 태수 · 2026-12-07 동경 손잡이 작업)
 
 하나개·월미도(`run_sim`)·단독 시연(`view_hold`)의 구조는 `sim/world/hold_mission.py`의 `HoldMission`이 맡는다.
 
-- 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배 손잡이를 잡음 → 견인 → 완료.
-  겉모습: step·readings·failed·failure·arrived·stage·settings·controller·approach·watchdog·display_data,
-  `request_inference`·`receive_inference`. `rope`는 `None`.
-- 배 손잡이 site `boat_grip`: 선미 홈 입구 가운데, 선체 바닥 위 3cm. 질량·접촉 없음.
-  `Robot`이 `Hull.GRIP_POINT_B`에 만들고 `BoatHandle`은 확인만 한다. 선미 정렬 기준점을 이 손잡이로 바꾼다 (`HandleApproach`).
+- 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배 손잡이를 잡음 → 손잡이까지 끌려 들어감 →
+  등을 대고 누운 채 견인 → 완료. 겉모습: step·readings·failed·failure·arrived·stage·settings·controller·approach·watchdog·
+  display_data, `request_inference`·`receive_inference`. `rope`는 `None`.
+- 손잡이 site `boat_grip` (2026-12-07): 홈 앞끝 벽에서 7cm 튀어나온 가운데, 선체 높이 가운데 = 배 몸체 (0, 0, 0)
+  (`Hull.GRIP_POINT_B`, 예전 홈 입구·바닥 위 3cm). 배 무게중심(x 0.07) 가까이라 사람이 배를 비트는 힘이 작다.
+  `Robot`이 만들고 `BoatHandle`은 확인만 한다.
+- 조립 부품 `hold_parts()` = `[BoatHandle, HumanGrasp, HoldGrip]` (`HoldGrip`은 2026-12-07 추가, 목록 끝이라 `kit[1]`로
+  grasp 를 꺼내는 곳은 그대로). `HoldGrip.bind`가 잡는 점 두 개를 옮긴다:
+  - 배 쪽 `boat_grip` → 홈 입구 가운데 (`entrance_point_b()`, 기다리는 동안 잡는 자리). 손잡이가 몸체 원점이라 MuJoCo 가
+    `site_sameframe` 으로 표시해 site_pos 를 무시하므로 그 표시를 끈다.
+  - 사람 손 잡기 site → 두 손을 머리 위·뒤로 뻗어 쥐는 자리 `HOLD_GRIP_B = (1.05, 0, −0.3)` (사람 몸 좌표).
+    옆으로 뻗은 손(0.6m)으로 잡으면 몸이 홈 다리에 걸린다. 그려지는 팔은 아직 옆으로 뻗은 자세 (가영 님 팔 자세 작업).
+- 접근 기준점은 손잡이가 아니라 홈 입구 가운데 (`HandleApproach.use_entrance`). 잡기: 사람 잡는 점이 홈 입구 뒤
+  (배 좌표 x ≤ 선미 + 0.05, |y| ≤ 0.15)이고 입구에서 `reach` 0.45m 안, 상대 속도 0.25m/s 이하 (`HoldMission.at_entrance`).
+- 끌어 들이기: 잡은 뒤 `pull_seconds` 2초 동안 `boat_grip` site 와 잡기 weld 의 배 쪽 고정점을 홈 입구 → 손잡이로 옮긴다.
+  고정점을 안 옮기면 사람 무게(약 150N)가 선미 끝에 걸려 뱃머리가 24° 들렸다.
+- 잡은 뒤 자세 `HoldSettings.after_grab` (기본 `supine`): 배가 가까이 와 자리를 고정하면(손 ↔ 잡는 점 2.5m) 사람이 등을
+  배 쪽으로 돌리고, 잡은 뒤에는 자세 유지 토크를 풀어 끌리며 뒤로 넘어가 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘).
+  `Struggle`(가영 님)은 고치지 않고 `HoldMission._configure_struggle`이 그 인스턴스의 facing·pose_schedule 만 바꾼다 (임시).
+  측정 (잔잔한 물, 견인 목표 1.2m/s, 출발 3곳):
+
+  | `after_grab` | 견인 속도 | 견인 중 배 기울기 | 잡을 때 최대 | 사람 |
+  | --- | --- | --- | --- | --- |
+  | `stand` (12-04 구조) | 0 m/s | 41° | 47° | 선 몸이 홈 안에서 배를 들어 올림 |
+  | `free` | 1.04 m/s | 3° | 10° | 엎드림, 얼굴이 물속 (머리 중심 수면 위 0.09m) |
+  | **`supine`** | **1.02 m/s** | **4°** | 31~33° | 얼굴 위, 머리 중심 수면 위 0.14m |
+
+  잡은 뒤에 돌거나 `lay_back`으로 눕히면 70kg 사람이 몸 중심을 축으로 돌며 머리 위 잡는 점이 1m 휘둘러 13.7kg 배가
+  1초에 180° 돌았다. 기본 견인 목표 0.7m/s 에서는 0.61m/s. 기본 파도(1.2m/s 목표)에서 1.02m/s, 배 기울기 13°.
+- 잡기 대기: 손 ↔ 잡는 점이 `freeze_range`(2.5m) 안이면 멈출 자리를 고정하고, 정착 범위를 넓혀 위치·방향을 붙잡는다
+  (2026-12-07: 접근 모드는 선미를 목표 쪽으로 돌려 고정한 자리 가까이서 배가 13°/s 로 돌았다). 선미 정렬 중 지름길로
+  잡기 대기에 들어가는 것은 배 방향 오차 25° 안일 때만. → (15, 3) 출발 `CONTROL_ERROR` 해결 (6곳 출발 모두 잡음).
 - 잡기는 `hold_grasp()` = `HumanGrasp(target_body=Names.BOAT_BODY, target_site='boat_grip', free_rotation=True)`.
-  `free_rotation`은 weld 고정점을 손잡이로 두고 torque scale 0 → 손잡이 한 점만 손에 묶이고 서로 돌 수 있다.
-  회전까지 묶으면 사람(70kg)을 따라 배(13.7kg)가 들려 뒤집혔다.
-- 사람은 잡은 뒤 눕지 않는다 (`make_victim(..., lay_back=False)` → `Struggle(lay_back=False)`). 누우면 앞으로 뻗은 손이
-  수면 위 0.25m로 올라가 배 꼬리를 들고 흡입구가 물 밖으로 나와 추력이 끊긴다.
-- 후진하며 잡기를 기다릴 때, 손 ↔ 손잡이가 `freeze_range`(2.5m) 안이면 멈출 자리를 고정한다. 선미 정렬(ALIGN_STERN) 중에
-  이미 이 안이면 바로 잡기 대기로 넘어간다 (2026-12-07: 배와 사람이 같이 해안 쪽으로 떠밀려 하나개 40m 가 APPROACH
-  시간 초과로 끝나던 문제). 선체 ↔ 사람 간격 하한은 0.1 → 0.03m (잡을 때 몸이 선체에 닿을 수 있음).
-- 견인 힘: 추진기 둘 다(156N), 속도 이득 600. 잔잔한 물 측정 0.43m/s, 머리 수면 위 0.22m. `tension` 값은 잡기 제약의 수평 힘이다.
+  `free_rotation`은 weld 고정점을 잡는 점으로 두고 torque scale 0 → 한 점만 손에 묶이고 서로 돌 수 있다.
+- 견인 힘: 추진기 둘 다(156N), 속도 이득 600. `tension` 값은 잡기 제약의 수평 힘이다. 선체 ↔ 사람 간격 하한 0.03m.
 - 견인·완료 판정 설정 `RescueMissionSettings`는 `hold_mission.py`에 있다 (옛 `rescue_mission.py`에서 옮김).
-- 알려진 문제 (2026-12-07): (15, 3)m 처럼 가까이서 출발하면 잡기 대기 중 사람이 선체에 0.03m 안으로 붙어 `CONTROL_ERROR`.
-  손잡이 위치·팔 자세 작업 때 다룬다.
 
 ## 사람 외형 개선 (2026-11-13)
 
@@ -327,8 +347,8 @@
   전에는 칸 중심만 봐서 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 넓이 −6%, 부력 중심 +25 mm 였습니다.
 - 배터리 x 를 무게중심 = 부력 중심이 되게 맞춥니다 (`Hull.BATTERY_X` 0.223m). 소나는 팀 결정(11/27)으로 무게 0, 자리만.
 - 손잡이 점 (2026-12-04 동경): `Names.BOAT_GRIP_SITE`(`boat_grip`)를 `Robot`이 `Hull.GRIP_POINT_B`에 만듭니다.
-  선미 홈 입구 가운데, 질량·접촉 없는 점입니다. 값은 `hold_mission.BoatHandle`이 붙이던 자리 그대로
-  (선미 홈 입구 가운데, 선체 바닥 위 3cm) → `hold_mission.BoatHandle`은 site 를 만들지 않고 확인만 합니다 (같은 이름을 또 만들면 MuJoCo 이름 중복 오류).
+  질량·접촉 없는 점입니다. 2026-12-07부터 홈 앞끝 가운데·선체 높이 가운데 (0, 0, 0) (그전 선미 홈 입구·바닥 위 3cm,
+  위 튜브 없는 배 구조 절). `hold_mission.BoatHandle`은 site 를 만들지 않고 확인만 합니다 (같은 이름을 또 만들면 MuJoCo 이름 중복 오류).
 - 자리: 선미 정렬 기준점 `TOW_POINT_B` = 홈 앞끝 가운데 **높이 가운데(z 0)**, 추진기 = 선미 5cm 앞·다리 가운데·바닥,
   흡입구 = 선미 0.30m 앞·바닥 아래 6cm, 카메라 = 앞 아치 윗면 위 7cm.
 - 추진기 `MAX_FORWARD/MAX_REVERSE` 100/40 → 78/31.2N (U-Safe 15km/h). 기본 파도 앞뒤·옆에서도 뒤집히지 않고

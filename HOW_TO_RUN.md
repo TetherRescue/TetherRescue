@@ -193,9 +193,11 @@ python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py 
 ```
 
 12/07 팀 결정으로 구명환 발사·줄 연결 구조(옛 `view_launch`·`view_rescue` 전체 시나리오)는 뺐습니다.
-`APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 와
-배 손잡이(`config.Hull.GRIP_POINT_B`, 선미 홈 입구 가운데)를 잡으면 `TOW`로 끌고 가서 `COMPLETE`로 멈춥니다.
-사람은 선 자세로 끌려옵니다. 잡는 동작은 손잡이 한 점 고정(weld, 회전 자유) 근사입니다. 코드는 `sim/world/hold_mission.py`.
+`APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 옵니다.
+배가 홈 입구를 사람 쪽으로 대고 기다리면, 사람은 등을 배 쪽으로 돌려 머리 위로 홈 입구를 잡습니다. 잡은 뒤 2초 동안
+홈 앞끝 가운데 손잡이(`config.Hull.GRIP_POINT_B`)까지 끌려 들어가고, 등을 대고 누운 채(얼굴 위) `TOW`로 끌려가
+`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 그려지는 팔은 아직 옆으로 뻗은 자세입니다.
+코드는 `sim/world/hold_mission.py`.
 `--speed`는 화면 배속이며, 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다.
 
 ## 실패 감지와 물리 중단 (Watchdog)
