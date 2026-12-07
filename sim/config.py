@@ -254,11 +254,12 @@ class Hull:
     TOW_POINT_B = (-_HULL_SIZE["LENGTH"] / 2 + _HULL_SIZE["SLOT_DEPTH"], 0.0, 0.0)
     # 무엇: 사람이 잡는 손잡이 점 위치 [m], 몸체 좌표(FLU). Names.BOAT_GRIP_SITE 가 이 자리에 놓인다.
     #   질량·접촉 없음. None 이면 site 를 만들지 않는다.
-    #   지금 값 = 선미 홈 입구 가운데, 선체 바닥 위 3 cm (2026-12-04 태수 hold_mission.BoatHandle 값 그대로)
-    # 사용: 로봇 build(site 위치), 태수 hold_mission.py
-    # 변경: 2026-12-04 동경 — 위치를 세계 조립(BoatHandle)에서 배 계약으로 옮김. 값은 그대로.
-    #   위치 변경(홈 앞끝 가운데·선체 높이 가운데, 사람이 눕게)은 태수 님과 합의 후 따로 바꾼다
-    GRIP_POINT_B = (-_HULL_SIZE["LENGTH"] / 2, 0.0, -_HULL_SIZE["HEIGHT"] / 2 + 0.03)
+    #   지금 값 = 홈 앞끝 벽에서 7 cm 튀어나온 가운데, 선체 높이 가운데 (x 0.00 = 배 무게중심 근처, 실물 U-Safe 검은 손잡이 자리)
+    # 사용: 로봇 build(site 위치), hold_mission.py (잡기·끌어 들이기. 배가 대는 기준은 홈 입구 가운데)
+    # 변경: 2026-12-04 동경 — 위치를 세계 조립(BoatHandle)에서 배 계약으로 옮김.
+    #       2026-12-07 동경 — 선미 홈 입구·바닥 위 3 cm (−0.48, 0, −0.0975) → 홈 앞끝 가운데 (0.00, 0, 0).
+    #       무게중심 가까이라 사람이 배를 비트는 힘이 작고, 사람이 눕게 끌려 견인이 빨라진다 (12-04 실험 0.40 → 0.96 m/s)
+    GRIP_POINT_B = (-_HULL_SIZE["LENGTH"] / 2 + _HULL_SIZE["SLOT_DEPTH"] - 0.07, 0.0, 0.0)
 
 
 def hull_contains(points_b):

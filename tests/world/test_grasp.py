@@ -117,12 +117,16 @@ def test_releasing_preserves_momentum_and_removes_the_pull():
     np.testing.assert_array_equal(data.qvel, qvel)
     velocity, _ = body_velocity_w(model, data, human.body_id)
     assert np.linalg.norm(velocity) > .05
+    mujoco.mj_subtreeVel(model, data)
+    com_velocity = data.subtree_linvel[human.body_id].copy()
     robot.set_command(1.)          # 놓은 뒤에는 배가 세게 가도 사람 속도는 그대로
     for _ in range(200):
         advance_world(world)
-    new_velocity, _ = body_velocity_w(model, data, human.body_id)
-    # 놓은 뒤 사람은 천천히 돌아 몸 원점 속도가 수치 오차 수준으로만 바뀐다 (측정 3.5e-6 m/s / 0.4 초)
-    np.testing.assert_allclose(new_velocity, velocity, atol=1e-5)
+    # 놓은 뒤 사람에게 걸리는 힘은 없다 (접촉·제약·외력 0). 무게중심 속도는 도는 몸의 적분 오차만큼만 바뀐다:
+    #   2026-12-07 손잡이가 홈 앞끝으로 들어가 잡힌 동안 더 빨리 돌게 되어 2.5e-4 m/s / 0.4 초 (전에는 3.5e-6).
+    #   아직 잡혀 있으면 배 추력 때문에 이보다 훨씬 크게(0.1 m/s 이상) 바뀐다
+    mujoco.mj_subtreeVel(model, data)
+    np.testing.assert_allclose(data.subtree_linvel[human.body_id], com_velocity, atol=1e-3)
     assert not grasp.is_held(data)
 
 
