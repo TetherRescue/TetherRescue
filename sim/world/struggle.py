@@ -95,6 +95,8 @@ class Struggle:
     #   홈 안으로 끌려 들어갈 때 홈 다리에 걸리던 문제). 손이 모이는 시간은 GRIP_PULL_SECONDS.
     # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만)
     HOLD_HAND_GAP = .05
+    # 잡은 뒤 화면 팔을 늘일 수 있는 최대 배수 (MakeHuman 팔이 손잡이에 못 미칠 때만)
+    HOLD_STRETCH = 1.15
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
     ARM_REST = dict(lift=.05, swing=.35, bend=.35)
     LIMBS = ('arm_l', 'arm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
@@ -622,9 +624,16 @@ class Struggle:
                 d_fore = (1 - reach_weight) * d_fore + reach_weight * aim
                 d_fore /= max(np.linalg.norm(d_fore), 1e-9)
             if held_weight > 0:
-                # 잡은 뒤: 두 손을 손 잡기 점에 나란히 모아 손잡이를 쥔다
-                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, np.linalg.norm(elbow - shoulder),
-                                                          np.linalg.norm(wrist - elbow), grip)
+                # 잡은 뒤: 두 손을 손 잡기 점에 나란히 모아 손잡이를 쥔다.
+                #   2026-12-07: 화면 MakeHuman 어깨는 물리 어깨보다 약 11 cm 낮고 팔도 짧아, 머리 위 손잡이에 손이
+                #   18 cm 못 미쳤다. 잡는 동안은 어깨를 물리 어깨 자리까지 올리고(팔을 머리 위로 뻗으면 어깨도 올라간다),
+                #   그래도 모자라면 팔을 HOLD_STRETCH 배까지 늘인다.
+                upper, fore = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
+                g_shoulder = self._arm_points(side, s, lift, swing, bend, physics=True)[0]
+                shoulder = (1 - held_weight) * shoulder + held_weight * g_shoulder
+                need = np.linalg.norm(grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.]) - shoulder) - .06 * s
+                stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
+                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch, grip)
                 elbow = (1 - held_weight) * elbow + held_weight * g_elbow
                 wrist = (1 - held_weight) * wrist + held_weight * g_wrist
                 d_fore = (1 - held_weight) * d_fore + held_weight * g_fore

@@ -6,6 +6,8 @@
 import numpy as np
 import pytest
 
+from sim.world import mh_body
+
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
@@ -70,9 +72,10 @@ def test_drawn_hands_meet_at_the_handle(held):
     for point in struggle.limb_points(data, struggle.intensity(data)):
         hand_tip = point['wrist'] + .06 * s * point['d_fore']
         assert np.linalg.norm(hand_tip - grip) < .1
+        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
-        assert upper == pytest.approx(np.linalg.norm(np.asarray(config.Human.ELBOW_L_B)
-                                                     - np.asarray(config.Human.ARM_L_FROMTO_B[0])) * s, rel=1e-6)
+        rest = mh_body.skeleton(s).lengths['upper_l']
+        assert rest - 1e-6 <= upper <= rest * struggle.HOLD_STRETCH + 1e-6
 
 
 def test_release_restores_arm_contacts(held):

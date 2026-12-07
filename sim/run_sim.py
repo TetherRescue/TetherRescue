@@ -933,8 +933,12 @@ def _scene(setup):
 #   40 m면 가장 가까이 0.4 m, 가장 멀리 4 km.
 VIEW_EXTENT = 40.0
 # 자르기 거리 (stat.extent 배수): 0.04 m ~ 4.8 km. 가장 멀리 물러나도(4 km) 맵 반대편까지 그린다.
+#   MuJoCo 3.17 깊이 버퍼는 4 km 에서도 오차가 없어서(2026-12-07 측정) 가까운 쪽을 이만큼 줄여도 먼 곳이 깜빡이지 않는다.
 VIEW_ZNEAR = 0.001
 VIEW_ZFAR = 120.0
+# 휠 한 칸에 바뀌는 거리 비율. MuJoCo 기본은 한 칸에 거리의 약 6%(1 km 넘으면 1%도 안 됨)라
+#   150 m 에서 0.4 m 까지 휠을 약 100칸 굴려야 했다 (2026-12-07 "줌인이 잘 안 된다"). 20%면 약 33칸.
+ZOOM_STEP = 1.2
 
 
 def _set_view_range(model):
@@ -942,10 +946,41 @@ def _set_view_range(model):
 
     2026-12-07: 창을 연 뒤에 바꾸면 viewer.sync() 가 창이 열릴 때의 값(extent 약 400 m)으로 되돌려서
     줌인이 4 m 에서 멈췄다 (MuJoCo 3.17 에서 확인).
+    그림자 범위·안개 거리도 extent 배수라, 실제 거리(m)는 그대로 두도록 같이 바꾼다 (월미도 그림자가 40 m 밖에서 사라지지 않게).
     """
+    scale = float(model.stat.extent) / VIEW_EXTENT
     model.stat.extent = VIEW_EXTENT
     model.vis.map.znear = VIEW_ZNEAR
     model.vis.map.zfar = VIEW_ZFAR
+    model.vis.map.shadowclip *= scale
+    model.vis.map.fogstart *= scale
+    model.vis.map.fogend *= scale
+
+
+class _WheelZoom:
+    """휠·가운데 드래그 줌을 한 칸에 ZOOM_STEP 배로 바꾼다.
+
+    MuJoCo 뷰어는 휠 한 칸에 거리를 0.18 × extent × ln(1 + 거리 / (3 × extent)) 만큼 바꾼다 (mjv_moveCamera).
+    프레임마다 뷰어가 바꾼 거리를 칸 수로 되돌려, 그 칸 수만큼 ZOOM_STEP 배씩 다시 정한다. 줌 중심은 그대로 화면 가운데(lookat)
+    — 다른 곳으로 다가가려면 그 물체를 두 번 누르면(더블클릭) 중심이 옮겨진다.
+    """
+
+    def __init__(self, cam, extent):
+        self.cam = cam
+        self.extent = float(extent)
+        self.last = float(cam.distance)
+
+    def notch(self, distance):
+        """그 거리에서 MuJoCo 휠 한 칸이 바꾸는 거리 [m]."""
+        return .18 * self.extent * math.log1p(distance / (3 * self.extent))
+
+    def apply(self):
+        distance = float(self.cam.distance)
+        if distance != self.last and self.last > 0:
+            notches = (distance - self.last) / self.notch(self.last)
+            distance = min(max(self.last * ZOOM_STEP ** notches, .01 * self.extent), 100 * self.extent)
+            self.cam.distance = distance
+        self.last = distance
 
 
 def run_viewer(session, root, state):
@@ -1319,6 +1354,7 @@ def _drive_loop(viewer, session, root, state, world, inset, calls):
     viewer.cam.distance = session.distance
     viewer.cam.azimuth = 125
     viewer.cam.elevation = -28
+    zoom = _WheelZoom(viewer.cam, world.model.stat.extent)
     budget = 0.0
     frame = 1 / 60
     dt = world.model.opt.timestep
@@ -1348,6 +1384,8 @@ def _drive_loop(viewer, session, root, state, world, inset, calls):
         if calls.closed:
             return None
         # 물리와 화면 갱신을 나눠 잠가서, 그 사이에 휠·드래그가 들어온다.
+        with viewer.lock():
+            zoom.apply()
         texture = apply_controls(session, state)
         if texture is not None:
             texture_pending = texture
