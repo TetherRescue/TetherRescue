@@ -45,11 +45,14 @@ from sim.robot.rescue_approach import RescueApproach, RescueApproachSettings
 from sim.world.watchdog import FailureCode, InferenceWatchdog, MissionWatchdog, WatchdogSettings
 
 BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot 이 만든다 (config.Hull.GRIP_POINT_B, 2026-12-04)
-# 사람 잡는 점 (몸 좌표 +x 머리 쪽, +z 얼굴 쪽 [m]): 두 손을 머리 위·뒤로 뻗어 쥐는 자리. 머리 중심 x 0.63, 어깨 x 0.5,
-#   팔 길이 약 0.55. 등을 배 쪽으로 돌린 채 잡으므로 뒤(−z)로 0.3 m. 2026-12-07 스크래치 측정 (after_grab='supine',
-#   잔잔한 물, 견인 목표 1.2 m/s): z −0.15 → 머리 수면 위 0.09 m / −0.3 → 0.14 m (견인 1.02 m/s, 배 기울기 4°) /
-#   −0.45 → 잡지 못함. x 1.2 는 잡기 전 선체에 닿음. 머리가 손잡이에 너무 가까우면(x 0.62~0.95) 홈 안쪽 아치에 끼었다 [시험값]
-HOLD_GRIP_B = (1.05, 0., -.3)
+# 사람 잡는 점 (몸 좌표 +x 머리 쪽, +z 얼굴 쪽 [m]): 두 손을 머리 바로 위로 뻗어 쥐는 자리. 머리 중심 x 0.63, 어깨 x 0.5,
+#   팔 길이 약 0.55. x 1.2 는 잡기 전 선체에 닿음. 머리가 손잡이에 너무 가까우면(x 0.62~0.95) 홈 안쪽 아치에 끼었다 [시험값]
+#   z: 2026-12-07 동경 −0.3 (등을 배 쪽으로 돌린 채 잡음) → 가영 −0.15 (배를 보며 헤엄쳐 와 머리 위로 잡고, 잡은 뒤
+#   몸 긴 축으로 굴러 등을 댐: Struggle 'supine'. 잡는 점이 굴리는 축 가까이라 배가 덜 휘둘림). 스크래치 측정 (빈 바다
+#   잔잔, 출발 (8, 3)·(15, 3), 잡고 6초 뒤부터 최저 머리): z −0.3 등 돌림 41.2 s·배 기울기 32° /
+#   z 0 배 보며 38.2 s·11°·머리 수면 위 0.025 m (시험 기준 0.05 미달) / −0.1 0.054 m·22° / −0.15 0.065 m·28~29°
+#   (40.0·42.6 s) / −0.2 0.05~0.07 m·34° [시험값]
+HOLD_GRIP_B = (1.05, 0., -.15)
 
 
 # 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 등을 대고 누워 끌리면 추진기 둘(156 N)로 1.02 m/s 까지 나와
@@ -109,7 +112,8 @@ class HoldSettings:
     pull_seconds: float = 2.
     # 잡은 뒤 사람 자세 (2026-12-07 동경, 가영 님 팔 자세 작업과 함께 정할 것):
     #   'stand' 선 자세 그대로 (12-04 태수 구조) / 'free' 자세를 붙잡지 않음 (끌리며 엎드림) /
-    #   'supine' 배가 가까이 와 기다릴 때(freeze_range) 등을 배 쪽으로 돌리고, 잡은 뒤 자세를 풀어 뒤로 눕게 둠
+    #   'supine' 배를 보며 헤엄쳐 와 머리 위로 잡고, 잡은 뒤 몸 긴 축으로 굴러 등을 대고 눕는다 (2026-12-07 가영:
+    #            예전엔 기다릴 때 등을 배 쪽으로 돌렸음. 아래 측정은 예전 방식 기준)
     #   2026-12-07 스크래치 측정 (홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s, 출발 3곳):
     #     stand  → 선 몸이 홈 안에서 배를 41° 들어 견인 0 m/s
     #     free   → 1.04 m/s, 배 기울기 3° (잡을 때 10°), 그러나 엎드려 얼굴이 물속 (머리 중심 수면 위 0.09 m)
@@ -294,7 +298,7 @@ class HoldMission:
         """잡기와 묶인 발버둥(Struggle)의 잡은 뒤 자세를 HoldSettings.after_grab 으로 정한다.
 
         자세별 동작은 Struggle.AFTER_GRAB 주석 참고 (2026-12-07 동경이 정하고 측정, 가영이 Struggle 선택지로 옮김).
-        supine 은 잡기 대기 중 자리를 고정하면 Struggle.set_waiting(True) 로 등을 배 쪽으로 돌린다."""
+        supine 은 배를 보며 잡고 잡은 뒤 굴러 눕는다 (Struggle). set_waiting 은 잡기 대기 중인지 알리기만 한다."""
         from sim.world.struggle import Struggle
 
         for part in self.world.parts:
@@ -575,7 +579,7 @@ class HoldMission:
                 if self._wait_settings is None:
                     self._wait_settings = self.controller.settings
                 if self._struggle is not None:
-                    self._struggle.set_waiting(not far)   # supine: 자리를 고정하면 등을 배 쪽으로
+                    self._struggle.set_waiting(not far)   # 잡기 대기 중인지 알림 (자세는 안 바꿈)
                 if far:
                     self.controller.settings = self._wait_settings
                 elif self.controller.settings is self._wait_settings:

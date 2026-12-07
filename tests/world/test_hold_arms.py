@@ -1,6 +1,6 @@
 """배 손잡이를 잡은 뒤 사람 팔 (담당: 가영, 2026-12-07 동경 요청).
 
-잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 위·뒤)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
+잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 바로 위)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
 형상은 배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
 """
 import numpy as np
@@ -64,18 +64,30 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
     assert abs(offset[1]) < .15
 
 
-def test_drawn_hands_meet_at_the_handle(held):
+def test_drawn_hands_reach_for_the_handle(held):
+    """화면 두 손은 손 잡기 점으로 뻗는다: 닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
+    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다.
+    그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고 팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
     mission, struggle = held
     data = mission.world.data
     grip = struggle.hold_grip_point()
     s = struggle.human.length_scale
     for point in struggle.limb_points(data, struggle.intensity(data)):
         hand_tip = point['wrist'] + .06 * s * point['d_fore']
-        assert np.linalg.norm(hand_tip - grip) < .1
-        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
+        fore = np.linalg.norm(point['wrist'] - point['elbow'])
+        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
         rest = mh_body.skeleton(s).lengths['upper_l']
         assert rest - 1e-6 <= upper <= rest * struggle.HOLD_STRETCH + 1e-6
+        reach = upper + fore + .06 * s
+        need = np.linalg.norm(grip - point['shoulder'])
+        if need <= reach - .02:
+            assert np.linalg.norm(hand_tip - grip) < .1
+        else:
+            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손 잡기 점 쪽을 가리킨다
+            assert np.linalg.norm(hand_tip - point['shoulder']) == pytest.approx(reach, abs=.03)
+            aim = (grip - point['shoulder']) / need
+            assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
 
 
 def test_release_restores_arm_contacts(held):
@@ -112,19 +124,39 @@ def test_after_grab_defaults_follow_lay_back_and_rejects_unknown_modes():
         struggle.after_grab = 'sit'
 
 
-def test_supine_turns_its_back_only_while_waiting():
-    import math
-
+def test_supine_never_turns_its_back():
+    """2026-12-07 가영: 기다리는 동안에도 등을 돌리지 않는다 (배를 보며 헤엄쳐 와 잡음)."""
     struggle = _struggle(after_grab='supine')
-    data = None   # 잡기(grasp) 없음 → 잡지 않은 상태
-    assert struggle.current_facing(data) == pytest.approx(.3)
+    data = None   # 잡기(grasp) 없음 → 배 방향을 모름 → facing 그대로
     struggle.set_waiting(True)
-    assert struggle.current_facing(data) == pytest.approx(.3 + math.pi)
-    struggle.set_waiting(False)
     assert struggle.current_facing(data) == pytest.approx(.3)
     stand = _struggle(after_grab='stand')
     stand.set_waiting(True)
     assert stand.current_facing(data) == pytest.approx(.3)
+
+
+def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
+    import math
+
+    from sim.world.hold_mission import HoldStage, build_hold_mission
+    from sim.world.struggle import Struggle
+
+    mission = build_hold_mission(start=(8., 3.), tow_distance=10.)
+    data = mission.world.data
+    struggle = next(part for part in mission.world.parts if isinstance(part, Struggle))
+    body = struggle.human.body_id
+    while data.time < 60 and mission.stage != HoldStage.TOW and not mission.failed:
+        mission.step()
+        handle = data.site_xpos[mission.grasp.target_site] - data.xpos[body]
+        if not struggle._held(data) and np.linalg.norm(handle[:2]) > .3:
+            want = math.atan2(handle[1], handle[0])
+            assert abs(math.remainder(struggle.current_facing(data) - want, 2 * math.pi)) < 1e-6
+    assert mission.stage == HoldStage.TOW, mission.readings()
+    grabbed = float(data.time)
+    while data.time < grabbed + 6.:
+        mission.step()
+    face = data.xmat[body].reshape(3, 3)[:, 2]
+    assert face[2] > .8   # 굴러서 얼굴이 하늘
 
 
 def test_hold_mission_hands_its_after_grab_to_the_struggle(held):

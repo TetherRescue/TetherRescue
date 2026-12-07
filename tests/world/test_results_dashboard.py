@@ -73,7 +73,8 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['빈 바다'] + rd.GROUPS['맵']
+    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다']
+    assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
 def test_map_demo_opens_the_team_main_viewer_with_the_same_setup():
@@ -92,3 +93,44 @@ def test_wolmido_scene_records_a_short_run():
     assert short.spec['map'] == 'wolmido'
     assert 4.5 < short.series['time'][-1] <= 5.1
     assert len({len(v) for v in short.series.values()}) == 1
+
+
+def test_demo_button_always_opens_a_map(result, monkeypatch):
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    opened = []
+    monkeypatch.setattr(rd, 'spawn_player', lambda spec, speed=2.: opened.append(spec))
+    try:
+        hanagae = rd.RunResult(spec={**result.spec, 'name': '하나개', 'map': 'hanagae'}, result='COMPLETE',
+                               series=result.series)
+        dashboard = rd.Dashboard(root, [result, hanagae], source='시험')
+        dashboard.play_selected()                  # 처음 고른 줄 = 하나개
+        dashboard.table.selection_set('0')         # 빈 바다 줄을 골라도
+        root.update()
+        dashboard.play_selected()
+        assert [spec.map for spec in opened] == ['hanagae', 'wolmido']
+    finally:
+        root.destroy()
+
+
+def test_dashboard_starts_on_a_map_row(result):
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    try:
+        mapped = rd.RunResult(spec={**result.spec, 'name': '월미도', 'map': 'wolmido'}, result='COMPLETE',
+                              series=result.series)
+        dashboard = rd.Dashboard(root, [result, mapped], source='시험')   # 빈 바다가 먼저 있어도
+        assert dashboard.selected() is mapped
+        assert not hasattr(dashboard, 'group')   # 묶음 고르기 없음, [시나리오 실행] = 전체 (맵 먼저)
+    finally:
+        root.destroy()
