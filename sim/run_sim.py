@@ -37,11 +37,13 @@ WAVE_HEIGHT_ON_HANAGAE = 1.0
 def wave_height_on(map_name):
     """'출렁임'을 고르면 올라가는 파도 높이 [m]. 하나개는 유의파고라 월미도보다 크다."""
     return WAVE_HEIGHT_ON_HANAGAE if map_name == 'hanagae' else WAVE_HEIGHT_ON
-# 배 속도 슬라이더 [m/s]. 최고는 U-Safe 공식 최고 속도 15 km/h (sortie.CRUISE_SPEED, 추진기 힘을 여기에 맞춤).
-#   2026-12-02 동경: 0.2–10 이었는데 4.2 m/s 위로는 추진기가 못 따라가 의미가 없었다. 기본은 최고 속도.
+# 배 속도 슬라이더 [m/s]. 최고 10 m/s (36 km/h) 는 정해진 상한이다 — 임의로 내리지 말 것.
+#   2026-12-02 cc535fa 에서 4.17 m/s 로 내렸던 것을 2026-12-07 태수가 10 m/s 로 되돌림.
+#   지금 추진기(config.Thruster)로는 잔잔한 물 약 4.2 m/s 가 실제 한계라 그 위는 추진기를 다 쓰는 것과 같다.
+#   기본값은 U-Safe 공식 최고 속도 15 km/h (sortie.CRUISE_SPEED).
 BOAT_SPEED_MIN = 0.2
-BOAT_SPEED_MAX = round(CRUISE_SPEED, 2)
-BOAT_SPEED_DEFAULT = BOAT_SPEED_MAX
+BOAT_SPEED_MAX = 10.0
+BOAT_SPEED_DEFAULT = round(CRUISE_SPEED, 2)
 # 재생 배속. 물리 계산이 따라가는 만큼만 빨라진다 (화면에 실제 배속을 같이 표시).
 PLAY_SPEEDS = (1, 2, 4, 8)
 # 오른쪽 아래 카메라 화면 (하나만 보인다): (state 값, 버튼 글자, 설명)
@@ -60,7 +62,7 @@ class SceneSetup:
     waves: bool = False
     tide: str = 'high'
     weather: str = 'clear'
-    skip_launch: bool = False
+    skip_launch: bool = True   # 기본은 출항 연출 생략 (2026-12-07)
 
     def __post_init__(self):
         if self.map not in MAPS:
@@ -82,8 +84,9 @@ def main():
                         help='파도 켜고 시작 (철썩 시험의 --sea three: 너울·풍랑·잔물결)')
     parser.add_argument('--tide', choices=TIDES, default='high', help='월미도 물때')
     parser.add_argument('--weather', choices=WEATHERS, default='clear', help='월미도 날씨')
-    parser.add_argument('--skip-launch', action='store_true',
-                        help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작')
+    parser.add_argument('--skip-launch', action=argparse.BooleanOptionalAction, default=True,
+                        help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작 (기본). '
+                             '연출을 보려면 --no-skip-launch')
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
@@ -802,7 +805,8 @@ def _build_panel(root, state):
     slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s (최고 {BOAT_SPEED_MAX * 3.6:.0f} km/h)', 'boat_speed',
            BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.01,
            '배가 사람 쪽으로 가는 최고 속도입니다(월미도는 견인 속도). 바로 반영되고, 창을 다시 열지 않습니다. '
-           '오른쪽 끝이 U-Safe 최고 속도 15 km/h이고, 암초를 돌아갈 때도 이 속도를 유지합니다.')
+           '기본값이 U-Safe 최고 속도 15 km/h이고, 암초를 돌아갈 때도 이 속도를 유지합니다. '
+           '지금 추진기로는 약 4.2 m/s 위로 더 빨라지지 않습니다.')
     play_row = tk.Frame(root, bg='#efeae2')
     play_caption = tk.Label(play_row, text='재생 배속', anchor='w', bg='#efeae2')
     play_caption.pack(fill='x', padx=12, pady=(8, 2))
@@ -924,12 +928,33 @@ def _scene(setup):
     return replace(setup, waves=False)
 
 
+# 마우스 줌 범위. MuJoCo 휠 줌은 거리를 맵 크기(stat.extent)의 0.01~100배로 자른다.
+#   하나개 맵은 약 400 m라 그대로면 4 m보다 가까이 못 가고, 너무 줄이면 드래그가 거의 안 움직인다.
+#   40 m면 가장 가까이 0.4 m, 가장 멀리 4 km.
+VIEW_EXTENT = 40.0
+# 자르기 거리 (stat.extent 배수): 0.04 m ~ 4.8 km. 가장 멀리 물러나도(4 km) 맵 반대편까지 그린다.
+VIEW_ZNEAR = 0.001
+VIEW_ZFAR = 120.0
+
+
+def _set_view_range(model):
+    """줌·자르기 범위. 반드시 launch_passive 전에 부른다.
+
+    2026-12-07: 창을 연 뒤에 바꾸면 viewer.sync() 가 창이 열릴 때의 값(extent 약 400 m)으로 되돌려서
+    줌인이 4 m 에서 멈췄다 (MuJoCo 3.17 에서 확인).
+    """
+    model.stat.extent = VIEW_EXTENT
+    model.vis.map.znear = VIEW_ZNEAR
+    model.vis.map.zfar = VIEW_ZFAR
+
+
 def run_viewer(session, root, state):
     """시뮬레이션 창. 설정이 바뀌면 그 설정을, 창을 닫으면 None을 돌려준다."""
     import mujoco
     import mujoco.viewer
 
     world = session.world
+    _set_view_range(world.model)
     try:
         with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
             state['viewer'] = viewer
@@ -1287,12 +1312,6 @@ def _drive_loop(viewer, session, root, state, world, inset, calls):
     viewer.cam.distance = session.distance
     viewer.cam.azimuth = 125
     viewer.cam.elevation = -28
-    # 휠 줌 한계는 맵 크기(stat.extent)의 0.01~100배다. 하나개 맵은 약 400 m라
-    # 기본값이면 4 m보다 가까이 못 가고, 너무 줄이면 드래그가 거의 안 움직인다.
-    # 40 m면 가장 가까이 0.4 m, 가장 멀리 4 km.
-    world.model.stat.extent = 40.0
-    world.model.vis.map.znear = 0.001
-    world.model.vis.map.zfar = 100.0
     budget = 0.0
     frame = 1 / 60
     dt = world.model.opt.timestep
