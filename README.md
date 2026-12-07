@@ -25,7 +25,7 @@
 | --- | --- | --- | --- |
 | 물 | 미현 · 채연 | `sim/water/` (water, buoyancy) | `tests/water/` |
 | 로봇 | 동경 | `sim/robot/` (robot, phase_manager, rescue_approach) | `tests/robot/` |
-| 세계 조립 | 가영 · 태수 | `sim/world/` (world, human, lifebuoy, tether, grasp, wear, scenarios, rope_visual, rescue_mission, watchdog, view_*) | `tests/world/` |
+| 세계 조립 | 가영 · 태수 | `sim/world/` (world, human, grasp, struggle, hold_mission, contact, watchdog, view_*) | `tests/world/` |
 | 공통 계약 | 전원 | `sim/config.py` `sim/forces.py` `sim/frames.py` | `tests/` 바로 아래 (smoke, forces, frames, integration, bench_speed) |
 
 ```
