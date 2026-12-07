@@ -1081,10 +1081,13 @@ def test_bottom_friction_opposes_sliding_with_hand_value():
 
 
 def test_bottom_friction_stays_when_boat_lifts():
-    # 핵심 회귀 시험: 배를 1.2 cm 들어 올려 잠긴 부피가 줄어도, 바닥이 닿아 있는 한 마찰은 그대로.
+    # 핵심 회귀 시험: 배를 들어 올려 잠긴 부피가 줄어도, 바닥이 닿아 있는 한 마찰은 그대로.
     #   (DRAG_CD 2차 저항은 잠긴 비율만큼 줄어 떠오르면 0 으로 간다 → 그것만으로는 저항이 사라졌음)
+    # 들어 올리는 높이 = 흘수의 60 % (2026-12-07, 미현). 전에는 1.2 cm 고정이라 tube(흘수 1.9 cm)에만 맞았고,
+    #   no_tube(흘수 3.1 cm)는 잠긴 부피가 61 % 남아 아래 60 % 조건에 걸렸다. 비율로 들면 배와 상관없이 약 40 % 남는다.
+    #   0.6 이면 남는 깊이(tube 0.77 cm, no_tube 1.24 cm)가 젖은 바닥 기준 PLANING_WET_DEPTH(0.5 cm)보다 깊다.
     rest, _, _, vol_rest = _friction()
-    lifted, _, _, vol_lifted = _friction(lift=0.012)
+    lifted, _, _, vol_lifted = _friction(lift=0.6 * config.Expect.DRAFT)
     assert vol_lifted < 0.6 * vol_rest
     assert lifted[0] == pytest.approx(rest[0], rel=1e-9)
 
