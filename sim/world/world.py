@@ -108,12 +108,10 @@ def build_world(*, parts=None, timestep=None, gravity=None, integrator=None):
     if parts is None:
         from sim.water.water import Water
         from sim.robot.robot import Robot
-        from sim.world.tether import Tether
         from sim.world.human import Human
-        from sim.world.lifebuoy import Lifebuoy
 
-        # 실제 로봇 연결점·연결 시점 합의 전에는 기본 세계에 줄을 생성하지 않는다.
-        parts = (Water(), Robot(), Human(), Lifebuoy(), Tether(enabled=False))
+        # 2026-12-07 튜브 정리: 기본 세계에서 구명환·줄을 뺐다 (물·배·사람)
+        parts = (Water(), Robot(), Human())
     parts = tuple(parts)
     _connect_surface(parts)
     for part in parts:

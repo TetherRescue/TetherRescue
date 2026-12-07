@@ -49,9 +49,13 @@ class Names:
     # 사용: Hull.OUTBOARD_SEPARATE = True 일 때만 (선외기를 별도 부품으로 둘 때).
     #       2026-11-12 회의에서 False 로 정해서 지금은 쓰지 않음 (이름 자리만 남겨 둠)
     OUTBOARD_BODY = "outboard"
-    # 무엇: 줄(tether)을 배에 묶는 점. PoC 에서는 선미(배 뒤쪽).
-    # 사용: 가영 tether.py — 줄의 한쪽 끝을 이 점에 연결
+    # 무엇: 선미 기준점 (예전 줄 묶는 점, 홈 앞끝 가운데). 위치는 Hull.TOW_POINT_B
+    # 사용: rescue_approach — 선미 정렬 기준 (잡기 구조는 BOAT_GRIP_SITE 로 바꿔 씀)
     TOW_POINT_SITE = "tow_point"
+    # 무엇: 사람이 직접 잡는 배 손잡이 점 (튜브 없는 배 no_tube 구조에서 씀). 위치는 Hull.GRIP_POINT_B
+    # 사용: 로봇 build(site 생성), 태수 hold_mission.py(잡기·후진 기준점)
+    # 변경: 2026-12-04 동경 — hold_mission.BoatHandle 이 세계 조립 때 붙이던 같은 이름의 site 를 배(로봇) 쪽으로 옮김
+    BOAT_GRIP_SITE = "boat_grip"
     # 무엇: 앞을 보는 듀얼 카메라(일반 + 열화상)의 이름표 (MuJoCo camera). 선수 윗면에 붙는다.
     # 사용: 로봇 build(카메라 생성), 비전(영상 읽기). 열화상은 Sensors.THERMAL_ENABLED 로 켬
     CAMERA_BOW = "cam_bow"
@@ -74,25 +78,17 @@ class Names:
     HUMAN_LEG_R_GEOM = "human_leg_r"
     HUMAN_GRIP_L_SITE = "human_grip_l"
     HUMAN_GRIP_R_SITE = "human_grip_r"
-    LIFEBUOY_GRIP_L_SITE = "lifebuoy_grip_l"
-    LIFEBUOY_GRIP_R_SITE = "lifebuoy_grip_r"
-    HUMAN_RING_GRASP_EQ = "human_ring_grasp"
-    # 착용 weld 이름. 손으로 잡은 뒤 스스로 착용(SelfWear)할 때 켜진다. 동경 launcher.py도 "착용 weld가 없는지" 검사할 때 쓴다.
-    HUMAN_RING_WORN_EQ = "human_ring_worn"
+    # 손 ↔ 잡을 곳(배 손잡이) 잡기 weld (grasp.HumanGrasp). 2026-12-07 이름 human_ring_grasp → human_grasp
+    HUMAN_GRASP_EQ = "human_grasp"
     HUMAN_ARM_BODY_PREFIX = "human_arm_body"
     HUMAN_ARM_JOINT_PREFIX = "human_arm_joint"
     HUMAN_ARM_ACTUATOR_PREFIX = "human_arm_drive"
-    TEST_TOW_BODY = "test_tow_driver"
-    HUMAN_TOW_SITE = "human_tow_point"    # 이전 초안의 예약 이름. 실제 로프는 구명환에 연결
-    TETHER_TENDON = "tow_tendon"          # 배와 구명환을 연결할 tendon
     WOLMIDO_PREFIX = "wolmido"            # 월미도 맵 형상 이름 앞부분 (가영)
     WOLMIDO_WALL_GEOM = "wolmido_wall"
     WOLMIDO_RIPRAP_GEOM = "wolmido_riprap"
-    LAUNCHER_MOUNT_EQ = "launcher_mount"  # 발사 전 구명환을 배 발사대에 고정하는 weld (로봇 launcher.py)
+    # 구명환 몸체 이름. 2026-12-07 튜브 정리로 구명환은 없어졌고, 물(water.py)의 구명환 저항 분기가 아직 읽는다
+    #   → 미현 님 확인 후 LifebuoyWater 와 같이 지운다
     LIFEBUOY_BODY = "lifebuoy"
-    LIFEBUOY_FREE = "lifebuoy_free"       # 구명환 단독 시험 때만 사용하는 자유 관절
-    LIFEBUOY_GEOM_PREFIX = "lifebuoy_segment"
-    LIFEBUOY_TOW_SITE = "lifebuoy_tow_point"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -155,25 +151,12 @@ def _mass_properties(shell_mass, shell_size, parts, shell_center=(0.0, 0.0, 0.0)
 # 변경: 2026-11-19 동경 — 직육면체 → A형 (구명환을 싣는 홈 + 가운데 카메라). 실험 근거는 PR 설명.
 # 변경: 2026-11-30 동경 — U-Safe(말발굽 무인 구명 부이, usaferescue.com: 960 × 780 × 255 mm, 13.7 kg, 15 km/h)
 #   크기 기준 배 2종. 기술은 EMILY, 모양·크기는 U-Safe. 목격자가 들고 던질 수 있게 가볍게.
-#   "tube"    = 구명환 있는 배 (기본). 구명환(바깥지름 0.8 m)을 홈 안 높이 가운데에 눕혀 싣고 쏜다 → 뒤집혀도 같음.
-#               홈 0.87 m(환 0.8 + 양쪽 3.5 cm)가 필요해 U-Safe 보다 큼: 1.15 × 1.16 × 0.19 m
-#   "no_tube" = 구명환 없는 배. U-Safe 크기 그대로 0.96 × 0.78 × 0.255 m, 사람이 배를 직접 잡는다 (윈치·발사대 없음)
-#   고르기: 환경변수 TETHER_ROBOT=tube|no_tube (import 때 한 번 읽음). 발사 구조 시나리오는 tube 만.
+#   구명환 없는 배: U-Safe 크기 그대로 0.96 × 0.78 × 0.255 m, 사람이 배를 직접 잡는다 (윈치·발사대 없음).
 #   다리 폭·홈 깊이는 공식 스펙에 없어 사진에서 잰 어림값. 부품 무게는 전부 추정값 (실측 아님)
-ROBOT_VARIANTS = ("tube", "no_tube")
-ROBOT_VARIANT = __import__("os").environ.get("TETHER_ROBOT", "tube")
-if ROBOT_VARIANT not in ROBOT_VARIANTS:
-    raise ValueError(f"TETHER_ROBOT 은 {ROBOT_VARIANTS} 중 하나 (지금 {ROBOT_VARIANT!r})")
-_HULL_VARIANT = {
-    # 길이, 폭, 높이, 홈 폭, 홈 깊이, 안쪽 반원 깊이, 껍데기 무게
-    # tube 높이 0.19 m: 환 두께 0.15 + 위아래 2 cm. 0.255 면 12 kg 으로는 흘수가 높이의 10% 미만 (너무 얕음)
-    # tube 폭 1.16 = 홈 0.87(환 0.8 + 양쪽 3.5 cm) + 다리 0.145 × 2. 다리 폭 = 폭/8 이라 물 복셀 칸(폭 8칸)과 맞아
-    #   수면 넓이 오차 0.2 % (폭 1.10·다리 0.12 이면 칸보다 좁아 4.5 % 크게 잡힘)
-    "tube":    dict(LENGTH=1.15, BEAM=1.16, HEIGHT=0.19, SLOT_WIDTH=0.87, SLOT_DEPTH=0.835,
-                    U_INNER_ARCH_DEPTH=0.435, SHELL_MASS=5.0),
-    "no_tube": dict(LENGTH=0.96, BEAM=0.78, HEIGHT=0.255, SLOT_WIDTH=0.50, SLOT_DEPTH=0.55,
-                    U_INNER_ARCH_DEPTH=0.25, SHELL_MASS=5.0),
-}[ROBOT_VARIANT]
+# 변경: 2026-12-07 동경 — 팀 결정으로 구명환 있는 배(tube, 1.15 × 1.16 × 0.19 m)와 배 종류 선택(TETHER_ROBOT)을 뺐다.
+#   배는 이 한 종류 (예전 이름 no_tube)
+_HULL_SIZE = dict(LENGTH=0.96, BEAM=0.78, HEIGHT=0.255, SLOT_WIDTH=0.50, SLOT_DEPTH=0.55,
+                  U_INNER_ARCH_DEPTH=0.25, SHELL_MASS=5.0)
 
 
 class Hull:
@@ -184,10 +167,10 @@ class Hull:
     #       길이 1.5 m = 홈 깊이 0.9 + 연결부 0.3 + 뱃머리 0.3.
     #       다리를 0.3 → 0.15 m, 길이를 1.7 → 1.5 m 로 줄인 이유: 넓으면 같은 무게에 흘수가 1.4 cm 로 얕아져
     #       노즐(바닥)이 파도에 물 밖으로 나옴. 이 치수면 흘수 약 2.2 cm (직육면체 때 2.5 cm)
-    #   2026-11-30 부터 값은 위 _HULL_VARIANT (U-Safe 크기 2종). 아래 이유는 A형(1.5 × 1.2 × 0.2) 때 기록
-    LENGTH = _HULL_VARIANT["LENGTH"]
-    BEAM = _HULL_VARIANT["BEAM"]
-    HEIGHT = _HULL_VARIANT["HEIGHT"]
+    #   2026-11-30 부터 값은 위 _HULL_SIZE (U-Safe 크기). 아래 이유는 A형(1.5 × 1.2 × 0.2) 때 기록
+    LENGTH = _HULL_SIZE["LENGTH"]
+    BEAM = _HULL_SIZE["BEAM"]
+    HEIGHT = _HULL_SIZE["HEIGHT"]
     # 무엇: 선체 모양. "u_safe" = 말발굽(지금), "a_frame" = A형(11/19~11/30), "box" = 상자 전체 (손 계산 시험용)
     #
     #   위에서 본 모양 (x 앞 = 위쪽, 단위 m)
@@ -215,21 +198,21 @@ class Hull:
     #       x=-0.75     └─┘      └─┘
     #   곡선은 꺾은선(U_ARCH_SAMPLES 점)으로 근사한다. 물·충돌·겉모습이 같은 꺾은선(hull_u_pairs)을 쓴다
     SHAPE = "u_safe"
-    SLOT_DEPTH = _HULL_VARIANT["SLOT_DEPTH"]    # 홈 깊이 [m] (선미부터 앞으로. A형 0.9)
-    SLOT_WIDTH = _HULL_VARIANT["SLOT_WIDTH"]    # 홈 폭 [m] (A형 0.9)
+    SLOT_DEPTH = _HULL_SIZE["SLOT_DEPTH"]    # 홈 깊이 [m] (선미부터 앞으로. A형 0.9)
+    SLOT_WIDTH = _HULL_SIZE["SLOT_WIDTH"]    # 홈 폭 [m] (A형 0.9)
     BOW_START_X = 0.45          # 뱃머리가 좁아지기 시작하는 x [m]
     BOW_TIP_HALF_BEAM = 0.2     # 뱃머리 끝 반폭 [m]
     # u_safe: 홈 안쪽 반원 깊이 [m] (= 홈 반폭이면 반원), 바깥·안쪽 아치를 나누는 점 수
-    U_INNER_ARCH_DEPTH = _HULL_VARIANT["U_INNER_ARCH_DEPTH"]
+    U_INNER_ARCH_DEPTH = _HULL_SIZE["U_INNER_ARCH_DEPTH"]
     # 다리 가운데 y [m] (워터젯·흡입구가 놓이는 곳)
-    LEG_Y = (_HULL_VARIANT["BEAM"] + _HULL_VARIANT["SLOT_WIDTH"]) / 4
+    LEG_Y = (_HULL_SIZE["BEAM"] + _HULL_SIZE["SLOT_WIDTH"]) / 4
     U_ARCH_SAMPLES = 25
     # 무엇: 연결부 가운데 구멍(문풀) (x 시작, x 끝, 반폭) [m]. None = 없음
     # 이유: 실험 때는 A 글자처럼 구멍을 뚫었지만 연결부가 0.3 m 라 부품 자리가 없어져서 뺌
     MOON_POOL = None
     # 무엇: 선체 껍데기(복합재 + 폼) 무게 [kg]. 관성 계산에서는 상자 전체에 고르게 퍼져 있다고 봄 (근사)
     # 이유: 추정값. EMILY 전체 11.8 kg 에서 추진기·배터리를 뺀 크기를 폭에 맞춰 키움 (실측 아님)
-    SHELL_MASS = _HULL_VARIANT["SHELL_MASS"]   # A형 8.0 kg. U-Safe 크기는 면적에 맞춰 줄임 (추정)
+    SHELL_MASS = _HULL_SIZE["SHELL_MASS"]   # A형 8.0 kg. U-Safe 크기는 면적에 맞춰 줄임 (추정)
     # 무엇: 배에 싣는 부품 = 이름: (무게 kg, 위치 (x, y, z) m). 몸체 좌표(FLU), 원점 = 상자 중심
     #   상자 범위: x ±0.75, y ±0.6, z ±0.1 (바닥 −0.1, 윗면 +0.1). 다리 가운데 y = ±0.525
     # 사용: 아래 MASS·COM·INERTIA 계산, Sensors 위치. 로봇 build 는 부품을 따로 만들지 않고 합친 값만 넣음
@@ -239,29 +222,16 @@ class Hull:
     # 2026-11-30: U-Safe 크기 2종. x 는 선미(−LENGTH/2)·홈 앞끝 기준으로 잡아 크기가 바뀌어도 자리가 따라감.
     #   소나는 팀 결정(11/27, 소나·열화상 안 씀)으로 무게 0, 자리(site)만 남김. 카메라는 일반 카메라 하나.
     #   배터리 x 는 무게중심이 부력 중심(WATERPLANE_CENTER_X)에 오도록 맞춘 값
-    BATTERY_X_TUBE = 0.415     # 무게중심 x = 부력 중심 x 가 되도록 맞춘 값 (tube)
-    BATTERY_X_NO_TUBE = 0.223  # (no_tube). 0.266 → 0.223 (2026-12-01): 미현 부분 복셀로 부력 중심 0.094 → 0.069
+    BATTERY_X = 0.223  # 무게중심 x = 부력 중심 x. 0.266 → 0.223 (2026-12-01): 미현 부분 복셀로 부력 중심 0.094 → 0.069
     PARTS = {
-        "tube": {
-            "battery_l":   (1.3, (BATTERY_X_TUBE, 0.25, -0.07)),   # 배터리 둘로 나눠 앞 아치 바닥 좌우
-            "battery_r":   (1.3, (BATTERY_X_TUBE, -0.25, -0.07)),
-            "jet_l":       (1.0, (-0.425, LEG_Y, -0.07)),  # 워터젯 (다리 끝)
-            "jet_r":       (1.0, (-0.425, -LEG_Y, -0.07)),
-            "electronics": (0.8, (0.33, 0.0, -0.05)),      # 통신·GPS·IMU. 앞 아치 가운데
-            "winch":       (1.2, (0.30, 0.0, 0.03)),       # 줄 감는 장치. 줄 묶는 점(홈 앞끝) 바로 앞
-            "sonar":       (0.0, (0.45, 0.0, -0.09)),      # 자리만 (무게 0)
-            "camera":      (0.4, (0.40, 0.0, 0.17)),       # 일반 카메라. 앞 아치 윗면 위 7 cm
-        },
-        "no_tube": {
-            "battery_l":   (2.5, (BATTERY_X_NO_TUBE, 0.15, -0.09)),   # U-Safe 13.7 kg 에 맞춤 (큰 배터리)
-            "battery_r":   (2.5, (BATTERY_X_NO_TUBE, -0.15, -0.09)),
-            "jet_l":       (1.2, (-0.33, LEG_Y, -0.09)),
-            "jet_r":       (1.2, (-0.33, -LEG_Y, -0.09)),
-            "electronics": (0.9, (0.20, 0.0, -0.05)),
-            "sonar":       (0.0, (0.30, 0.0, -0.11)),
-            "camera":      (0.4, (0.25, 0.0, 0.1975)),
-        },
-    }[ROBOT_VARIANT]
+        "battery_l":   (2.5, (BATTERY_X, 0.15, -0.09)),   # U-Safe 13.7 kg 에 맞춤 (큰 배터리, 앞 아치 바닥 좌우)
+        "battery_r":   (2.5, (BATTERY_X, -0.15, -0.09)),
+        "jet_l":       (1.2, (-0.33, LEG_Y, -0.09)),      # 워터젯 (다리 끝)
+        "jet_r":       (1.2, (-0.33, -LEG_Y, -0.09)),
+        "electronics": (0.9, (0.20, 0.0, -0.05)),         # 통신·GPS·IMU
+        "sonar":       (0.0, (0.30, 0.0, -0.11)),         # 자리만 (무게 0)
+        "camera":      (0.4, (0.25, 0.0, 0.1975)),        # 일반 카메라
+    }
     # 무엇: 배 전체 무게 [kg], 무게중심 (몸체 좌표) [m], 관성 = 돌리기 어려운 정도 [kg·m²]
     #   관성 순서 (롤 좌우 기울기, 피치 앞뒤 기울기, 요 방향 돌기). 소유자 = 로봇. 물은 질량을 건드리지 않는다.
     # 사용: 로봇(xml inertial), 물(흘수·감쇠 — 단 물은 MuJoCo 모델에서 직접 읽음)
@@ -278,12 +248,18 @@ class Hull:
     OUTBOARD_SEPARATE = False
     # 무엇: 선외기 1대(또는 전체) 무게 [kg]. OUTBOARD_SEPARATE = True 일 때만 사용 (지금은 안 씀)
     OUTBOARD_MASS = None
-    # 무엇: 줄(tether)을 묶는 점 위치 [m], 몸체 좌표(FLU). Names.TOW_POINT_SITE 가 이 자리에 놓인다.
-    #   x +0.15 = 홈 앞끝(연결부 뒷면) 가운데, z +0.1 = 선체 윗면 (물 밖이라 줄이 워터젯에 빨려 들어가지 않음)
-    # 사용: 로봇 build(site 위치), 가영 tether.py(줄 한쪽 끝)
-    # 이유: 구명환이 홈 가운데를 지나 뒤로 끌려 나가도록 홈 앞끝 가운데에 묶음 (양쪽 다리에 줄이 걸리지 않음)
-    #   2026-11-30: 홈 앞끝 가운데, 높이 가운데(z 0) → 뒤집혀도 같은 자리 (A형 때 (0.15, 0, 0.1) 윗면)
-    TOW_POINT_B = (-_HULL_VARIANT["LENGTH"] / 2 + _HULL_VARIANT["SLOT_DEPTH"], 0.0, 0.0)
+    # 무엇: 선미 기준점 위치 [m], 몸체 좌표(FLU) = 홈 앞끝 가운데, 높이 가운데. Names.TOW_POINT_SITE 가 이 자리에 놓인다.
+    # 사용: 로봇 build(site 위치), rescue_approach(선미 정렬 기준)
+    # 이유: 예전 줄 묶는 점 (2026-12-07 줄·구명환 삭제). 이름·자리는 접근 기준으로 그대로 둔다
+    TOW_POINT_B = (-_HULL_SIZE["LENGTH"] / 2 + _HULL_SIZE["SLOT_DEPTH"], 0.0, 0.0)
+    # 무엇: 사람이 잡는 손잡이 점 위치 [m], 몸체 좌표(FLU). Names.BOAT_GRIP_SITE 가 이 자리에 놓인다.
+    #   질량·접촉 없음. None 이면 site 를 만들지 않는다.
+    #   지금 값 = 홈 앞끝 벽에서 7 cm 튀어나온 가운데, 선체 높이 가운데 (x 0.00 = 배 무게중심 근처, 실물 U-Safe 검은 손잡이 자리)
+    # 사용: 로봇 build(site 위치), hold_mission.py (잡기·끌어 들이기. 배가 대는 기준은 홈 입구 가운데)
+    # 변경: 2026-12-04 동경 — 위치를 세계 조립(BoatHandle)에서 배 계약으로 옮김.
+    #       2026-12-07 동경 — 선미 홈 입구·바닥 위 3 cm (−0.48, 0, −0.0975) → 홈 앞끝 가운데 (0.00, 0, 0).
+    #       무게중심 가까이라 사람이 배를 비트는 힘이 작고, 사람이 눕게 끌려 견인이 빨라진다 (12-04 실험 0.40 → 0.96 m/s)
+    GRIP_POINT_B = (-_HULL_SIZE["LENGTH"] / 2 + _HULL_SIZE["SLOT_DEPTH"] - 0.07, 0.0, 0.0)
 
 
 def hull_contains(points_b):
@@ -772,6 +748,9 @@ Hull.MASS, Hull.COM, Hull.INERTIA = _mass_properties(
 class RescueWater:
     VOXEL_SIZE = 0.04  # m; 부력 형상 샘플 간격
     DRAG_LINEAR = (30.0, 40.0, 120.0)  # N·s/m, 사람 로컬 축
+    # 2차 저항 Cd. 2026-12-04(미현)부터 몸체 상자 면적이 아니라 복셀 그림자 넓이(water 의 projected_areas)에 곱한다.
+    #   팔 벌린 기본 사람: 상자 대비 실제 면적 x 0.39 · y 0.68 · z 0.21 → 같은 Cd 여도 저항이 그만큼 줄었다.
+    #   (이전 상자 면적 기준 1.7 m/s 머리 방향 약 490 N → 약 220 N, 선형 항 51 N 포함)
     DRAG_CD = (0.8, 1.0, 1.0)
     ROT_DRAG_LINEAR = (15.0, 20.0, 15.0)  # N·m·s/rad
     ROT_DRAG_QUAD = (2.0, 2.0, 2.0)
@@ -788,14 +767,12 @@ class RescueWater:
 
 # 구명환 전용 물 계수 (2026-12-04, 미현). 전에는 사람 값(RescueWater)을 그대로 썼다.
 #   몸체 축: x = 고리 면에 수직 (환의 축), y·z = 고리 면 안. 물에 누우면 x 가 위아래.
-#   water.drag_coefficients 는 "몸체 상자 면적 × Cd" 로 계산한다. 환은 가운데가 비어 있어서
-#   x 방향 실제 넓이 = π(0.40² − 0.25²) ≈ 0.31 m² 가 상자 넓이 0.83² ≈ 0.69 m² 의 약 45 %.
-#   → DRAG_CD 에는 (실제 Cd × 실제 넓이 ÷ 상자 넓이) 를 넣는다.
+#   2차 저항 면적은 복셀 그림자 넓이(water 의 projected_areas)라서 가운데 빈 곳이 이미 빠진다
+#   (x: 상자 0.69 m² → 실제 0.29 m²). → DRAG_CD 에는 문헌 Cd 를 그대로 넣는다.
 class LifebuoyWater:
-    # x: 고리 면을 정면으로 미는 방향. 얇은 고리 Cd 약 1.2 (Hoerner, "Fluid-Dynamic Drag" 1965, 3장) × 0.45 ≈ 0.55
-    # y·z: 고리 면을 따라 움직이는 방향. 앞에서 본 넓이 = 바깥지름 × 튜브 굵기 ≈ 상자 넓이,
-    #      원기둥 가로 흐름 Cd 약 1.0                                                     [미현 / 문헌 근사]
-    DRAG_CD = (0.55, 1.0, 1.0)
+    # x: 고리 면을 정면으로 미는 방향. 얇은 고리 Cd 약 1.2 (Hoerner, "Fluid-Dynamic Drag" 1965, 3장)
+    # y·z: 고리 면을 따라 움직이는 방향. 원기둥 가로 흐름 Cd 약 1.0                      [미현 / 문헌 근사]
+    DRAG_CD = (1.2, 1.0, 1.0)
     # 느린 속도에서 멈추게 하는 선형 항 [N·s/m]. 2차 항은 속도² 라 느리면 거의 0 이 되기 때문.
     #   잠긴 물 질량이 사람의 약 절반(36 kg vs 74 kg)이라 사람 값의 절반 수준, 면에 수직(x)이 가장 큼.  [미현 / 가정값]
     DRAG_LINEAR = (20.0, 10.0, 10.0)
@@ -981,123 +958,6 @@ class Human:
     LEG_SEGMENT_FRACTIONS = (0.713, 0.218, 0.069)
     # 이전 직접 연결 초안의 예약 항목. 실제 로프는 구명환에 연결하므로 사용하지 않는다.
     TOW_POINT_B = None
-
-
-# 구명환 — 가영의 형상·연결 시험용 가정값. 실제 제품 사양·부력 검증값이 아니다.
-class Lifebuoy:
-    # 원형 중심선 반지름과 튜브 반지름 [m]. 바깥 지름 약 0.8m, 안쪽 약 0.5m.
-    # 실제 형상은 정다각형의 변을 캡슐로 둘러 근사하므로 안쪽 폭은 조금 작아진다.
-    CENTERLINE_RADIUS = 0.325
-    TUBE_RADIUS = 0.075
-    SEGMENTS = 12
-    # 손이 환의 가까운 테두리를 잡는 시험용 site. 로프 site와 별개다.
-    GRIP_L_POINT_B = (-TUBE_RADIUS, -CENTERLINE_RADIUS, 0.)
-    GRIP_R_POINT_B = (-TUBE_RADIUS, CENTERLINE_RADIUS, 0.)
-    # 근거(2026-11-16 조사): IMO LSA Code 2.1.1 구명환 — 바깥 지름 ≤800mm, 안 지름 ≥400mm, 질량 ≥2.5kg
-    #   (자동 발연신호·등 연결용은 ≥4kg), 민물에서 철 14.5kg을 24시간 지지.
-    #   현재 바깥 0.8m(상한과 같음)·안 약 0.478m(다각형 근사)는 범위 안.
-    # 전체 질량 [kg]. 캡슐 12개에 나눠 주며 12배로 증가시키지 않는다.
-    # 2026-11-16 가영: 2.0 → 2.5kg (LSA Code 최소 질량). 사람 70kg + 환 2.5kg = 72.5kg.
-    MASS = 2.5
-    # 2026-11-19 가영: 처음부터 몸에 끼운 상태(Lifebuoy(attached=True))로는 시작하지 않는다.
-    # 2026-11-23 가영 정정: 손으로 잡은 뒤 사람이 스스로 착용하는 흐름(wear.py SelfWear)은 유지한다.
-    #   착용이 끝나면 SelfWear가 착용 weld(Names.HUMAN_RING_WORN_EQ)를 켠다.
-    INDEPENDENT_POSITION_W = (1.2, 0.0, 1.0)  # 독립 시험의 정면 전달 위치
-    # 착용 목표 위치: 사람 좌표에서 머리 쪽(+x)으로 0.35m인 상체 부근 (SelfWear·WearApproachFixture가 씀).
-    # 환은 사람의 x축에 수직인 yz 평면에 놓여 상자 몸통을 둘러싼다.
-    POSITION_IN_HUMAN_B = (0.35, 0.0, 0.0)
-    # 환 로컬 좌표의 로프 연결점 [m]. 현재는 환 표면의 시험 위치이며 정확한 묶음 위치는 조정 대상.
-    # 배를 +x 방향에 둔 시험을 가정: +x 쪽 튜브 표면, y가 양수인 테두리.
-    TOW_POINT_B = (TUBE_RADIUS, CENTERLINE_RADIUS, 0.0)
-
-
-# ─────────────────────────────────────────────────────────────
-# 9-1. 구명환 윈치 — 로봇 (동경). 2026-11-16 가영과 합의: 배가 구명환을 짧은 로프로 끌고 가다가
-#      사람 근처에서 줄을 풀어 건네준다. 줄은 끊지 않고 그대로 견인에 쓴다.
-#      어떻게 다가가 건넬지(접근 경로)는 시나리오에서 정함 — 선미를 대고 후진해 환을 미는 방식은
-#      2026-11-16 시험에서 환이 옆으로 미끄러져 실패 → 사람 옆을 지나가며 건네는 방식 시험 예정
-# ─────────────────────────────────────────────────────────────
-class Winch:
-    # 무엇: 끌고 갈 때 감아 둔 로프 기준 길이 [m] (tendon 스프링 기준 길이. 이보다 늘어나야 장력).
-    # 사용: 로봇 bind·reset_winch (Robot(winch=True)). 빌드 때 Tether.REST_LENGTH 값을 이 값으로 바꾼다
-    # 이유: 짧아야 이동 중 환이 덜 휘둘림. 0.3 m 이하는 환이 선미에 걸려 배가 못 돌았음 (2026-11-16 시험).
-    #       시험값 [동경 / 제안] — 길이는 11/23 회의에서 정함
-    STOW_LENGTH = 1.0
-    # 무엇: 건네줄 때 풀어 주는 최종 길이 [m]. 다 풀면 delivery_ready = True. 견인도 이 길이로 한다
-    # 이유: 배가 사람에게서 떨어진 채 끌 수 있는 여유. 시험값 [동경 / 제안]
-    PAYOUT_LENGTH = 3.0
-    # 무엇: 줄을 푸는 속도 [m/s]. (3 − 1) / 0.5 = 4 초에 다 풀림
-    # 이유: 시험값 [동경 / 제안]. 너무 빠르면 의미 없고, 느리면 사람이 기다림
-    PAYOUT_SPEED = 0.5
-
-
-# ─────────────────────────────────────────────────────────────
-# 9-1-1. 구명환 발사대 — 로봇 (동경). 2026-11-19 결정: 줄을 풀어 건네는 대신 구명환을 쏜다.
-#   실험 근거 (2026-11-19, 실험 폴더 launch.py): 줄 풀기 방식은 잔잔한 물에서 환이 손까지 안 감 (1.16 m 떨어짐).
-#   발사는 3 m 앞에서 손 0.04 m 옆에 떨어짐. 방향 ±10°·세기 ±10% 오차까지 잡을 수 있었고 ±20% 는 실패.
-# ─────────────────────────────────────────────────────────────
-class Launcher:
-    # 무엇: 발사 전 구명환 중심 위치 [m], 배 몸체 좌표. 홈 가운데 위, 환 아래면이 갑판 2 cm 위
-    # 이유: 홈(0.9 × 0.9)에 바깥지름 0.8 m 환이 다리에 닿지 않고 들어감
-    # 변경 2026-11-30: 갑판 위 → 홈 안, 배 높이 가운데 (z 0). 환 중심 = 안쪽 반원 중심, 둘레와 홈 벽 사이 3.5 cm.
-    #   홈은 위아래가 뚫려 있어 배가 뒤집혀도 같은 자리에서 같은 방향(월드 위·뒤)으로 쏠 수 있다.
-    #   환 두께 0.15 m < 배 높이 0.255 m 라 환이 배 안에 들어감
-    MOUNT_B = (-Hull.LENGTH / 2 + Hull.SLOT_DEPTH - Hull.U_INNER_ARCH_DEPTH, 0.0, 0.0)
-    # 무엇: 발사 전 구명환 자세 (배 기준 쿼터니언 w x y z). 환 로컬 축 (x 구멍 축, y, z) → 배 (z, x, y)
-    #   환이 누워 있고, 로프 점(Lifebuoy.TOW_POINT_B)은 배 앞쪽(줄 묶는 점 쪽), 잡는 점(GRIP_L)은 뒤쪽(사람 쪽)
-    MOUNT_QUAT_B = (0.5, -0.5, -0.5, -0.5)
-    # 무엇: 발사 앙각 [도]. 35° 와 50° 모두 손 0.04 m 옆에 떨어짐 (실험). 낮을수록 빨리 도착
-    ANGLE_DEG = 35.0
-    # 무엇: 발사 때 줄 묶는 점 ↔ 사람 손 거리 [m] = 대략 발사 거리. 접근은 선미를 사람 쪽으로 두고 여기서 멈춤
-    # 이유: 실험값. 배 다리 끝이 사람에게서 약 2 m 떨어져 추진기가 사람 옆에 오지 않음 [동경 / 제안]
-    STAGING_GAP = 3.0
-    # 무엇: 구명환을 미는 시간 [s]. 이 동안 일정한 힘으로 밀고 같은 힘의 반동을 배가 받는다
-    # 이유: 힘은 ForceAccumulator 로만 (계약). 2.5 kg 을 약 4.8 m/s 로 → 약 240 N · 0.05 s. 실제 장치 미정
-    PUSH_SECONDS = 0.05
-    # 무엇: 겨누는 높이 = 환 중심이 이 높이 [m] (수면 기준)로 내려올 때 잡는 점이 손에 오도록
-    AIM_HEIGHT = 0.03
-    # 무엇: 발사할 때 윈치를 풀어 두는 길이 = 발사 거리 + 이 값 [m]. 날아가는 동안 줄이 환을 당기지 않게
-    ROPE_SLACK = 2.0
-
-
-# ─────────────────────────────────────────────────────────────
-# 9-2. 줄 모델 내부 설정 — 가영의 독립 구현용 시험 초안
-# ─────────────────────────────────────────────────────────────
-# 아래 값은 tendon 스프링·인장 감쇠 실험의 출발점일 뿐,
-# 합의·검증된 로프 사양이나 안정성을 보장하는 값이 아니다.
-class Tether:
-    # 무엇: 줄이 늘어나지 않은 기준 길이 [m].
-    # 로봇과 사람의 처음 배치 거리와는 별개이며, 배치할 때 함께 확인해야 한다.
-    REST_LENGTH = 2.0
-    # 무엇: 늘어남에 대한 스프링 강성 [N/m].
-    # 인장 스프링 예시: 0.1m 늘어나면 이 항의 크기는 100×0.1=10N.
-    # tendon의 springlength=(0, REST_LENGTH)로 짧을 때 스프링 압축력을 없앤다.
-    # 근거(2026-11-16 조사): NFPA 1983 수상 구조 투척줄(throwline) 최소 파단 강도 13kN.
-    #   정적 로프 업계 관례 "파단 강도 10%에서 늘어남 ≤6%"를 적용하면 2m 줄은
-    #   k ≈ 1,300N / (0.06×2m) ≈ 1.1만 N/m 이상. 현재 100 N/m는 실제 로프보다 약 100배 무르다 (고무줄 수준).
-    # 실험(2026-11-16, 값은 바꾸지 않고 실행 중에만 교체): k=1만·5만 N/m에서 구조 미션·수상 견인·착용·잡기
-    #   시나리오는 정상. 가영 줄 테스트는 기대값을 이 값들에서 계산하므로 바꿔도 그대로 통과한다.
-    #   남은 문제였던 무중력 견인의 운동량 오차(≈0.2kg·m/s)는 빠른 회전(20 rad/s 이상)의 적분 오차였다
-    #   (시간 간격 1/4 → 오차 1/4, RK4 → 0.002). test_integration 운동량 검사는 RK4 로 돌린다.
-    # 변경(2026-11-17 동경): 100 → 1만. 100 이면 배가 전진할 때 0.2 m 로 감은 줄이 약 0.6 m 늘어났다.
-    STIFFNESS = 10000.0   # [가영 / 검토 중]
-    # 무엇: 줄 길이가 변하는 속도를 억제하는 감쇠 계수 [N·s/m].
-    # 스프링의 출렁임을 줄이는 실험용 값. 감쇠는 강성과 다른 항이다.
-    # 감쇠비 ζ = c / (2√(k·μ)), μ = 배 19.6kg와 사람+환 72kg의 환산 질량 ≈ 15.4kg.
-    #   현재 ζ ≈ 0.13. 강성을 바꿀 때 같은 ζ를 유지하려면 c ≈ 0.26√(k·μ) (k=1만 → 약 100).
-    DAMPING = 100.0   # [가영 / 검토 중]  변경(2026-11-17 동경): 10 → 100, 강성과 함께 ζ ≈ 0.13 유지
-    # 무엇: 시작부터 줄이 배(tow_point) ↔ 구명환(lifebuoy_tow_point)에 묶여 있는지.
-    # 프로젝트 흐름 (2026-11-16 가영): 배에 구명환을 싣고 줄로 묶은 채 출발 → 사람에게 닿지 않고 가까이 정지
-    #   → 배가 줄+구명환을 건네줌 → 사람이 손으로 잡음 → 견인. 사람 ↔ 구명환 연결은 이 값이 아니라
-    #   HumanGrasp(잡기)가 맡는다 (2026-11-19 착용 기능 삭제). 배의 탑재·전달 장치는 동경, 단계 연결은 태수 범위.
-    # 현재 전체 시나리오(rescue_mission)는 구명환을 처음부터 손에 쥔 사람에 접근 후 줄을 연결하는 시험 흐름이다.
-    ATTACH_ON_START = True   # [가영 / 제안] 동경·태수 확인 필요
-    # 무엇: 줄이 끊어지는 장력 [N].
-    # 근거: NFPA 1983 수상 구조 투척줄(throwline) 최소 파단 강도 13kN. 매듭이 있으면 약 30~40% 낮아진다.
-    # 측정(2026-11-16): 배 최대 추력 합 100N, 구조 시나리오 최대 장력 16N, 최대 추력 10초 견인 133N.
-    #   → 이 배로는 파단 강도의 1~2%만 걸리므로 1주차는 끊김 기능을 구현하지 않는다 (tether.py가 읽지 않음).
-    #   큰 배·파도·충격 하중을 넣을 때 다시 검토.
-    BREAK_FORCE = 13000.0   # [가영 / 제안]
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1303,7 +1163,7 @@ def _check_water_robot():
     # 추진기 위치: 선체 상자 안(표면 포함), 왼쪽은 y>0 · 오른쪽은 y<0 (FLU 에서 왼쪽이 +y)
     # 줄 묶는 점도 같은 검사
     half = None if None in (Hull.LENGTH, Hull.BEAM, Hull.HEIGHT) else (Hull.LENGTH / 2, Hull.BEAM / 2, Hull.HEIGHT / 2)
-    for owner, name in ((Thruster, "POS_L_B"), (Thruster, "POS_R_B"), (Hull, "TOW_POINT_B")):
+    for owner, name in ((Thruster, "POS_L_B"), (Thruster, "POS_R_B"), (Hull, "TOW_POINT_B"), (Hull, "GRIP_POINT_B")):
         pos = getattr(owner, name)
         if pos is None:
             continue
@@ -1327,12 +1187,6 @@ def _check_water_robot():
     if Physics.GRAVITY is not None and Physics.GRAVITY <= 0:
         raise ValueError(f"Physics.GRAVITY 는 0 보다 커야 함 (지금 {Physics.GRAVITY}).")
 
-    # 윈치: 감은 길이 < 푼 길이, 푸는 속도 양수
-    if not 0 < Winch.STOW_LENGTH < Winch.PAYOUT_LENGTH:
-        raise ValueError(f"Winch: 0 < STOW_LENGTH < PAYOUT_LENGTH 여야 함 "
-                         f"(지금 {Winch.STOW_LENGTH}, {Winch.PAYOUT_LENGTH}).")
-    if Winch.PAYOUT_SPEED <= 0:
-        raise ValueError(f"Winch.PAYOUT_SPEED 는 0 보다 커야 함 (지금 {Winch.PAYOUT_SPEED}).")
 
 
 _check_water_robot()

@@ -3,7 +3,7 @@ import mujoco
 import numpy as np
 
 from sim import config, frames
-from sim.config import Hull, Inversion, Names, Sensors, Thruster, Winch
+from sim.config import Hull, Inversion, Names, Sensors, Thruster
 
 SITE_SIZE = (0.03,)   # 점(site) 표시 크기 [m]. 그림용이라 물리에 영향 없음
 HULL_RGBA = (0.9, 0.4, 0.1, 1.0)
@@ -18,25 +18,17 @@ A_FRAME_GEOMS = ("hull_leg_l", "hull_leg_r", "hull_bridge", "hull_bow")
 # U-Safe 선체 충돌 형상 이름: 곧은 다리 2개 + 아치 조각(볼록 기둥) config.Hull.U_ARCH_SAMPLES + 1 개
 U_SAFE_GEOMS = ("hull_leg_l", "hull_leg_r") + tuple(f"hull_arch_{k:02d}" for k in range(Hull.U_ARCH_SAMPLES + 1))
 
-# 윈치 상태: 감음(짧게 끌고 감) → 푸는 중 → 다 풀림(= 건네줌). delivery_ready 는 PAID_OUT 일 때만 True
-STOWED, PAYING_OUT, PAID_OUT = 'STOWED', 'PAYING_OUT', 'PAID_OUT'
-
-
 class Robot:
     REQUIRES = {}  # 예: {"max_dt": 0.004}
 
-    def __init__(self, surface_height=None, *, position=None, yaw=0.0, tow_point_b=None, winch=False):
+    def __init__(self, surface_height=None, *, position=None, yaw=0.0, tow_point_b=None):
         """surface_height: 수면 높이 함수 (x, y, t) -> z, 예: Water().wave_height. x, y 는 배열로 받음.
 
         None 이면 build_world 가 세계의 Water 와 자동 연결한다 (Water 가 없거나 둘 이상이면 None 그대로 = 항상 물속).
         연결되면 흡입구가 수면 위로 나온 스텝에는 그쪽 추력을 0 으로 한다 (Thruster.INTAKE_*_B, FULL_THRUST_DEPTH 주석).
-        winch: True 면 선미 로프(Names.TETHER_TENDON)의 길이를 배가 조절한다.
-          처음엔 Winch.STOW_LENGTH 로 짧게 감아 구명환을 끌고 가고, pay_out() 으로 PAYOUT_LENGTH 까지 풀어 건네준다.
-          세계에 Tether(enabled=True, attached=True) 가 있어야 한다 (로프 자체·장력 계산은 가영 tether.py).
+        2026-12-07 튜브 정리: 구명환 줄 윈치(winch)는 뺐다 (튜브 없는 배로만 견인).
         """
-        self.winch = bool(winch)
         self.inverted = False      # 상하 뒤바뀜 판정 (config.Inversion). 뒤집혀도 멈추지 않고 계속 추진
-        self.delivery_state = STOWED if self.winch else None
         self._model = None
         self.throttle = 0.0   # 전진 명령 (−1 최대 후진 ~ +1 최대 전진)
         self.steer = 0.0      # 조향 명령 (+ 왼쪽으로 돎)
@@ -44,7 +36,7 @@ class Robot:
         self.position = None if position is None else self._vector(position, 'position')
         if not np.isfinite(yaw):
             raise ValueError('yaw는 유한한 각도여야 합니다.')
-        self.yaw = float(yaw)   # 처음 방향 [rad]. build 때 몸체 자세로 넣음 (발사대처럼 배 기준으로 놓는 부품용)
+        self.yaw = float(yaw)   # 처음 방향 [rad]. build 때 몸체 자세로 넣음 (배 기준으로 놓는 부품용)
         self.tow_point_b = None if tow_point_b is None else self._vector(tow_point_b, 'tow_point_b')
 
     @staticmethod
@@ -132,6 +124,8 @@ class Robot:
         body.add_site(name=Names.THRUSTER_R_SITE, pos=Thruster.POS_R_B, size=SITE_SIZE)
         body.add_site(name=Names.TOW_POINT_SITE, pos=Hull.TOW_POINT_B if self.tow_point_b is None else self.tow_point_b, size=SITE_SIZE)
         body.add_site(name=Names.SONAR_SITE, pos=Sensors.SONAR_POS_B, size=SITE_SIZE)
+        if Hull.GRIP_POINT_B is not None:   # 사람이 잡는 손잡이 점 (튜브 없는 배 잡기 구조)
+            body.add_site(name=Names.BOAT_GRIP_SITE, pos=Hull.GRIP_POINT_B, size=SITE_SIZE)
 
         # MuJoCo 카메라는 자기 −z 로 보고 +y 가 화면 위. 몸체(FLU)로 쓰면
         #   화면 오른쪽 = −y_b, 화면 위 = (sin p, 0, cos p), 보는 방향 = (cos p, 0, −sin p)  (p = 아래로 숙인 각)
@@ -240,71 +234,9 @@ class Robot:
         assert self.collision_geom_ids, "배에 충돌 형상이 없음"
         self.site_ids = (self.thr_l_site_id, self.thr_r_site_id)
 
-        if self.winch:
-            self.tendon_id = find(mujoco.mjtObj.mjOBJ_TENDON, Names.TETHER_TENDON)
-            self._model = model
-            self.reset_winch(model)   # 처음엔 짧게 감긴 상태
-
         # 물은 무게를 모델에서 읽음(body_subtreemass = 배 + 카메라 팔) → config 와 다르면 흘수 정답값이 조용히 틀림
         assert abs(model.body_subtreemass[self.body_id] - Hull.MASS) < 1e-9, (
             f"모델 배 무게 {model.body_subtreemass[self.body_id]} kg ≠ config.Hull.MASS {Hull.MASS} kg")
-
-    # ── 구명환 윈치: 짧게 끌고 가다가 줄을 풀어 건네줌 ─────────────────
-    def _check_winch(self, model=None):
-        if not self.winch:
-            raise ValueError('winch=True 로 만든 로봇만 줄을 감고 풀 수 있습니다.')
-        if model is not None and model is not self._model:
-            raise ValueError('이 로봇이 bind 된 모델이 필요합니다.')
-
-    def rope_length(self, model):
-        """지금 윈치가 내준 로프 기준 길이 [m] (= tendon 스프링 기준 길이, 이보다 길게 늘어나야 장력)."""
-        self._check_winch(model)
-        return float(model.tendon_lengthspring[self.tendon_id, 1])
-
-    def _set_rope_length(self, model, length):
-        # tether.py 는 매 스텝 이 값을 읽어 장력을 계산한다 → 여기만 바꾸면 줄이 풀린다
-        model.tendon_lengthspring[self.tendon_id, :] = (0.0, length)
-
-    def reset_winch(self, model):
-        """줄을 STOW_LENGTH 로 감은 처음 상태로. mj_resetData 는 모델 값을 되돌리지 않으므로 리셋 때 함께 부른다."""
-        self._check_winch(model)
-        self._set_rope_length(model, Winch.STOW_LENGTH)
-        self.delivery_state = STOWED
-
-    def pay_out(self):
-        """건네주기 시작: 다음 스텝부터 PAYOUT_SPEED 로 PAYOUT_LENGTH 까지 줄을 푼다. 이미 시작했으면 False."""
-        self._check_winch()
-        if self.delivery_state != STOWED:
-            return False
-        self.delivery_state = PAYING_OUT
-        return True
-
-    def release_winch(self, length):
-        """윈치를 자유롭게 풀어 줄 기준 길이를 length 로 바로 늘린다 (구명환 발사용). 다 풀린 것으로 본다.
-
-        발사한 환이 날아가는 동안 줄이 당기지 않게 한다. 감는 것은 하지 않는다 (지금보다 짧으면 ValueError).
-        """
-        self._check_winch(self._model)
-        if not np.isfinite(length) or length < self.rope_length(self._model):
-            raise ValueError('풀 길이는 지금 줄 길이 이상의 유한한 값이어야 합니다.')
-        self._set_rope_length(self._model, float(length))
-        self.delivery_state = PAID_OUT
-
-    @property
-    def delivery_ready(self):
-        """'건네줬다' 신호 (CONTRACT delivery_ready). 줄을 다 푼 뒤 True.
-
-        True 라고 바로 잡히지는 않음 — 사람 쪽 HumanGrasp.try_grab 이 손과 환의 거리·속도를 다시 확인한다.
-        """
-        return self.delivery_state == PAID_OUT
-
-    def _update_winch(self, model):
-        if self.delivery_state != PAYING_OUT:
-            return
-        length = min(Winch.PAYOUT_LENGTH, self.rope_length(model) + Winch.PAYOUT_SPEED * model.opt.timestep)
-        self._set_rope_length(model, length)
-        if length >= Winch.PAYOUT_LENGTH:
-            self.delivery_state = PAID_OUT
 
     # ── 상하 뒤바뀜 ───────────────────────────────────────────
     def reset_inversion(self, model=None):
@@ -384,5 +316,3 @@ class Robot:
                 continue   # 흡입구가 공기 중이면 물을 못 빨아들여 추력 없음
             force_w = frames.body_to_world(data, self.body_id, (thrust, 0.0, 0.0))
             acc.add(self.body_id, force_w, point_w=point)
-        if self.winch:
-            self._update_winch(model)

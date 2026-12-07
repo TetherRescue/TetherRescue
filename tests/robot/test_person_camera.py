@@ -1,4 +1,4 @@
-"""카메라로 익수자 찾기 0단계: 회전대 카메라, 정답 검출, 스테레오 거리, 몸 비율로 손 추정, 추적, 발사 구조."""
+"""카메라로 익수자 찾기 0단계: 회전대 카메라, 정답 검출, 스테레오 거리, 몸 비율로 손 추정, 추적, 잡기 구조."""
 import math
 
 import numpy as np
@@ -9,11 +9,7 @@ mujoco = pytest.importorskip('mujoco')
 from sim import config
 from sim.robot.person_camera import (BodyPrior, PersonCamera, PersonCameraSettings, PersonTracker,
                                      StereoRange)
-from sim.world.launch_mission import LaunchSettings, build_launch_mission
-
-# 발사 구조(발사대·윈치)는 구명환 있는 배(tube)만 있다 → TETHER_ROBOT=no_tube 로 돌리면 건너뛴다 (2026-12-01)
-tube_only = pytest.mark.skipif(config.ROBOT_VARIANT != 'tube',
-                               reason='발사 구조는 구명환 있는 배(TETHER_ROBOT=tube)만')
+from sim.world.hold_mission import build_hold_mission
 
 
 def _can_render():
@@ -30,7 +26,7 @@ EXACT = PersonCameraSettings(disparity_sigma_px=0.0)
 
 def _camera_at(start, settings=EXACT, frames=20):
     """배를 start 에 두고 (물리는 돌리지 않고) 카메라만 frames 장 찍는다."""
-    mission = build_launch_mission(start=start)
+    mission = build_hold_mission(start=start)
     world = mission.world
     camera = PersonCamera(world, mission.robot, settings=settings, initial_guess=(1., 1.))
     for _ in range(frames):
@@ -43,7 +39,17 @@ def _hand(mission):
     return mission.world.data.site_xpos[mission.grasp.hand_site, :2]
 
 
-@tube_only
+def _true_yaw(world):
+    """사람이 처음 자세(qpos0)에서 수직축으로 돈 각 = BodyPrior 의 yaw 정의. 몸 좌표 x 로 재면 선 사람(몸 x 가 하늘)은
+    방향이 뒤집힌다 (2026-12-07 잡기 흐름으로 옮기며 확인: 누운 사람에서만 둘이 같았다)."""
+    model, data = world.model, world.data
+    start = mujoco.MjData(model)
+    mujoco.mj_forward(model, start)
+    body = model.body(config.Names.HUMAN_BODY).id
+    turn = data.xmat[body].reshape(3, 3) @ start.xmat[body].reshape(3, 3).T
+    return math.atan2(turn[1, 0], turn[0, 0])
+
+
 @needs_camera
 def test_gimbal_pose_matches_rendered_camera():
     mission, camera = _camera_at((10., 3.), frames=1)
@@ -59,7 +65,6 @@ def test_gimbal_pose_matches_rendered_camera():
     camera.close()
 
 
-@tube_only
 @needs_camera
 def test_detector_finds_only_the_victim_and_its_head():
     mission, camera = _camera_at((10., 3.), frames=3)
@@ -74,7 +79,6 @@ def test_detector_finds_only_the_victim_and_its_head():
     camera.close()
 
 
-@tube_only
 @needs_camera
 @pytest.mark.parametrize('start', [(6., .5), (.5, 6.), (-5., -3.), (10., 3.)])
 def test_hand_found_within_ten_centimetres_without_stereo_noise(start):
@@ -92,32 +96,27 @@ def test_stereo_error_grows_with_distance_squared():
     assert StereoRange(EXACT).sigma(30., 672.) == 0
 
 
-@tube_only
 @needs_camera
 def test_body_prior_places_hand_exactly_from_true_head_and_yaw():
-    mission = build_launch_mission(start=(10., 3.))
+    mission = build_hold_mission(start=(10., 3.))
     world = mission.world
     prior = BodyPrior(world)
     data = world.data
-    body = world.model.body(config.Names.HUMAN_BODY).id
-    rotation = data.xmat[body].reshape(3, 3)
-    yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+    yaw = _true_yaw(world)
     head = data.geom_xpos[world.model.geom(config.Names.HUMAN_HEAD_GEOM).id, :2]
     assert prior.place('hand_l', head, yaw) == pytest.approx(_hand(mission), abs=1e-6)
 
 
-@tube_only
 @needs_camera
 def test_body_yaw_from_arms_when_torso_and_legs_are_under_water():
     """몸통·다리가 안 보여도 (하나개 서서 허우적대는 사람) 머리 → 왼팔·오른팔 방향으로 몸 yaw 를 찾는다."""
     from sim.robot.person_camera import _arm_geoms
-    mission = build_launch_mission(start=(10., 3.))
+    mission = build_hold_mission(start=(10., 3.))
     world = mission.world
     prior = BodyPrior(world)
     model, data = world.model, world.data
     body = model.body(config.Names.HUMAN_BODY).id
-    rotation = data.xmat[body].reshape(3, 3)
-    yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+    yaw = _true_yaw(world)
     head = data.geom_xpos[model.geom(config.Names.HUMAN_HEAD_GEOM).id, :2]
     arms = {f'arm_{side}': data.geom_xpos[_arm_geoms(model, model.body_rootid[body], side)].mean(0)[:2]
             for side in ('l', 'r')}
@@ -142,7 +141,6 @@ def test_tracker_keeps_moving_estimate_when_measurements_stop():
     assert tracker.position(4.9) == pytest.approx((4.9 * .5, 2.), abs=.05)
 
 
-@tube_only
 @needs_camera
 def test_gimbal_keeps_looking_at_person_while_boat_turns_around():
     mission, camera = _camera_at((10., 3.), frames=5)
@@ -175,12 +173,11 @@ def _run(mission, limit=120.):
     return mission
 
 
-@tube_only
 @needs_camera
-def test_launch_rescue_with_camera_only():
-    """사람 위치를 정답 대신 카메라로: 신고 위치(3 m 어긋남)를 보고 출발해 찾고, 쏘고, 끌고 온다."""
-    mission = _run(build_launch_mission(start=(15., 3.), camera=True))
+def test_hold_rescue_with_camera_only():
+    """사람 위치를 정답 대신 카메라로: 신고 위치(3 m 어긋남)를 보고 출발해 찾고, 잡게 하고, 끌고 온다."""
+    mission = _run(build_hold_mission(start=(15., 3.), camera=True), limit=200.)
     assert mission.arrived, mission.failure
+    assert mission.readings()['held']
     assert mission.person_camera.seen_frames > 0.9 * mission.person_camera.frames
-    assert mission.landing['grip_to_hand'] < LaunchSettings().reach
 

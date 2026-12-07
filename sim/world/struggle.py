@@ -12,7 +12,9 @@
 공황 주기: PANIC_PERIOD마다 허우적대다 힘이 빠져 머리까지 잠기고(두 팔을 위로 뻗음) 헐떡이며 치고 올라온다. 좌우로 두리번거린다.
 살려달라는 손짓: HELP_PERIOD마다 HELP_SECONDS 동안 오른팔을 머리 위로 높이 들어 좌우로 흔들고, 머리 위에 HELP! 글자를
   띄운다 (MuJoCo 화면 글꼴이 한글을 지원하지 않아 영어). 나머지 시간은 두 팔로 물을 휘젓는다.
-구명환이 손 가까이 오면 잦아들고 (잡기 상대 속도 조건을 지키려고), 손으로 잡으면 멈춘다.
+잡을 곳(배 손잡이)이 손 가까이 오면 잦아들고 (잡기 상대 속도 조건을 지키려고), 손으로 잡으면 멈춘다.
+2026-12-07 튜브 정리: 구명환 발사대 확인(_mount_eq)을 뺐고 grasp.ring_site → grasp.target_site. 아래 주석의 '구명환'은
+만들 때 기준이고, 지금 잡는 곳은 배 손잡이 (hold_mission).
 
 몸 좌표 (Human과 같음): +x 머리 쪽, +y 왼쪽, +z 얼굴 쪽. 선 자세에서는 +x가 위, +z가 앞이다.
 """
@@ -105,7 +107,6 @@ class Struggle:
         self._held_since = None
         self._grip_from = None
         self._model = None
-        self._mount_eq = -1   # 배 발사대 weld (없으면 -1): 켜져 있으면 구명환이 아직 배에 실려 있다
         self._keypoint_sites = {}   # 팔다리 12점 이름 → site 번호 (sync_keypoints)
 
     # ── 조립 ──────────────────────────────────────────────
@@ -143,7 +144,6 @@ class Struggle:
         self._rgba = {gid: model.geom_rgba[gid].copy() for gid in self.limb_geoms.values()}
         import mujoco
         self._model = model
-        self._mount_eq = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, names.LAUNCHER_MOUNT_EQ)
         from sim.world import keypoints
         self._keypoint_sites = {}
         for side in ('l', 'r'):
@@ -154,13 +154,11 @@ class Struggle:
                     self._keypoint_sites[name] = site
 
     def reach(self, data):
-        """(뻗는 정도 0~1, 손 → 구명환 잡는 점 벡터 [월드]). 구명환이 물에 떠 있고 손에서 REACH_RANGE 안일 때만 뻗는다.
-        잡았거나, 배에 실려 있거나, 아직 날아오는 중이면 0."""
+        """(뻗는 정도 0~1, 손 → 잡는 점 벡터 [월드]). 잡는 점이 수면 근처이고 손에서 REACH_RANGE 안일 때만 뻗는다.
+        잡았거나 잡는 점이 수면 위로 높이 있으면 0."""
         if self.grasp is None or self._model is None or self._held(data):
             return 0., None
-        if self._mount_eq >= 0 and data.eq_active[self._mount_eq]:
-            return 0., None
-        ring = data.site_xpos[self.grasp.ring_site]
+        ring = data.site_xpos[self.grasp.target_site]
         if ring[2] > config.WaterParams.SURFACE_Z + self.LANDED_HEIGHT:
             return 0., None
         gap = ring - data.site_xpos[self.grasp.hand_site]
@@ -186,12 +184,12 @@ class Struggle:
         return self.grasp is not None and self.grasp.is_held(data)
 
     def intensity(self, data):
-        """발버둥 세기 0~1. 잡았으면 0, 구명환이 손 가까이 오면 줄어든다. 구명환이 없으면 계속 1."""
+        """발버둥 세기 0~1. 잡았으면 0, 잡는 점이 손 가까이 오면 줄어든다. 잡기(grasp)가 없으면 계속 1."""
         if self.grasp is None:
             return 1.
         if self.grasp.is_held(data):
             return 0.
-        gap = float(np.linalg.norm(data.site_xpos[self.grasp.hand_site] - data.site_xpos[self.grasp.ring_site]))
+        gap = float(np.linalg.norm(data.site_xpos[self.grasp.hand_site] - data.site_xpos[self.grasp.target_site]))
         near, far = self.CALM_DISTANCE
         return float(np.clip((gap - near) / (far - near), 0., 1.))
 
@@ -233,7 +231,7 @@ class Struggle:
         lay, u = self.pose_schedule(data)
         held = self._held(data)
         if held:
-            self._pull_ring_to_hand(model, data)
+            self._pull_target_to_hand(model, data)
             self._hold_head_up(model, data, acc)
         if k <= 0 and u <= 0:
             return
@@ -288,7 +286,7 @@ class Struggle:
             # 팔 뻗기: 손이 구명환 잡는 점에 가까워지도록 수평으로 천천히 헤엄친다 (가까울수록 느리게).
             distance = float(np.linalg.norm(gap[:2]))
             ring_velocity = np.zeros(6)
-            mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE, self.grasp.ring_site, ring_velocity, 0)
+            mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE, self.grasp.target_site, ring_velocity, 0)
             want = ring_velocity[3:5].copy()
             if distance > 1e-6:
                 want += min(self.REACH_SPEED, self.REACH_SLOW * distance) * gap[:2] / distance
@@ -299,8 +297,8 @@ class Struggle:
             force[:2] = (1 - r) * force[:2] + r * swim
         acc.add(body, force, torque_w=torque)
 
-    def _pull_ring_to_hand(self, model, data):
-        """잡은 뒤 GRIP_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 구명환 잡는 점이 손 잡기 점에 오게 한다."""
+    def _pull_target_to_hand(self, model, data):
+        """잡은 뒤 GRIP_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 잡는 점이 손 잡기 점에 오게 한다."""
         import mujoco
 
         grasp = self.grasp
@@ -316,7 +314,7 @@ class Struggle:
         # 고정점 자리 = 손 잡기 점 − (구명환 기울기 × (구명환 안의 잡는 점 − 고정점)), 사람 몸 좌표.
         #   고정점(eq_data 0:3)은 구명환 weld 는 원점(0), 배를 잡는 HumanGrasp(free_rotation) 은 잡는 점 (2026-12-04 태수)
         anchor = model.eq_data[eq, :3]
-        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ (model.site_pos[grasp.ring_site] - anchor)
+        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ (model.site_pos[grasp.target_site] - anchor)
         model.eq_data[eq, 3:6] = (1 - u) * self._grip_from + u * target
 
     def _hold_head_up(self, model, data, acc):
@@ -415,7 +413,7 @@ class Struggle:
         reach_side = None
         if reach_weight > 0:
             reach_side = 'l' if self.grasp.hand == 'left' else 'r'
-            ring = data.site_xpos[self.grasp.ring_site]
+            ring = data.site_xpos[self.grasp.target_site]
 
         points = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):

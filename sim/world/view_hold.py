@@ -1,8 +1,11 @@
-"""구명환 발사 구조 시연: python -m sim.world.view_launch [--headless] [--speed 3].
+"""잡기 구조 시연: python -m sim.world.view_hold [--headless] [--speed 3] [--failure-demo timeout].
 
-접근 → 선미를 사람 쪽으로 정렬 → 구명환 발사 → 사람이 잡기 → 견인 → 정지.
+접근 → 선미를 사람 쪽으로 정렬 → 후진 → 사람이 배 손잡이를 잡기 → 견인 → 정지.
+2026-12-07 튜브 정리: 옛 view_launch (구명환 발사)·view_rescue (줄 연결) 를 이 화면 하나로 바꿨다.
+Playback·FRAME·TEXT_INTERVAL 은 view_wolmido 도 쓴다.
 """
 import argparse
+from dataclasses import replace
 import math
 import time
 
@@ -10,8 +13,7 @@ import mujoco
 import numpy as np
 
 from sim import config
-from sim.world.launch_mission import build_launch_mission
-from sim.world.rope_visual import draw_rope
+from sim.world.hold_mission import apply_failure_demo, build_hold_mission
 from sim.world.view_approach import decorate_goal
 
 FRAME = 1 / 60                # 화면 한 장의 목표 시간 [s]
@@ -42,6 +44,9 @@ class Playback:
 
 
 def run_headless(mission, timeout):
+    """timeout [시뮬 초] 안에 끝내지 못하면 MISSION_TIMEOUT 실패로 멈추고 RuntimeError (멈춘 채 기다리지 않는다)."""
+    mission.watchdog.settings = replace(mission.watchdog.settings,
+                                        mission_timeout=min(timeout, mission.watchdog.settings.mission_timeout))
     data = mission.world.data
     while data.time < timeout:
         if mission.step() is False:
@@ -50,10 +55,7 @@ def run_headless(mission, timeout):
                                f'[{failure.stage}] - {failure.message}')
         if mission.arrived:
             state = mission.readings()
-            shot, landing = state['shot'], state['landing']
-            print(f"발사 {shot['time']:.2f}초 (거리 {shot['distance']:.2f} m, 속력 {shot['speed']:.2f} m/s) → "
-                  f"착수 잡는 점-손 {landing['grip_to_hand']:.2f} m, 착수 속력 {landing['impact_speed']:.1f} m/s → "
-                  f"잡음 {mission.grab_time:.2f}초 → 견인 완료 {data.time:.2f}초, 사람 진행 {state['tow_progress']:.2f} m, "
+            print(f"잡음 {mission.grab_time:.2f}초 → 견인 완료 {data.time:.2f}초, 사람 진행 {state['tow_progress']:.2f} m, "
                   f"최소 표면 간격 {mission.minimum_observed_clearance:.2f} m")
             return
     raise RuntimeError(f'{timeout:g}초 안에 시나리오를 완료하지 못했습니다. ({mission.readings()["phase"]})')
@@ -69,12 +71,16 @@ def main():
     parser.add_argument('--victim', type=float, nargs=2, default=(0, 0), metavar=('X', 'Y'))
     parser.add_argument('--yaw', type=float, default=180, help='배의 출발 방향 [도]')
     parser.add_argument('--heading', type=float, default=0, help='견인 방향 [도]')
-    parser.add_argument('--timeout', type=float, default=200, help='headless 제한 시뮬레이션 시간 [초]')
+    parser.add_argument('--timeout', type=float, default=300, help='headless 제한 시뮬레이션 시간 [초]')
+    parser.add_argument('--failure-demo', choices=('timeout', 'nonfinite', 'warning', 'inference'),
+                        help='Watchdog 중단 동작을 확인하는 오류 주입 시연')
     args = parser.parse_args()
     if not math.isfinite(args.speed) or args.speed <= 0:
         parser.error('--speed 는 양수여야 합니다.')
-    mission = build_launch_mission(start=args.start, victim=args.victim, yaw=math.radians(args.yaw),
-                                   tow_heading=math.radians(args.heading))
+    mission = build_hold_mission(start=args.start, victim=args.victim, yaw=math.radians(args.yaw),
+                                 tow_heading=math.radians(args.heading))
+    if args.failure_demo:
+        apply_failure_demo(mission, args.failure_demo)
     if args.headless:
         try:
             run_headless(mission, args.timeout)
@@ -98,8 +104,10 @@ def main():
             with viewer.lock():
                 if not mission.failed and not mission.arrived:
                     playback.advance(mission.step)
+                if mission.failed and mission.display_data is not world.data:
+                    # 수치 오류가 난 실제 data 대신 마지막 정상 자세를 그린다 (실패 뒤 물리는 더 진행하지 않음)
+                    mujoco.mj_copyData(world.data, world.model, mission.display_data)
                 decorate_goal(mission, viewer.user_scn)
-                draw_rope(viewer.user_scn, world.model, world.data, mission.rope)
                 boat, person = world.data.xpos[mission.robot.body_id], world.data.xpos[mission.human_body]
                 viewer.cam.lookat[:] = (boat + person) / 2
                 viewer.cam.distance = max(9., .9 * float(np.linalg.norm(boat[:2] - person[:2])) + 5.)   # 둘 다 보이게
@@ -107,16 +115,13 @@ def main():
                 actual = (world.data.time - shown[1]) / max(started - shown[0], 1e-9)   # 실제로 나온 배속
                 text_due, shown = started + TEXT_INTERVAL, (started, world.data.time)
                 state = mission.readings()
-                landing = state['landing']
                 status = (f"{mission.failure.code.value}" if mission.failed else
                           'COMPLETE' if mission.arrived else state['phase'])
                 viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                   f'LIFEBUOY LAUNCH (x{args.speed:g}, now x{actual:.1f})\n'
-                                   'Phase\nTime\nLauncher\nGrip-hand gap\n'
-                                   'Landing miss\nHeld\nTension\nPerson progress\nUpside down',
-                                   f"\n{status}\n{world.data.time:.1f} s\n{state['launcher']}\n{state['hand_gap']:.2f} m\n"
-                                   + (f"{landing['grip_to_hand']:.2f} m" if landing else '-')
-                                   + f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m"
+                                   f'BOAT GRAB RESCUE (x{args.speed:g}, now x{actual:.1f})\n'
+                                   'Phase\nTime\nHandle-hand gap\nHeld\nGrip force\nPerson progress\nUpside down',
+                                   f"\n{status}\n{world.data.time:.1f} s\n{state['hand_gap']:.2f} m"
+                                   f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m"
                                    f"\n{state['inverted']}")])
             viewer.sync()
             time.sleep(max(0., FRAME - (time.monotonic() - started)))

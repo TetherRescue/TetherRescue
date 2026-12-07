@@ -1,9 +1,9 @@
-"""사람 손과 독립 구명환의 잡기·놓기. 로프는 계속 구명환에 연결한다.
+"""사람 손으로 자유 강체(배 손잡이)를 잡기·놓기.
 
-2026-12-04 태수: target_body 로 잡을 몸체를 바꿀 수 있다 (기본 = 구명환). 튜브 없는 배(no_tube)는
-사람이 배를 직접 잡는다 → target_body=Names.BOAT_BODY, ring_site=배 손잡이 site (sim/world/hold_mission.py).
+사람이 배를 직접 잡는다 → target_body=Names.BOAT_BODY, target_site=배 손잡이 site (sim/world/hold_mission.py).
 free_rotation=True 면 잡는 점 한 곳만 손에 묶고 회전은 풀어 둔다 (weld torque scale 0, 고정점 = 잡는 점).
 배를 회전까지 고정하면 잡은 뒤 뒤로 눕는 사람(70 kg)을 따라 배(13.7 kg)가 물 밖으로 들려 뒤집혔다.
+2026-12-07 튜브 정리: 구명환 기본값·처음부터 쥔 시험(held=True)을 뺐고, ring_* 이름을 target_* 으로 바꿨다.
 """
 
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ from sim import config
 
 @dataclass(frozen=True)
 class GraspSettings:
-    max_distance: float = .08  # m, 손과 환의 잡기 site 간격
+    max_distance: float = .08  # m, 손과 잡는 점 site 간격
     max_relative_speed: float = .1  # m/s, 잡는 점의 상대 속도
     max_relative_angular_speed: float = .5  # rad/s, 급회전 중 강제 결합 방지
 
@@ -30,26 +30,22 @@ class HumanGrasp:
     """전달 신호와 거리·상대 속도를 확인해 비활성 weld를 켠다.
 
     손가락·팔 관절·접촉의 실제 잡기 동작이 아닌 고정 잡기 근사다.
-    build 순서: Human(grip_sites=True) → Lifebuoy(grip_sites=True) → HumanGrasp.
-    held=True: 처음부터 쥐고 있는 시험. Lifebuoy(held_by=human)로 손 옆에 둔 초기 배치의 상대 자세를
-    컴파일 때 고정하고 켠 채로 시작한다 (mj_resetData 후에도 켜진 상태로 돌아온다).
+    build 순서: Human(grip_sites=True) → 잡을 몸체(예: Robot, 손잡이 site 포함) → HumanGrasp.
     """
     REQUIRES = {'max_dt': .002}
 
-    def __init__(self, *, hand='left', settings=None, ring_site=None, held=False, target_body=None,
-                 free_rotation=False):
-        """target_body: 손이 잡을 자유 강체 이름 (기본 Names.LIFEBUOY_BODY). ring_site 는 그 몸체의 잡는 점.
+    def __init__(self, *, target_body, target_site, hand='left', settings=None, free_rotation=False):
+        """target_body: 손이 잡을 자유 강체 이름. target_site: 그 몸체의 잡는 점 site 이름.
         free_rotation: 잡는 점 위치만 고정하고 서로 돌 수 있게 둔다 (기본 False = 회전도 고정)."""
         if hand not in ('left', 'right'):
             raise ValueError("hand는 left 또는 right여야 합니다.")
+        if not target_body or not target_site:
+            raise ValueError('잡을 몸체(target_body)와 잡는 점(target_site) 이름이 필요합니다.')
         self.hand = hand
-        self.held = bool(held)
         self.settings = GraspSettings() if settings is None else settings
         self.hand_name = config.Names.HUMAN_GRIP_L_SITE if hand == 'left' else config.Names.HUMAN_GRIP_R_SITE
-        self.ring_name = config.Names.LIFEBUOY_GRIP_L_SITE if hand == 'left' else config.Names.LIFEBUOY_GRIP_R_SITE
-        if ring_site is not None:
-            self.ring_name = ring_site
-        self.target_body = config.Names.LIFEBUOY_BODY if target_body is None else target_body
+        self.target_name = target_site
+        self.target_body = target_body
         self.free_rotation = bool(free_rotation)
         self.eq_id = None
         self._model = None
@@ -57,13 +53,13 @@ class HumanGrasp:
     def build(self, spec):
         import mujoco
 
-        for name in (self.hand_name, self.ring_name):
+        for name in (self.hand_name, self.target_name):
             if spec.site(name) is None:
                 raise ValueError(f'잡기 제약 생성 전에 {name} site가 필요합니다.')
-        equality = spec.add_equality(name=config.Names.HUMAN_RING_GRASP_EQ,
+        equality = spec.add_equality(name=config.Names.HUMAN_GRASP_EQ,
                                      type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
                                      name1=spec.site(self.hand_name).parent.name, name2=self.target_body,
-                                     active=self.held)
+                                     active=False)
         equality.data[:] = 0  # 상대 자세 quaternion 0 → MuJoCo가 초기 배치(qpos0)에서 계산
         equality.data[10] = 0 if self.free_rotation else 1  # weld torque scale: 1 = 회전도 고정, 0 = 위치만
         equality.solref[:] = [.02, 1]
@@ -72,21 +68,21 @@ class HumanGrasp:
         import mujoco
 
         self.human_body = model.body(config.Names.HUMAN_BODY).id
-        self.ring_body = model.body(self.target_body).id
-        for body in (self.human_body, self.ring_body):
+        self.target_body_id = model.body(self.target_body).id
+        for body in (self.human_body, self.target_body_id):
             joint = int(model.body_jntadr[body])
             if (model.body_parentid[body] != 0 or model.body_jntnum[body] != 1 or joint < 0
                     or int(model.jnt_type[joint]) != int(mujoco.mjtJoint.mjJNT_FREE)):
-                raise ValueError('사람과 구명환은 각각 독립된 자유 강체여야 합니다.')
+                raise ValueError('사람과 잡을 몸체는 각각 독립된 자유 강체여야 합니다.')
         self.hand_site = model.site(self.hand_name).id
-        self.ring_site = model.site(self.ring_name).id
+        self.target_site = model.site(self.target_name).id
         self.grasp_body = int(model.site_bodyid[self.hand_site])
         ancestor = self.grasp_body
         while ancestor != 0 and ancestor != self.human_body:
             ancestor = int(model.body_parentid[ancestor])
-        if (ancestor != self.human_body or model.site_bodyid[self.ring_site] != self.ring_body):
-            raise ValueError('손·구명환 잡기 site의 소유 몸체를 확인하세요.')
-        self.eq_id = model.equality(config.Names.HUMAN_RING_GRASP_EQ).id
+        if (ancestor != self.human_body or model.site_bodyid[self.target_site] != self.target_body_id):
+            raise ValueError('손·잡는 점 site의 소유 몸체를 확인하세요.')
+        self.eq_id = model.equality(config.Names.HUMAN_GRASP_EQ).id
         self._initial_data = model.eq_data[self.eq_id].copy()
         self._model = model
 
@@ -105,12 +101,12 @@ class HumanGrasp:
 
         self._check(model)
         velocities = []
-        for site in (self.hand_site, self.ring_site):
+        for site in (self.hand_site, self.target_site):
             velocity = np.empty(6)
             mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE, site, velocity, 0)
             velocities.append(velocity)
         return dict(held=self.is_held(data),
-                    distance=float(np.linalg.norm(data.site_xpos[self.hand_site] - data.site_xpos[self.ring_site])),
+                    distance=float(np.linalg.norm(data.site_xpos[self.hand_site] - data.site_xpos[self.target_site])),
                     relative_speed=float(np.linalg.norm(velocities[0][3:] - velocities[1][3:])),
                     relative_angular_speed=float(np.linalg.norm(velocities[0][:3] - velocities[1][:3])))
 
@@ -137,16 +133,16 @@ class HumanGrasp:
             return False
         # 초기 배치가 아니라 실제 받은 순간의 상대 자세를 유지한다.
         rotation = data.xmat[self.grasp_body].reshape(3, 3)
-        relative_position = rotation.T @ (data.xpos[self.ring_body] - data.xpos[self.grasp_body])
+        relative_position = rotation.T @ (data.xpos[self.target_body_id] - data.xpos[self.grasp_body])
         inverse = data.xquat[self.grasp_body] * np.array([1, -1, -1, -1])
         import mujoco
         relative_quaternion = np.empty(4)
-        mujoco.mju_mulQuat(relative_quaternion, inverse, data.xquat[self.ring_body])
+        mujoco.mju_mulQuat(relative_quaternion, inverse, data.xquat[self.target_body_id])
         model.eq_data[self.eq_id, :3] = 0
         if self.free_rotation:
             # 고정점(anchor) = 잡는 점 (대상 몸체 좌표). 손 몸체 좌표에서는 지금 잡는 점이 있는 자리
-            model.eq_data[self.eq_id, :3] = model.site_pos[self.ring_site]
-            relative_position = rotation.T @ (data.site_xpos[self.ring_site] - data.xpos[self.grasp_body])
+            model.eq_data[self.eq_id, :3] = model.site_pos[self.target_site]
+            relative_position = rotation.T @ (data.site_xpos[self.target_site] - data.xpos[self.grasp_body])
         model.eq_data[self.eq_id, 3:6] = relative_position
         model.eq_data[self.eq_id, 6:10] = relative_quaternion
         data.eq_active[self.eq_id] = True
@@ -162,7 +158,7 @@ class HumanGrasp:
     def reset(self, model, data):
         self.release(model, data)
         model.eq_data[self.eq_id] = self._initial_data
-        data.eq_active[self.eq_id] = self.held
+        data.eq_active[self.eq_id] = False
 
     def add_forces(self, model, data, acc):
         """잡기 제약 힘은 엔진이 계산한다. 외력에 중복 합산하지 않는다."""

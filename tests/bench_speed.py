@@ -1,4 +1,6 @@
-"""수상 견인 조립의 화면 없는 물리 스텝 속도 측정 (담당: 채연).
+"""잡기 구조(배 + 발버둥 사람, 잔잔한 물)의 화면 없는 물리 스텝 속도 측정 (담당: 채연).
+
+2026-12-07 튜브 정리: 예전 로프 견인 장면(view_towing) 대신 build_hold_mission 의 세계를 쓴다.
 
 저장소 루트에서 python tests/bench_speed.py 로 실행한다.
 """
@@ -16,7 +18,7 @@ import mujoco
 import numpy as np
 
 from sim import config
-from sim.world.view_towing import build_surface_towing_world
+from sim.world.hold_mission import build_hold_mission
 from sim.world.world import advance_world
 
 
@@ -32,7 +34,7 @@ def main():
     rates = []
     durations = []
     for _ in range(args.repeat):
-        world, _, _, _ = build_surface_towing_world()
+        world = build_hold_mission().world
         for _ in range(args.warmup):
             advance_world(world)
         started = time.perf_counter()
@@ -49,7 +51,7 @@ def main():
 
     median_rate = statistics.median(rates)
     print(json.dumps(dict(
-        scenario='calm_surface_towing', python=platform.python_version(),
+        scenario='calm_hold_rescue', python=platform.python_version(),
         platform=platform.platform(), mujoco=mujoco.__version__, numpy=np.__version__,
         timestep_s=world.model.opt.timestep,
         added_mass_enabled=config.WaterParams.ADDED_MASS_ENABLED,

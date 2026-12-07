@@ -1,7 +1,7 @@
 """배가 물에 뜬 사람(구명환 없음)에 부딪히는 충돌 시험: python -m sim.world.view_contact [--side feet|side|head] [--push].
 
 기본은 배가 1 m/s로 달려와 부딪히는 장면이고, --push는 정지 상태에서 최대 추력으로 계속 미는 장면이다.
-장면은 sim/world/scenarios.py의 ContactDemo이며 tests/world/test_contact.py와 같다. 끝나면 잠시 멈췄다가 반복한다.
+장면은 sim/world/contact.py의 ContactDemo이며 tests/world/test_contact.py와 같다. 끝나면 잠시 멈췄다가 반복한다.
 """
 
 import argparse
@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 
 from sim import config
-from sim.world.scenarios import ContactDemo
+from sim.world.contact import ContactDemo
 
 HOLD_SECONDS = 1.5   # 한 번 끝난 뒤 결과를 보여 주며 멈추는 시간 (화면 전용)
 

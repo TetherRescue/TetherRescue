@@ -277,7 +277,7 @@ def test_hull_mass_geometry_and_optional_tow_site():
     data, b = world.data, robot.body_id
     np.testing.assert_allclose(data.xmat[b].reshape(3, 3).T @ (data.subtree_com[b] - data.xpos[b]), config.Hull.COM,
                                atol=1e-12)
-    assert world.model.nsite == 4  # 추진기 2 + main의 합의된 선미 연결점 + 소나 자리
+    assert world.model.nsite == 5  # 추진기 2 + main의 합의된 선미 연결점 + 소나 자리 + 손잡이(boat_grip, 12/04)
 
 
 @pytest.mark.parametrize('command,force', [(1, 2 * config.Thruster.MAX_FORWARD),
@@ -336,86 +336,6 @@ def test_explicit_trial_placement_and_tow_site_do_not_change_main_default():
     world = build_world(parts=[robot], gravity=0)
     np.testing.assert_allclose(world.data.xpos[robot.body_id], position)
     np.testing.assert_allclose(world.model.site_pos[robot.tow_site_id], point)
-
-
-# ── 구명환 윈치 (짧게 끌고 가다가 줄을 풀어 건네줌) ─────────────────
-
-def _winch_world():
-    """물·중력 없이 배 + 독립 구명환 + 처음부터 연결된 로프. 환은 누워서 앞 테두리가 선미 뒤 5 cm.
-
-    2026-11-30: 줄 묶는 점이 홈 앞끝 높이 가운데로 바뀜. 환을 발사대 자세(로프 점이 앞)로 눕혀 선미 뒤에 두면
-    로프 점 ↔ 줄 묶는 점 거리가 감은 길이(1 m)보다 조금 짧아 처음엔 느슨하다
-    """
-    from sim.world.lifebuoy import Lifebuoy
-    from sim.world.tether import Tether
-    robot = Robot(winch=True)
-    outer = config.Lifebuoy.CENTERLINE_RADIUS + config.Lifebuoy.TUBE_RADIUS
-    ring = Lifebuoy(attached=False, position=(-Hull.LENGTH / 2 - 0.05 - outer, 0., 0.),
-                    quat=config.Launcher.MOUNT_QUAT_B)
-    rope = Tether(enabled=True, attached=True)
-    world = build_world(parts=[robot, ring, rope], gravity=0)
-    return world, robot, ring, rope
-
-
-def test_winch_starts_stowed_short():
-    world, robot, _, rope = _winch_world()
-    assert robot.delivery_state == 'STOWED' and not robot.delivery_ready
-    assert robot.rope_length(world.model) == pytest.approx(config.Winch.STOW_LENGTH)
-    assert world.model.tendon_lengthspring[rope.tendon_id, 1] == pytest.approx(config.Winch.STOW_LENGTH)
-
-
-def test_pay_out_lengthens_at_speed_then_signals_ready():
-    world, robot, _, _ = _winch_world()
-    model = world.model
-    assert robot.pay_out() is True
-    assert robot.pay_out() is False   # 두 번 시작하지 않음
-    for _ in range(round(1.0 / model.opt.timestep)):
-        advance(world)
-        assert not robot.delivery_ready or robot.rope_length(model) == pytest.approx(config.Winch.PAYOUT_LENGTH)
-    expected = config.Winch.STOW_LENGTH + config.Winch.PAYOUT_SPEED * 1.0
-    assert robot.rope_length(model) == pytest.approx(expected, abs=2 * config.Winch.PAYOUT_SPEED * model.opt.timestep)
-    seconds = (config.Winch.PAYOUT_LENGTH - config.Winch.STOW_LENGTH) / config.Winch.PAYOUT_SPEED
-    for _ in range(round(seconds / model.opt.timestep)):
-        advance(world)
-    assert robot.delivery_state == 'PAID_OUT' and robot.delivery_ready
-    assert robot.rope_length(model) == pytest.approx(config.Winch.PAYOUT_LENGTH)
-
-
-def test_short_rope_pulls_ring_and_payout_releases_tension():
-    """감긴 상태에서 배가 앞으로 가면 환이 끌려오고, 줄을 다 풀면 같은 간격에서 장력이 없다."""
-    world, robot, ring, rope = _winch_world()
-    model, data = world.model, world.data
-    robot.set_command(1.0)
-    # 0.5 초: 물·중력이 없어 가벼운 배(12 kg)는 1 초쯤부터 추진선(바닥)과 무게중심 높이 차로 앞이 들려 돈다
-    for _ in range(round(0.5 / model.opt.timestep)):
-        advance(world)
-    assert rope.tension(model, data) > 0
-    assert data.qvel[model.jnt_dofadr[model.body_jntadr[ring.body_id]]] > 0.05   # 환이 +x 로 끌려옴
-    robot.set_command(0.0)
-    data.qvel[:] = 0
-    robot.pay_out()
-    for _ in range(round(5.0 / model.opt.timestep)):
-        advance(world)
-    assert robot.delivery_ready
-    mujoco.mj_forward(model, data)
-    assert rope.tension(model, data) == 0.0   # 간격 < 푼 길이 3 m
-
-
-def test_reset_winch_restores_stowed_length():
-    world, robot, _, _ = _winch_world()
-    robot.pay_out()
-    for _ in range(round(5.0 / world.model.opt.timestep)):
-        advance(world)
-    robot.reset_winch(world.model)
-    assert robot.delivery_state == 'STOWED'
-    assert robot.rope_length(world.model) == pytest.approx(config.Winch.STOW_LENGTH)
-
-
-def test_winch_requires_rope_and_flag():
-    with pytest.raises(ValueError):
-        Robot().pay_out()
-    with pytest.raises(AssertionError):   # 로프(tendon) 없이 winch=True 면 bind 에서 멈춤
-        build_world(parts=[Robot(winch=True)], gravity=0)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -495,27 +415,10 @@ def test_u_safe_outline_by_hand():
     assert not config.hull_contains(np.array([x, half - .02, 0.]))
     assert config.hull_contains(np.array([x, half + .02, 0.]))
     # 넓이 손 계산: 선미~홈 앞끝 직사각형 − 홈 곧은 구간 − 안쪽 반타원 + 바깥 반타원
-    #   WATERPLANE_AREA 는 물 복셀 칸 계단 근사. tube 는 다리 폭 = 칸 폭이라 2 % 안 (아치 계단만),
-    #   no_tube 는 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 약 6 % 작게 잡힘
+    #   WATERPLANE_AREA 는 물 복셀 칸 계단 근사. 다리(0.14 m)가 칸(0.0975 m)과 안 맞아 약 6 % 작게 잡힘
     area = (slot_d * B - (slot_d - inner) * slot_w - math.pi * inner * slot_w / 4
             + math.pi * (L - slot_d) * B / 4)
-    assert Hull.WATERPLANE_AREA == pytest.approx(area, rel=2e-2 if config.ROBOT_VARIANT == "tube" else 7e-2)
-
-
-def test_slot_fits_lifebuoy_and_tow_point_is_at_slot_front():
-    # 홈 폭 > 구명환 바깥지름, 줄 묶는 점 = 홈 앞끝 가운데 (구명환이 홈 가운데로 끌려 나감)
-    if Hull.SHAPE == "box" or config.ROBOT_VARIANT != "tube":
-        pytest.skip("구명환을 싣는 배 시험")
-    outer = 2 * (config.Lifebuoy.CENTERLINE_RADIUS + config.Lifebuoy.TUBE_RADIUS)
-    assert Hull.SLOT_WIDTH > outer
-    # 2026-11-30: 환은 홈 안 높이 가운데에 들어감 → 환 두께 < 배 높이, 환 둘레가 안쪽 반원 안
-    assert 2 * config.Lifebuoy.TUBE_RADIUS < Hull.HEIGHT
-    assert config.Launcher.MOUNT_B[2] == 0.0
-    assert outer / 2 < Hull.U_INNER_ARCH_DEPTH and outer / 2 < Hull.SLOT_WIDTH / 2
-    slot_front = -Hull.LENGTH / 2 + Hull.SLOT_DEPTH
-    assert Hull.TOW_POINT_B[:2] == pytest.approx((slot_front, 0.))
-    assert not config.hull_contains(np.array([slot_front - .01, 0., 0.]))   # 바로 뒤는 비어 있음 (홈)
-    assert config.hull_contains(np.array([slot_front + .01, 0., 0.]))       # 바로 앞은 연결부
+    assert Hull.WATERPLANE_AREA == pytest.approx(area, rel=7e-2)
 
 
 def test_center_of_mass_sits_over_center_of_buoyancy():
@@ -531,3 +434,11 @@ def test_camera_sits_on_bridge_center():
     x, y, z = Sensors.CAMERA_POS_B
     assert -Hull.LENGTH / 2 + Hull.SLOT_DEPTH < x < Hull.BOW_START_X and y == 0
     assert z > Hull.HEIGHT / 2
+
+
+def test_robot_builds_grip_site():
+    """손잡이 점(boat_grip)은 Robot 이 config.Hull.GRIP_POINT_B 에 만든다 (2026-12-04)."""
+    world = build_world(parts=[Robot()], gravity=0)
+    site = world.model.site(config.Names.BOAT_GRIP_SITE)
+    assert world.model.body(int(site.bodyid[0])).name == config.Names.BOAT_BODY
+    np.testing.assert_allclose(site.pos, config.Hull.GRIP_POINT_B)

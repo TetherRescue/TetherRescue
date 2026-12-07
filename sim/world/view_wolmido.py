@@ -1,9 +1,9 @@
 """월미도 해안 구조 시나리오: python -m sim.world.view_wolmido [--env calm|waves|low_tide] [--weather clear|rain|fog]
 [--calm-person] [--speed 1.5] [--no-shadow] [--headless].
 
-사람은 바다 한가운데에 구명환 없이 떠 있다. 구조 로봇(동경 A형 선체)은 구명환을 발사대에 싣고 해변 물가에서 출발해
-사람 둘레를 돌아 선미를 사람 쪽으로 두고 멈춘 뒤 구명환을 쏜다(동경 Launcher·LaunchMission). 사람이 잡으면
-해변 쪽으로 끌고 와 물가 10m 앞에서 멈춘다. 화면은 기본 1.5배속으로 보여 준다 (--speed). 2배속은 물리 계산이 못 따라간다 (2026-11-25 측정 x1.8~2.2 한계).
+사람은 바다 한가운데에 구명환 없이 떠 있다. 구조 로봇(튜브 없는 배)은 해변 물가에서 출발해 사람 둘레를 돌아
+선미를 사람 쪽으로 두고 후진하고, 사람이 배 손잡이를 잡으면(태수 HoldMission) 해변 쪽으로 끌고 와 물가 앞에서 멈춘다.
+2026-12-07 동경: 구명환 발사(Launcher·LaunchMission)는 뺐다 (팀 결정: 튜브 없는 배로만 견인). 화면은 기본 1.5배속으로 보여 준다 (--speed). 2배속은 물리 계산이 못 따라간다 (2026-11-25 측정 x1.8~2.2 한계).
 환경 3개는 같은 맵에서 조건만 다르다 (config.Wolmido.ENVIRONMENTS):
   calm      만조·잔잔한 물
   waves     만조·파도(물 담당 기본 파도)
@@ -12,7 +12,7 @@
   날씨(sim.world.weather_wolmido): clear 맑음 · rain 비 · fog 안개. 화면(하늘·조명·안개·빗줄기·수면 색)만 바꾸고
     파도·물때는 위 환경이 정한다. 화면을 보는 중에 F6 맑음 · F7 비 · F8 안개로 바로 바꿀 수 있다
     (F1~F5·글자 키는 MuJoCo 뷰어가 이미 쓴다).
-  사람(sim.world.struggle): 구명환을 잡기 전까지 물속에 선 자세로 허우적대고, 주기마다 손을 흔들며 HELP!를 띄운다.
+  사람(sim.world.struggle): 배를 잡기 전까지 물속에 선 자세로 허우적대고, 주기마다 손을 흔들며 HELP!를 띄운다.
     화면 실행은 기본으로 켜고, --calm-person 으로 끈다. build_wolmido는 기본으로 끈다 (기존 시험과 같은 물리).
 """
 
@@ -46,32 +46,26 @@ def beach_start(world_map, victim):
 WEATHER_KEYS = {295: 'clear', 296: 'rain', 297: 'fog'}   # GLFW 키 코드: F6, F7, F8
 
 
-def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watchdog_settings=None,
-                  wave_set=None, tide_drop=None):
-    """월미도 맵·환경에 동경 구명환 발사 시나리오(LaunchMission)를 조립한다. (LaunchMission, WolmidoMap)을 돌려준다.
+def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings=None, wave_set=None, tide_drop=None):
+    """월미도 맵·환경에 잡기 구조 시나리오(HoldMission)를 조립한다. (HoldMission, WolmidoMap)을 돌려준다.
 
-    배는 해변 물가에서 사람 쪽을 보고 출발하고, 구명환은 배 발사대에 실려 있다. 사람은 바다 한가운데에 구명환 없이 떠 있다.
-    조립 순서·부품은 동경 build_launch_mission과 같고, 맵(WolmidoMap)과 환경의 파도만 더한다 (그 파일은 바꾸지 않음).
-    weather: 날씨 이름(None이면 날씨 부품 없음). 표시만 바꾼다. struggle=True면 사람이 허우적대고 손을 흔든다(힘이 더해짐).
+    배는 해변 물가에서 사람 쪽을 보고 출발한다. 사람은 바다 한가운데에 떠 있고, 배가 후진해 오면 배 손잡이를 잡는다
+    (2026-12-04 태수, hold_mission.py). 맵(WolmidoMap)과 환경의 파도를 더한다.
+    weather: 날씨 이름(None이면 날씨 부품 없음). 표시만 바꾼다. struggle=True면 사람이 허우적대고 손을 흔들고,
+    손잡이가 가까우면 헤엄쳐 와 잡는다 (힘이 더해짐).
     환경에 파도가 있으면 평평한 수면 판 대신 파도 모양 수면(WaveSurface)을 그린다 (표시만).
-    튜브 없는 배(TETHER_ROBOT=no_tube)는 구명환·발사대·줄 없이 사람이 배를 직접 잡는 HoldMission 을 돌려준다
-    (2026-12-04 태수, hold_mission.py). 이때 launch 설정은 쓰지 않는다.
+    2026-12-07 동경: 튜브 있는 배(구명환 발사 LaunchMission)와 launch 설정을 뺐다.
     """
-    from sim.robot.launcher import Launcher
     from sim.robot.robot import Robot
     from sim.water.water import Water
-    from sim.world.grasp import GraspSettings, HumanGrasp
-    from sim.world.launch_mission import LaunchMission, LaunchSettings
-    from sim.world.lifebuoy import Lifebuoy
-    from sim.world.rescue_mission import RescueMissionSettings
+    from sim.world.hold_mission import HoldMission, hold_parts
+    from sim.world.hold_mission import RescueMissionSettings
     from sim.world.victim import make_victim
-    from sim.world.tether import Tether
     from sim.world.wave_visual import WaveSurface
     from sim.world.weather_wolmido import WolmidoWeather
     from sim.world.world import build_world
 
     setting = WolmidoMap.environment(env)
-    launch = LaunchSettings() if launch is None else launch
     if tide_drop is None:
         tide_drop = setting['tide_drop']
     if not math.isfinite(tide_drop) or tide_drop < 0:
@@ -79,21 +73,12 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watc
     world_map = WolmidoMap(tide_drop=tide_drop)
     start, yaw, tow_heading, tow_distance = beach_start(world_map, setting['victim'])
     surface = config.WaterParams.SURFACE_Z
-    ring_kit = config.ROBOT_VARIANT == 'tube'
-    robot = Robot(position=(*start, surface + config.Hull.HEIGHT / 2 - config.Expect.DRAFT), yaw=yaw, winch=ring_kit)
-    if ring_kit:
-        grasp = HumanGrasp(settings=GraspSettings(max_distance=launch.reach,
-                                                  max_relative_speed=launch.grab_relative_speed))
-        kit = [Lifebuoy(grip_sites=True), Tether(enabled=True, attached=True), grasp,
-               Launcher(ring_site=grasp.ring_name)]
-    else:
-        from sim.world.hold_mission import hold_parts
-        kit = hold_parts()
-        grasp = kit[1]
-    human, victim = make_victim(setting['victim'], tow_heading, grasp=grasp, lay_back=ring_kit)
+    robot = Robot(position=(*start, surface + config.Hull.HEIGHT / 2 - config.Expect.DRAFT), yaw=yaw)
+    kit = hold_parts()
+    grasp = kit[1]
+    human, victim = make_victim(setting['victim'], tow_heading, grasp=grasp, lay_back=False)
     waves = getattr(config.WaterParams, setting['waves']) if wave_set is None else tuple(wave_set)
-    floating = [config.Names.HUMAN_BODY] + ([config.Names.LIFEBUOY_BODY] if ring_kit else [])
-    water = Water(waves=waves, floating_bodies=floating, surface_visual=not waves)
+    water = Water(waves=waves, floating_bodies=[config.Names.HUMAN_BODY], surface_visual=not waves)
     from sim.world.shore_call import wolmido_shore_call
     shore = wolmido_shore_call(world_map, start, yaw, setting['victim'])
     parts = [water, robot, human, *kit, world_map, shore]
@@ -106,14 +91,8 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, launch=None, watc
     world = build_world(parts=parts)
     mujoco.mj_forward(world.model, world.data)
     tow = RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7)
-    if not ring_kit:
-        from sim.world.hold_mission import HoldMission
-        mission = HoldMission(world, robot, grasp, tow_heading=tow_heading, settings=tow,
-                              watchdog_settings=watchdog_settings)
-        return mission, world_map
-    _ring, rope, _grasp, launcher = kit
-    mission = LaunchMission(world, robot, launcher, grasp, rope, tow_heading=tow_heading,
-                            settings=tow, launch=launch, watchdog_settings=watchdog_settings)
+    mission = HoldMission(world, robot, grasp, tow_heading=tow_heading, settings=tow,
+                          watchdog_settings=watchdog_settings)
     return mission, world_map
 
 
@@ -176,11 +155,7 @@ def run_headless(mission, timeout):
     if not mission.arrived:
         raise RuntimeError(f'{timeout:g}초 안에 구조를 끝내지 못했습니다 ({mission.readings()["phase"]}).')
     state = mission.readings()
-    shot, landing = state['shot'], state['landing']
-    if shot is None:   # 튜브 없는 배: 발사 없이 사람이 배를 잡음
-        return (f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
-    return (f"발사 {shot['time']:.1f}초 (거리 {shot['distance']:.2f} m) → 착수 잡는 점-손 {landing['grip_to_hand']:.2f} m → "
-            f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m")
+    return f"잡음 {mission.grab_time:.1f}초 → 견인 완료 {data.time:.1f}초, 사람 진행 {state['tow_progress']:.2f} m"
 
 
 def _part(world, kind):
@@ -206,9 +181,8 @@ def upload_wave(viewer, wave, started):
 def run_viewer(mission, title, speed=1.):
     import time
     import mujoco.viewer
-    from sim.world.rope_visual import draw_rope
     from sim.world.struggle import Struggle
-    from sim.world.view_launch import FRAME, TEXT_INTERVAL, Playback
+    from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
     from sim.world.wave_visual import WaveSurface
     from sim.world.weather_wolmido import WolmidoWeather
 
@@ -231,7 +205,7 @@ def run_viewer(mission, title, speed=1.):
         viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 55., 140., -28.
         if sky is not None:
             viewer.user_scn.flags[mujoco.mjtRndFlag.mjRND_FOG] = sky.foggy
-        # 흐른 실제 시간 × 배속만큼 진행하고, 글자는 TEXT_INTERVAL 마다만 바꾼다 (동경 view_launch 의 Playback 그대로).
+        # 흐른 실제 시간 × 배속만큼 진행하고, 글자는 TEXT_INTERVAL 마다만 바꾼다 (view_hold 의 Playback 그대로).
         # 예전처럼 매 장 set_texts 를 부르면 WSL 에서 렌더를 기다리느라 배속보다 훨씬 느리게 보였다 (2026-11-25)
         playback = Playback(speed, world.model.opt.timestep)
         text_due, shown = 0., (time.monotonic(), world.data.time)
@@ -254,8 +228,6 @@ def run_viewer(mission, title, speed=1.):
                 if not mission.failed and not mission.arrived:
                     playback.advance(step_once)
                 viewer.user_scn.ngeom = 0   # 매 화면 줄·팔다리·빗줄기를 새로 그린다
-                if mission.rope is not None:   # 튜브 없는 배는 줄이 없다
-                    draw_rope(viewer.user_scn, world.model, world.data, mission.rope)
                 if shore is not None:
                     shore.draw(viewer.user_scn)
                 if struggle is not None:
@@ -274,7 +246,6 @@ def run_viewer(mission, title, speed=1.):
                 actual = (world.data.time - shown[1]) / max(started - shown[0], 1e-9)   # 실제로 나온 배속
                 text_due, shown = started + TEXT_INTERVAL, (started, world.data.time)
                 state = mission.readings()
-                landing = state['landing']
                 if shore is not None and not shore.done:
                     status = shore.label()
                 else:
@@ -282,11 +253,10 @@ def run_viewer(mission, title, speed=1.):
                 weather = '' if sky is None else 'Weather\n'
                 weather_value = '' if sky is None else f'{sky.name}  (F6 clear / F7 rain / F8 fog)\n'
                 viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                   f'{title} (x{speed:g}, now x{actual:.1f})\n{weather}Phase\nTime\nLauncher\nGrip-hand gap\nLanding miss\nHeld\n'
-                                   'Tension\nPerson towed',
-                                   f"\n{weather_value}{status}\n{world.data.time:.1f} s\n{state['launcher']}\n{state['hand_gap']:.2f} m\n"
-                                   + (f"{landing['grip_to_hand']:.2f} m" if landing else '-')
-                                   + f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m")])
+                                   f'{title} (x{speed:g}, now x{actual:.1f})\n{weather}Phase\nTime\nHandle-hand gap\nHeld\n'
+                                   'Grip force\nPerson towed',
+                                   f"\n{weather_value}{status}\n{world.data.time:.1f} s\n{state['hand_gap']:.2f} m"
+                                   f"\n{state['held']}\n{state['tension']:.1f} N\n{state['tow_progress']:.2f} m")])
             viewer.sync()
             time.sleep(max(0., FRAME - (time.monotonic() - started)))
 
@@ -306,7 +276,7 @@ def main():
         parser.error('--speed 는 양수여야 합니다.')
     mission, world_map = build_wolmido(args.env, weather=args.weather, struggle=not args.calm_person)
     if args.no_shadow:
-        mission.world.model.light_castshadow[:] = 0   # 그리기에만 쓰는 값 (물리와 무관, 동경 view_launch 와 같은 옵션)
+        mission.world.model.light_castshadow[:] = 0   # 그리기에만 쓰는 값 (물리와 무관, view_hold 와 같은 옵션)
     if args.headless:
         try:
             print(f'[{args.env}] ' + run_headless(mission, args.timeout))

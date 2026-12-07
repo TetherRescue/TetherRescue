@@ -1,4 +1,10 @@
-"""배 없이 사람↔구명환↔로프의 받기 전·잡기·놓기 힘 전달을 검증한다."""
+"""사람 손으로 배 손잡이 잡기·놓기 (HumanGrasp). 무중력·물 없음.
+
+2026-12-07 튜브 정리: 예전 구명환 장면(GraspDemo)을 배 손잡이로 바꿨다. 배는 사람 바깥쪽(손 쪽)을 향하게 돌려
+손잡이(선미 홈 입구)를 손 바로 옆에 둔다 → 팔이 선체와 겹치지 않는다.
+"""
+import math
+
 import numpy as np
 import pytest
 
@@ -6,196 +12,141 @@ mujoco = pytest.importorskip('mujoco')
 
 from sim import config
 from sim.frames import body_velocity_w
-from sim.world.grasp import HumanGrasp, GraspSettings
-from sim.world.human import Human
-from sim.world.lifebuoy import Lifebuoy
-from sim.world.scenarios import GraspDemo
-from sim.world.world import build_world
+from sim.world.grasp import GraspSettings, HumanGrasp
+from sim.world.world import advance_world
 
 
-def physics_step(world):
-    mujoco.mj_forward(world.model, world.data)
-    world.acc.reset()
-    for part in world.parts:
-        part.add_forces(world.model, world.data, world.acc)
-    world.acc.apply(world.model, world.data)
-    mujoco.mj_step(world.model, world.data)
-    mujoco.mj_forward(world.model, world.data)
+def _scene(hand='left', offset=.02, settings=None):
+    """무중력: 누운 사람 + 손 옆에 손잡이가 오게 둔 배. 반환 (world, robot, human, grasp)."""
+    from sim.robot.robot import Robot
+    from sim.world.hold_mission import BoatHandle, hold_grasp
+    from sim.world.human import Human
+    from sim.world.world import build_world
+
+    side = 1. if hand == 'left' else -1.
+    robot = Robot(position=(0., 3. * side, 0.), yaw=side * math.pi / 2)   # 앞 = 사람 바깥쪽
+    human = Human(position=(0., 0., 0.), grip_sites=True)
+    grasp = hold_grasp(hand=hand)
+    if settings is not None:
+        grasp.settings = settings
+    world = build_world(parts=[robot, human, BoatHandle(), grasp], gravity=0)
+    model, data = world.model, world.data
+    mujoco.mj_forward(model, data)
+    address = model.jnt_qposadr[robot.joint_id]
+    data.qpos[address:address + 3] += (data.site_xpos[grasp.hand_site] + (0., offset * side, 0.)
+                                       - data.site_xpos[grasp.target_site])
+    mujoco.mj_forward(model, data)
+    return world, robot, human, grasp
 
 
-def acceleration(world):
-    mujoco.mj_forward(world.model, world.data)
-    world.acc.reset()
-    for part in world.parts:
-        part.add_forces(world.model, world.data, world.acc)
-    world.acc.apply(world.model, world.data)
-    mujoco.mj_forward(world.model, world.data)
-
-
-def test_initially_independent_not_worn_and_rope_already_connected():
-    demo = GraspDemo()
-    model, data = demo.world.model, demo.world.data
-    assert model.body_parentid[demo.ring.body_id] == 0
-    assert model.body_parentid[demo.human.body_id] == 0
-    assert model.body_mass[demo.human.body_id] == pytest.approx(70)
-    assert model.body_mass[demo.ring.body_id] == pytest.approx(config.Lifebuoy.MASS)
-    assert model.nv == 18  # 시험 질점·사람·구명환 각각 자유 관절
-    assert not demo.grasp.is_held(data)
-    assert demo.rope.attached
-    assert demo.rope.body_ids[1] == demo.ring.body_id
-    assert config.Names.BOAT_BODY not in [model.body(i).name for i in range(model.nbody)]
-    # 환은 몸통을 둘러싸지 않고 손 옆에 있다.
-    assert data.xpos[demo.ring.body_id, 1] > .9
-    ring_geoms = np.flatnonzero(model.geom_bodyid == demo.ring.body_id)
-    assert min(mujoco.mj_geomDistance(model, data, human, ring, 1., None)
-               for human in demo.human.geom_ids.values() for ring in ring_geoms) > 0
-
-
-def test_rope_pulls_only_ring_before_receipt():
-    demo = GraspDemo()
-    world = demo.world
-    world.data.qpos[0] += 1.5  # 시험 초기 배치: 줄을 기준 길이보다 1m 늘린다.
-    acceleration(world)
-    dof = world.model.jnt_dofadr[demo.human.joint_id]
-    np.testing.assert_allclose(world.data.qacc[dof:dof + 6], 0, atol=1e-10)
-    ring_joint = world.model.joint(config.Names.LIFEBUOY_FREE).id
-    ring_dof = world.model.jnt_dofadr[ring_joint]
-    # 1m 늘어난 줄의 장력 k×1m가 구명환 질량만 가속한다.
-    assert world.data.qacc[ring_dof] == pytest.approx(config.Tether.STIFFNESS * 1.0 / config.Lifebuoy.MASS)
-    assert demo.rope.tension(world.model, world.data) == pytest.approx(config.Tether.STIFFNESS * 1.0)
+def test_starts_independent_and_not_held():
+    world, robot, human, grasp = _scene()
+    model, data = world.model, world.data
+    assert model.body_parentid[robot.body_id] == 0 and model.body_parentid[human.body_id] == 0
+    assert grasp.target_body_id == robot.body_id and grasp.free_rotation
+    assert not grasp.is_held(data) and model.neq == 1
+    assert grasp.metrics(model, data)['distance'] == pytest.approx(.02, abs=1e-9)
 
 
 @pytest.mark.parametrize('condition', ['no_signal', 'far', 'fast', 'spinning', 'nonfinite'])
 def test_grab_rejects_invalid_delivery_conditions(condition):
-    demo = GraspDemo()
-    world = demo.world
-    ring_joint = world.model.joint(config.Names.LIFEBUOY_FREE).id
-    qadr, dof = world.model.jnt_qposadr[ring_joint], world.model.jnt_dofadr[ring_joint]
+    world, robot, _, grasp = _scene()
+    model, data = world.model, world.data
+    qadr, dof = model.jnt_qposadr[robot.joint_id], model.jnt_dofadr[robot.joint_id]
     if condition == 'far':
-        world.data.qpos[qadr] += .5
+        data.qpos[qadr + 1] += 1.
     elif condition == 'fast':
-        world.data.qvel[dof] = .3
+        data.qvel[dof] = 1.
     elif condition == 'spinning':
-        # 잡기 site를 통과하는 회전축: site 선속도는 0에 가깝지만 회전은 빠르다.
-        offset = world.model.site_pos[demo.grasp.ring_site]
-        omega = 2 * offset / np.linalg.norm(offset)
-        world.data.qvel[dof + 3:dof + 6] = omega
-    mujoco.mj_forward(world.model, world.data)
+        # 손잡이 둘레로 빠르게 돈다: 손잡이 선속도는 0, 회전만 빠름 (몸 좌표 각속도, 원점 → 손잡이 축)
+        offset = model.site_pos[grasp.target_site] - model.body_ipos[robot.body_id]
+        data.qvel[dof + 3:dof + 6] = 2 * offset / np.linalg.norm(offset)
+    mujoco.mj_forward(model, data)
     if condition == 'nonfinite':
-        world.data.qvel[dof] = float('nan')
-    assert not demo.grasp.try_grab(world.model, world.data, delivery_ready=condition != 'no_signal')
-    assert not demo.grasp.is_held(world.data)
+        data.qvel[dof] = float('nan')
+    assert not grasp.try_grab(model, data, delivery_ready=condition != 'no_signal')
+    assert not grasp.is_held(data)
 
 
 def test_grab_captures_current_pose_without_teleport_or_velocity_reset():
-    demo = GraspDemo()
-    world = demo.world
-    # 전체를 90도 돌려 최초 배치에 끌려가는 잘못된 고정을 검출한다.
-    rotation = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
-    for name in (config.Names.HUMAN_FREE, config.Names.LIFEBUOY_FREE):
-        joint = world.model.joint(name).id
-        address = world.model.jnt_qposadr[joint]
-        world.data.qpos[address:address + 3] = rotation @ world.data.qpos[address:address + 3]
-        world.data.qpos[address + 3:address + 7] = [2**-.5, 0, 0, 2**-.5]
-    ring_joint = world.model.joint(config.Names.LIFEBUOY_FREE).id
-    ring_address = world.model.jnt_qposadr[ring_joint]
-    tilted = np.empty(4)
-    mujoco.mju_mulQuat(tilted, world.data.qpos[ring_address + 3:ring_address + 7],
-                      np.array([np.cos(.2), np.sin(.2), 0., 0.]))
-    world.data.qpos[ring_address + 3:ring_address + 7] = tilted
-    mujoco.mj_forward(world.model, world.data)
-    world.data.qpos[ring_address:ring_address + 3] += (
-        world.data.site_xpos[demo.grasp.hand_site] - world.data.site_xpos[demo.grasp.ring_site] + [.02, 0, 0])
-    mujoco.mj_forward(world.model, world.data)
-    world.data.qvel[:] = .001
-    mujoco.mj_forward(world.model, world.data)
-    qpos, qvel, time = world.data.qpos.copy(), world.data.qvel.copy(), world.data.time
-    assert demo.grasp.try_grab(world.model, world.data, delivery_ready=True)
-    np.testing.assert_array_equal(world.data.qpos, qpos)
-    np.testing.assert_array_equal(world.data.qvel, qvel)
-    assert world.data.time == time
-    mujoco.mj_forward(world.model, world.data)
-    np.testing.assert_allclose(world.data.efc_pos[:6], 0, atol=1e-10)
-    # 중복 전달 신호로 제약이나 외력이 중복 생성되지 않는다.
-    assert demo.grasp.try_grab(world.model, world.data, delivery_ready=True)
-    assert world.model.neq == 1
+    world, _, _, grasp = _scene()
+    model, data = world.model, world.data
+    data.qvel[:] = .001
+    mujoco.mj_forward(model, data)
+    qpos, qvel, time = data.qpos.copy(), data.qvel.copy(), data.time
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    np.testing.assert_array_equal(data.qpos, qpos)
+    np.testing.assert_array_equal(data.qvel, qvel)
+    assert data.time == time
+    mujoco.mj_forward(model, data)
+    rows = data.efc_type == int(mujoco.mjtConstraint.mjCNSTR_EQUALITY)
+    np.testing.assert_allclose(data.efc_pos[rows][:3], 0, atol=1e-10)   # 잡는 순간 자리 그대로 (위치만 고정)
+    # 중복 전달 신호로 제약이 중복 생성되지 않는다
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    assert model.neq == 1
 
 
-def test_human_receives_rope_force_only_after_grabbing_ring():
-    demo = GraspDemo()
-    world = demo.world
-    world.data.qpos[0] += 1.5
-    mujoco.mj_forward(world.model, world.data)
-    assert demo.grasp.try_grab(world.model, world.data, delivery_ready=True)
-    acceleration(world)
-    dof = world.model.jnt_dofadr[demo.human.joint_id]
-    assert world.data.qacc[dof] > 1.
-    initial = world.data.xpos[demo.human.body_id].copy()
+@pytest.mark.parametrize('grab', [True, False])
+def test_boat_pulls_human_only_after_grabbing(grab):
+    world, robot, human, grasp = _scene()
+    model, data = world.model, world.data
+    if grab:
+        assert grasp.try_grab(model, data, delivery_ready=True)
+    robot.set_command(.5)     # 배가 +y (사람 바깥쪽) 으로 간다 (물 없음 → 흡입구는 늘 물속으로 본다)
+    start = data.xpos[human.body_id].copy()
     for _ in range(500):
-        physics_step(world)
-    assert world.data.xpos[demo.human.body_id, 0] > initial[0] + .05
-    assert demo.grasp.is_held(world.data)
-    assert not world.data.warning.number.any()
+        advance_world(world)
+    moved = data.xpos[human.body_id, 1] - start[1]
+    if grab:
+        assert moved > .1 and grasp.is_held(data)
+    else:
+        assert abs(moved) < 1e-9 and not grasp.is_held(data)
+    assert not data.warning.number.any()
 
 
-def test_releasing_preserves_momentum_and_removes_further_direct_rope_force():
-    demo = GraspDemo()
-    for _ in range(3500):
-        demo.step()  # 7초: 받은 뒤 견인되는 도중.
-    world = demo.world
-    assert demo.grasp.is_held(world.data)
-    qpos, qvel = world.data.qpos.copy(), world.data.qvel.copy()
-    assert demo.grasp.release(world.model, world.data)
-    np.testing.assert_array_equal(world.data.qpos, qpos)
-    np.testing.assert_array_equal(world.data.qvel, qvel)
-    velocity, _ = body_velocity_w(world.model, world.data, demo.human.body_id)
+def test_releasing_preserves_momentum_and_removes_the_pull():
+    world, robot, human, grasp = _scene()
+    model, data = world.model, world.data
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    robot.set_command(.5)
+    for _ in range(500):
+        advance_world(world)
+    qpos, qvel = data.qpos.copy(), data.qvel.copy()
+    assert grasp.release(model, data)
+    np.testing.assert_array_equal(data.qpos, qpos)
+    np.testing.assert_array_equal(data.qvel, qvel)
+    velocity, _ = body_velocity_w(model, data, human.body_id)
     assert np.linalg.norm(velocity) > .05
-    start = world.data.xipos[demo.human.body_id].copy()
-    for _ in range(500):
-        demo.fixture.target[0] += .001
-        physics_step(world)
-    new_velocity, _ = body_velocity_w(world.model, world.data, demo.human.body_id)
-    np.testing.assert_allclose(new_velocity, velocity, atol=1e-6)  # 1스텝 수치 오차 수준 (측정 6e-8)
-    assert np.linalg.norm(world.data.xipos[demo.human.body_id] - start) > .05
-    assert world.data.nefc == 0
-    assert not demo.grasp.is_held(world.data)
+    mujoco.mj_subtreeVel(model, data)
+    com_velocity = data.subtree_linvel[human.body_id].copy()
+    robot.set_command(1.)          # 놓은 뒤에는 배가 세게 가도 사람 속도는 그대로
+    for _ in range(200):
+        advance_world(world)
+    # 놓은 뒤 사람에게 걸리는 힘은 없다 (접촉·제약·외력 0). 무게중심 속도는 도는 몸의 적분 오차만큼만 바뀐다:
+    #   2026-12-07 손잡이가 홈 앞끝으로 들어가 잡힌 동안 더 빨리 돌게 되어 2.5e-4 m/s / 0.4 초 (전에는 3.5e-6).
+    #   아직 잡혀 있으면 배 추력 때문에 이보다 훨씬 크게(0.1 m/s 이상) 바뀐다
+    mujoco.mj_subtreeVel(model, data)
+    np.testing.assert_allclose(data.subtree_linvel[human.body_id], com_velocity, atol=1e-3)
+    assert not grasp.is_held(data)
 
 
-def test_right_hand_can_receive_the_opposite_rim():
-    human = Human(grip_sites=True)
-    hand = np.asarray(config.Human.GRIP_R_POINT_B) + human.position
-    ring = Lifebuoy(attached=False, grip_sites=True,
-                    position=hand - np.asarray(config.Lifebuoy.GRIP_R_POINT_B) + [.02, 0, 0])
-    grasp = HumanGrasp(hand='right')
-    world = build_world(parts=[human, ring, grasp], gravity=0)
+def test_right_hand_can_grab():
+    world, _, _, grasp = _scene(hand='right')
+    assert grasp.hand_name == config.Names.HUMAN_GRIP_R_SITE
     assert grasp.try_grab(world.model, world.data, delivery_ready=True)
     assert grasp.is_held(world.data)
 
 
 def test_reset_releases_constraint_and_restores_its_reference():
-    demo = GraspDemo()
-    world = demo.world
-    reference = world.model.eq_data.copy()
-    assert demo.grasp.try_grab(world.model, world.data, delivery_ready=True)
-    mujoco.mj_resetData(world.model, world.data)
-    demo.grasp.reset(world.model, world.data)
-    assert not demo.grasp.is_held(world.data)
-    np.testing.assert_array_equal(world.model.eq_data, reference)
-
-
-def test_gravity_buoyancy_and_drag_with_independent_person_and_ring():
-    demo = GraspDemo(water=True)
-    assert demo.world.model.opt.gravity[2] < 0
-    assert not demo.grasp.is_held(demo.world.data)
-    water = demo.world.parts[0]
-    assert {target['body_id'] for target in water.targets} == {demo.human.body_id, demo.ring.body_id}
-    for _ in range(2000):
-        demo.step()
-    assert demo.grasp.is_held(demo.world.data)
-    assert demo.world.data.time == pytest.approx(4.)
-    assert np.max(np.abs(demo.world.data.efc_pos)) < .03
-    assert demo.rope.tension(demo.world.model, demo.world.data) > 1.
-    assert not demo.world.data.warning.number.any()
+    world, _, _, grasp = _scene()
+    model, data = world.model, world.data
+    reference = model.eq_data.copy()
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    assert not np.array_equal(model.eq_data, reference)
+    mujoco.mj_resetData(model, data)
+    grasp.reset(model, data)
+    assert not grasp.is_held(data)
+    np.testing.assert_array_equal(model.eq_data, reference)
 
 
 @pytest.mark.parametrize('options', [dict(max_distance=0), dict(max_relative_speed=-1),
@@ -205,24 +156,15 @@ def test_invalid_grasp_settings_fail(options):
         GraspSettings(**options)
 
 
-def test_grasp_requires_independent_bodies_and_explicit_sites():
-    with pytest.raises(ValueError, match='site'):
-        build_world(parts=[Human(), Lifebuoy(attached=False), HumanGrasp()])
-    world = build_world(parts=[Human(grip_sites=True), Lifebuoy(grip_sites=True), HumanGrasp()])
-    assert world.model.body_parentid[world.model.body(config.Names.LIFEBUOY_BODY).id] == 0
+def test_grasp_requires_target_and_explicit_sites():
+    from sim.robot.robot import Robot
+    from sim.world.hold_mission import BoatHandle, hold_grasp
+    from sim.world.human import Human
+    from sim.world.world import build_world
 
-
-def test_moving_fixture_without_delivery_never_tows_the_person():
-    demo = GraspDemo(receive=False)
-    start = demo.world.data.xpos[demo.human.body_id].copy()
-    ring_start = demo.world.data.xpos[demo.ring.body_id].copy()
-    maximum_tension = 0.
-    for _ in range(2500):
-        demo.step()
-        maximum_tension = max(maximum_tension, demo.rope.tension(demo.world.model, demo.world.data))
-    # 사람–구명환 접촉이 켜져 있어 끌려가는 환이 왼쪽 아래팔을 잠깐 스친다 (약 1.7 mm 밀림).
-    # 줄이 사람을 끄는 것과는 다르므로 cm 단위 이동만 견인으로 본다.
-    np.testing.assert_allclose(demo.world.data.xpos[demo.human.body_id], start, atol=5e-3)
-    assert np.linalg.norm(demo.world.data.xpos[demo.ring.body_id] - ring_start) > .05
-    assert maximum_tension > 1
-    assert not demo.grasp.is_held(demo.world.data)
+    with pytest.raises(TypeError):
+        HumanGrasp()                     # 잡을 몸체·잡는 점을 꼭 줘야 한다 (구명환 기본값 없음)
+    with pytest.raises(ValueError):
+        HumanGrasp(target_body='', target_site=config.Names.BOAT_GRIP_SITE)
+    with pytest.raises(ValueError, match='site'):   # 사람 손 잡기 site 가 없음
+        build_world(parts=[Robot(), Human(), BoatHandle(), hold_grasp()])

@@ -1,76 +1,87 @@
-"""기본 세계 조립과 배·로프·구명환·사람의 무중력 힘 전달 시험.
+"""기본 세계 조립과 배·사람(손으로 배 손잡이를 잡음)의 무중력 힘 전달 시험.
 
-수상 견인·정착 시험은 test_water_physics에서 실행한다.
+2026-12-07 튜브 정리: 예전엔 배 ↔ 로프 ↔ 구명환 ↔ 사람이었다. 지금은 사람이 배 손잡이를 잡는 weld 하나.
+수상 견인은 tests/world/test_hold_mission.py 에서 실행한다.
 """
 import numpy as np
 import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
-from sim.world.view_towing import advance, build_towing_world
-from sim.frames import body_velocity_w
+from sim import config
+from sim.world.world import advance_world as advance
 
 
 def test_default_assembly_runs_thousand_steps_without_warning():
-    from sim.world.world import advance_world, build_world
+    from sim.world.world import build_world
 
     world = build_world()
     for _ in range(1000):
-        advance_world(world)
+        advance(world)
         for state in (world.data.qpos, world.data.qvel, world.data.qacc):
             assert np.isfinite(state).all()
         assert not world.data.warning.number.any()
     assert world.data.time == pytest.approx(1000 * world.model.opt.timestep)
 
 
-def test_boat_tows_human_for_thousand_steps_without_reset():
-    world, robot, human, rope = build_towing_world()
-    assert rope.body_ids == (robot.body_id, world.model.body('lifebuoy').id)
+def _held_world():
+    """무중력: 배(선미가 −x) 뒤에 누운 사람. 손이 배 손잡이를 잡은 상태로 시작."""
+    from sim.robot.robot import Robot
+    from sim.world.grasp import GraspSettings
+    from sim.world.hold_mission import BoatHandle, hold_grasp
+    from sim.world.human import Human
+    from sim.world.world import build_world
+
+    robot = Robot(position=(.8, 0., .1))
+    human = Human(position=(0., 0., config.WaterParams.SURFACE_Z - .03), grip_sites=True)
+    grasp = hold_grasp()
+    world = build_world(parts=[robot, human, BoatHandle(), grasp], gravity=0)
+    mujoco.mj_forward(world.model, world.data)
+    # 시작 배치에서 바로 잡게 허용 범위를 넓힌다 (잡는 순간의 상대 위치를 그대로 유지)
+    grasp.settings = GraspSettings(max_distance=10., max_relative_speed=10., max_relative_angular_speed=10.)
+    assert grasp.try_grab(world.model, world.data, delivery_ready=True)
+    return world, robot, human, grasp
+
+
+def test_boat_tows_held_human_for_thousand_steps_without_reset():
+    world, robot, human, _ = _held_world()
+    robot.set_command(.2)
     start = world.data.xpos[human.body_id].copy()
-    max_tension = 0
     for _ in range(1000):
         advance(world)
-        max_tension = max(max_tension, rope.tension(world.model, world.data))
         for state in (world.data.qpos, world.data.qvel, world.data.qacc):
             assert np.isfinite(state).all()
-    assert world.data.time == pytest.approx(2)
+    assert world.data.time == pytest.approx(1000 * world.model.opt.timestep)
     assert world.data.xpos[human.body_id, 0] > start[0] + .1
-    assert max_tension > 0
     assert not world.data.warning.number.any()
 
 
-def test_rope_reaction_preserves_total_linear_momentum_without_thrust():
-    world, robot, human, rope = build_towing_world()
-    # 실제 로프 강성(1만 N/m)에서는 무중력의 환·사람이 줄에 홱 당겨져 20 rad/s 넘게 돈다.
-    # 기본 적분기(implicitfast, 0.002 s)는 빠른 회전의 원심 항에서 운동량 오차 ≈ 0.2 kg·m/s 를 만든다
-    # (시간 간격 1/4 → 오차 1/4 로 줄어 수치 오차임을 확인, 2026-11-17).
-    # 이 시험은 '줄 반작용이 같고 반대인가'를 보므로 회전 적분 오차가 작은 RK4 로 돌린다.
+def test_grip_reaction_preserves_total_linear_momentum_without_thrust():
+    world, robot, human, _ = _held_world()
+    # 잡기 weld 의 반작용이 같고 반대인지 본다. 회전 적분 오차가 작은 RK4 로 돌린다 (예전 로프 시험과 같은 이유)
     world.model.opt.integrator = mujoco.mjtIntegrator.mjINT_RK4
     robot.set_command(0)
-    initial_distance = world.data.ten_length[rope.tendon_id]
+    boat_v = world.model.jnt_dofadr[robot.joint_id]
+    world.data.qvel[boat_v] = .5      # 배만 +x 로 0.5 m/s → 잡은 손이 사람을 끌어온다
+    mujoco.mj_forward(world.model, world.data)
+    mujoco.mj_subtreeVel(world.model, world.data)
+    initial = world.model.body_subtreemass[0] * world.data.subtree_linvel[0].copy()
+    start = world.data.xpos[human.body_id, 0]
     for _ in range(500):
         advance(world)
-    # 몸체마다 원점 속도 × 질량은 무게중심이 원점에서 떨어진 몸체(A형 배, 카메라 팔)에서 틀리므로
-    # MuJoCo 가 계산한 전체 무게중심 속도 × 전체 질량으로 잰다 (2026-11-19)
     mujoco.mj_subtreeVel(world.model, world.data)
     momentum = world.model.body_subtreemass[0] * world.data.subtree_linvel[0]
-    # 총 322kg. RK4 측정 오차 ≈ 0.002 kg·m/s (잔여 속도 약 6e-6 m/s).
-    # 2026-11-19: 카메라 회전 팔(경첩 하나)이 생겨 줄에 홱 당겨진 배가 빠르게 돌 때 오차 ≈ 0.008 (팔 모터를 꺼도 0.004)
-    #   → 1e-2 허용 (속도로 약 3e-5 m/s). 팔 힘이 안쪽 힘이라는 건 tests/robot/test_inversion.py 가 1e-6 으로 확인.
-    np.testing.assert_allclose(momentum, 0, atol=1e-2)
-    assert world.data.ten_length[rope.tendon_id] < initial_distance
-    assert world.data.xpos[robot.body_id, 0] < 4
-    assert world.data.xpos[human.body_id, 0] > 0
+    np.testing.assert_allclose(momentum, initial, atol=1e-2)
+    assert world.data.xpos[human.body_id, 0] > start + .05
 
 
-def test_without_rope_thrust_does_not_move_human():
-    from sim.world.human import Human
-    from sim.world.lifebuoy import Lifebuoy
+def test_without_grip_thrust_does_not_move_human():
     from sim.robot.robot import Robot
+    from sim.world.human import Human
     from sim.world.world import build_world
 
-    robot, human = Robot(), Human()
-    world = build_world(parts=[robot, human, Lifebuoy()], gravity=0)
+    robot, human = Robot(), Human()   # 기본 위치 (서로 떨어져 있음, 잡기 없음)
+    world = build_world(parts=[robot, human], gravity=0)
     robot.set_command(.2)
     start = world.data.xpos[human.body_id].copy()
     boat_start = world.data.xpos[robot.body_id, 0]

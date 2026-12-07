@@ -1,7 +1,8 @@
-"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 자동 표기 → 항해 → 구명환 발사·견인.
+"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 자동 표기 → 항해 → 사람이 배를 잡음 → 견인.
 
-2026-12-02 동경: 도착 뒤 월미도와 같은 발사 구조(LaunchMission: 접근 → 선미 정렬 → 발사 → 잡기 → 견인)를 잇는다.
-견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지. 견인 중에도 배 카메라로 암초를 돌아간다.
+2026-12-02 동경: 도착 뒤 월미도와 같은 구조 흐름을 잇는다. 견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지.
+견인 중에도 배 카메라로 암초를 돌아간다.
+2026-12-07 동경: 튜브 있는 배(구명환 발사 LaunchMission)를 빼고 사람이 배를 잡는 HoldMission(태수 hold_mission.py)만 쓴다.
 """
 
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ from sim.robot.obstacle import AvoidSettings
 from sim.robot.person_camera import PersonCamera, PersonCameraSettings
 from sim.robot.phase_manager import ApproachSettings, PhaseManager
 from sim.world.coast_map import (
-    FLAT_WIDTH, SHORE_X, VICTIM_RANGE, build_hanagae_world, carry_loaded_ring, sand_toe_z, sand_top_xz,
+    FLAT_WIDTH, SHORE_X, VICTIM_RANGE, build_hanagae_world, sand_toe_z, sand_top_xz,
     water_launch_pose, _set_boat_pose,
 )
 from sim.world.shore_call import ShoreCall
@@ -26,7 +27,7 @@ class SortieStage(str, Enum):
     LAUNCHING = 'LAUNCHING'    # 사람이 배를 물에 띄움
     TRANSIT = 'TRANSIT'        # GPS 목표로 항해
     ARRIVED = 'ARRIVED'        # 익수자 근처 도착 (구조 장비가 없으면 여기서 끝)
-    RESCUE = 'RESCUE'          # 발사 구조 (LaunchMission: 접근·정렬 → 발사 → 잡기 → 견인)
+    RESCUE = 'RESCUE'          # 잡기 구조 (HoldMission: 접근·후진 → 사람이 배를 잡음 → 견인)
     COMPLETE = 'COMPLETE'      # 얕은 물까지 견인 완료
     FAILED = 'FAILED'          # 구조 실패 (watchdog)
 
@@ -116,13 +117,10 @@ class RescueSortie:
     """전체 틀의 한 에피소드. GPS 입력은 생략하고 익수자 좌표를 자동으로 찍는다."""
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
-        from sim.world.launch_mission import LaunchSettings
-
         self.settings = SortieSettings() if settings is None else settings
-        self.launch = LaunchSettings() if self.settings.rescue else None
         self.world, self.robot, self.water, self.human = build_hanagae_world(
             waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
-            splash_sea=splash_sea, rescue_kit=self.launch)
+            splash_sea=splash_sea, rescue=self.settings.rescue)
         self.stage = SortieStage.STOWED
         self.gps_fix = None
         self.controller = None
@@ -174,7 +172,6 @@ class RescueSortie:
         world = self.world
         if self.stage == SortieStage.STOWED:
             finished = self.shore.play_step(world, self.robot)
-            carry_loaded_ring(world.model, world.data, self.robot)   # 지나가던 사람이 옮기는 배에 실린 구명환
             if finished:
                 self._launch()
             return True
@@ -218,38 +215,25 @@ class RescueSortie:
         return True
 
     def _start_rescue(self):
-        """도착한 자리에서 발사 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
+        """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
 
-        튜브 없는 배(발사대 없음)는 사람이 배를 직접 잡는 HoldMission 으로 (2026-12-04 태수, hold_mission.py)."""
-        from sim.robot.launcher import Launcher
+        사람이 배를 직접 잡는 HoldMission (2026-12-04 태수, hold_mission.py). 12-07 동경: 구명환 발사 구조는 뺐다."""
         from sim.world.grasp import HumanGrasp
-        from sim.world.launch_mission import LaunchMission
-        from sim.world.rescue_mission import RescueMissionSettings
-        from sim.world.tether import Tether
+        from sim.world.hold_mission import HoldMission
+        from sim.world.hold_mission import RescueMissionSettings
         from sim.world.watchdog import WatchdogSettings
 
-        parts = self.world.parts
-        find = lambda kind: next(part for part in parts if isinstance(part, kind))   # noqa: E731
+        grasp = next(part for part in self.world.parts if isinstance(part, HumanGrasp))
         victim_x = float(self.world.data.xpos[self.human.body_id, 0])
         self.tow_goal = float(x_at_depth(TOW_END_DEPTH) - victim_x)
         # 견인이 200 m 가까이 되므로 월미도(견인 100 초·전체 240 초)보다 넉넉히. [시험값]
-        watchdog = WatchdogSettings(attach_timeout=20., tow_timeout=600., mission_timeout=900.)
+        # 잡기는 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지라 attach_timeout 을 길게 [시험값]
+        watchdog = WatchdogSettings(attach_timeout=40., tow_timeout=600., mission_timeout=900.)
         tow = RescueMissionSettings(tow_distance=self.tow_goal, tow_speed=TOW_SPEED)
         camera = self.person_camera if self.settings.aim == 'camera' else None
-        if not any(isinstance(part, Launcher) for part in parts):
-            from dataclasses import replace
-            from sim.world.hold_mission import HoldMission
-            # 잡기는 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지라 발사(쏘고 떨어지면 바로 잡음)보다 길게 [시험값]
-            self.mission = HoldMission(
-                self.world, self.robot, find(HumanGrasp), tow_heading=0., settings=tow,
-                watchdog_settings=replace(watchdog, attach_timeout=40.), tow_avoid=self.settings.tow_avoid,
-                person_camera=camera)
-            self.stage = SortieStage.RESCUE
-            return
-        self.mission = LaunchMission(
-            self.world, self.robot, find(Launcher), find(HumanGrasp), find(Tether), tow_heading=0.,
-            settings=tow, launch=self.launch, watchdog_settings=watchdog, tow_avoid=self.settings.tow_avoid,
-            person_camera=camera)
+        self.mission = HoldMission(
+            self.world, self.robot, grasp, tow_heading=0., settings=tow, watchdog_settings=watchdog,
+            tow_avoid=self.settings.tow_avoid, person_camera=camera)
         self.stage = SortieStage.RESCUE
 
     def close(self):

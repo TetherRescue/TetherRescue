@@ -7,12 +7,10 @@ mujoco = pytest.importorskip('mujoco')
 from sim import config
 from sim.frames import body_velocity_w
 from sim.world.human import Human
-from sim.world.lifebuoy import Lifebuoy
 from sim.robot.robot import Robot
-from sim.world.view_towing import advance, build_surface_towing_world
 from sim.water import water as water_module
 from sim.water.water import Water
-from sim.world.world import build_world
+from sim.world.world import advance_world as advance, build_world
 
 
 def boat_at(height, *, gravity=None):
@@ -125,33 +123,12 @@ def test_drag_removes_energy_for_translation_and_rotation():
     assert np.dot(load[:2], velocity[:2]) + np.dot(load[3:], omega) < 0
 
 
-def test_surface_towing_starts_slack_and_stays_afloat_for_ten_seconds():
-    world, boat, human, rope = build_surface_towing_world()
-    assert world.model.opt.gravity[2] == -config.Physics.GRAVITY
-    assert rope.tension(world.model, world.data) == 0
-    start = world.data.xpos[human.body_id].copy()
-    maximum_tension = 0
-    for i in range(5000):
-        advance(world)
-        maximum_tension = max(maximum_tension, rope.tension(world.model, world.data))
-        for state in (world.data.qpos, world.data.qvel, world.data.qacc):
-            assert np.isfinite(state).all()
-        if i >= 1000:
-            assert -.3 < world.data.xpos[boat.body_id, 2] < .4
-            assert -.6 < world.data.xpos[human.body_id, 2] < .4
-    assert world.data.time == pytest.approx(10)
-    assert world.data.xpos[human.body_id, 0] > start[0] + 1
-    assert maximum_tension > 1
-    assert not world.data.warning.number.any()
-
-
-def test_person_and_ring_float_without_thrust_or_rope():
-    from sim.world.grasp import HumanGrasp
+def test_person_floats_without_thrust():
+    # 2026-12-07 튜브 정리: 예전엔 왼손에 구명환을 쥔 채로 띄웠다. 지금은 사람만 (구명환 없음)
     human = Human(position=(0, 0, -.03), grip_sites=True)
     boat = Robot(position=(4, 0, .1))
-    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY])
-    # 구명환은 몸에 끼우지 않고 왼손에 쥔다 (2026-11-19 착용 삭제).
-    world = build_world(parts=[water, boat, human, Lifebuoy(held_by=human), HumanGrasp(held=True)])
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY])
+    world = build_world(parts=[water, boat, human])
     for _ in range(5000):
         advance(world)
     assert -.6 < world.data.xpos[human.body_id, 2] < .4
@@ -162,10 +139,10 @@ def test_person_and_ring_float_without_thrust_or_rope():
 def test_overlapping_water_targets_are_rejected():
     water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.HUMAN_BODY])
     with pytest.raises(ValueError, match='중복'):
-        build_world(parts=[water, Robot(), Human(), Lifebuoy()])
+        build_world(parts=[water, Robot(), Human()])
 
 
-# ── 구명환 전용 저항 계수·사람·구명환 부가질량 (2026-12-04, 미현) ──
+# ── 사람 저항 계수·부가질량 (2026-12-04, 미현). 구명환 부분은 2026-12-07 튜브 정리로 시험에서 뺐다 ──
 class _Push:
     """지정한 몸체에 월드 좌표 힘을 거는 시험용 부품 (on 일 때만)."""
     REQUIRES = {}
@@ -188,8 +165,8 @@ def _push_accel(monkeypatch, force, added, axis, name=config.Names.HUMAN_BODY):
     """물에 뜬 몸체를 밀고 0.05~0.07 s 사이 평균 가속도 (부가질량 추정 필터가 자리 잡은 뒤)."""
     monkeypatch.setattr(config.RescueWater, 'ADDED_MASS_ENABLED', added)
     push = _Push(name, force)
-    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY])
-    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03)), Lifebuoy(), push])
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY])
+    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03)), push])
     for _ in range(2500):
         advance(world)
     push.on = True
@@ -220,36 +197,58 @@ def test_person_added_mass_slows_sideways_push_like_theory(monkeypatch):
 
 
 def test_added_mass_is_zero_out_of_water():
-    # 공중(발사 중)의 환에는 부가질량이 없다: 잠긴 부피 0 이면 힘을 걸지 않고 기록만 이어 간다
-    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY])
-    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03)), Lifebuoy()])
-    ring = world.model.body(config.Names.LIFEBUOY_BODY).id
-    target = next(t for t in water.targets if t['body_id'] == ring)
+    # 공중의 몸체에는 부가질량이 없다: 잠긴 부피 0 이면 힘을 걸지 않고 기록만 이어 간다
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY])
+    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, 2.))])
+    person = world.model.body(config.Names.HUMAN_BODY).id
+    target = next(t for t in water.targets if t['body_id'] == person)
     for _ in range(5):
-        advance(world)                       # 환은 1 m 위에서 떨어지는 중
+        advance(world)                       # 사람은 2 m 위에서 떨어지는 중
         assert water._rescue_added_mass_w(world.model, world.data, target, 0.0) is None
     assert target['added_state'] is not None
 
 
-def test_lifebuoy_uses_its_own_drag_coefficients():
-    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY, config.Names.LIFEBUOY_BODY])
-    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03)), Lifebuoy()])
+def test_person_uses_rescue_drag_coefficients():
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY])
+    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03))])
     by_name = {world.model.body(t['body_id']).name: t for t in water.targets}
-    ring, person = by_name[config.Names.LIFEBUOY_BODY], by_name[config.Names.HUMAN_BODY]
-    np.testing.assert_allclose(ring['coeffs']['lin'], config.LifebuoyWater.DRAG_LINEAR)
-    np.testing.assert_allclose(ring['coeffs']['rot_quad'], config.LifebuoyWater.ROT_DRAG_QUAD)
+    person = by_name[config.Names.HUMAN_BODY]
     np.testing.assert_allclose(person['coeffs']['lin'], config.RescueWater.DRAG_LINEAR)
-    assert ring['flat_axis'] == 0 and person['flat_axis'] == 2
-    # 같은 상자 크기라면 사람 계수(Cd 0.8)를 쓸 때보다 고리 면 수직(x) 2차 계수가 작다 (고리 넓이 비율 0.45 반영)
-    assert ring['coeffs']['quad'][0] == pytest.approx(
-        ring['coeffs']['quad'][1] * config.LifebuoyWater.DRAG_CD[0] / config.LifebuoyWater.DRAG_CD[1]
-        * _box_area_ratio(ring), rel=1e-9)
+    assert person['flat_axis'] == 2
+    # 2차 계수 = ½ρ · Cd · 그림자 넓이 (상자 넓이 아님)
+    np.testing.assert_allclose(person['coeffs']['quad'], 0.5 * config.Physics.RHO_WATER
+                               * np.asarray(config.RescueWater.DRAG_CD) * person['area'])
 
 
-def _box_area_ratio(target):
-    """상자 x 면 넓이 ÷ y 면 넓이 = (폭·높이) ÷ (길이·높이) = 폭 ÷ 길이. drag_coefficients 와 같은 면적 정의."""
-    L, B, H = target['dimensions']
-    return (B * H) / (L * H)
+def _box_areas(dimensions):
+    L, B, H = dimensions
+    return np.array([B * H, L * H, L * B])
+
+
+def test_projected_area_of_box_equals_box_faces():
+    from sim.water.buoyancy import body_voxels, projected_areas
+    world = build_world(parts=[Water(waves=(), include_boat=False, floating_bodies=[config.Names.HUMAN_BODY]),
+                               Human(shape='box')])
+    points, half, dims = body_voxels(world.model, world.model.body(config.Names.HUMAN_BODY).id, 0.04)
+    np.testing.assert_allclose(projected_areas(points, half), _box_areas(dims), rtol=1e-9)
+
+
+def test_projected_area_skips_gaps_between_arms():
+    water = Water(waves=(), floating_bodies=[config.Names.HUMAN_BODY])
+    world = build_world(parts=[water, Robot(position=(6, 0, .1)), Human(position=(0, 0, -.03))])
+    by_name = {world.model.body(t['body_id']).name: t for t in water.targets}
+    person = by_name[config.Names.HUMAN_BODY]
+    # 팔 벌린 사람의 머리 방향: 어깨·팔 단면만 (상자의 약 40 %). 위아래(z)는 몸 윤곽만 (약 20 %)
+    ratio = person['area'] / _box_areas(person['dimensions'])
+    assert 0.3 < ratio[0] < 0.5 and 0.15 < ratio[2] < 0.3
+
+
+def test_drag_coefficients_area_overrides_box():
+    coeffs = water_module.drag_coefficients((0, 0, 0), (0, 0, 0), (1, 1, 1), (0, 0, 0), (2, 1, 1),
+                                            area=(0.1, 0.2, 0.3))
+    np.testing.assert_allclose(coeffs['quad'], 0.5 * config.Physics.RHO_WATER * np.array([0.1, 0.2, 0.3]))
+    with pytest.raises(ValueError):
+        water_module.drag_coefficients((0, 0, 0), (0, 0, 0), (1, 1, 1), (0, 0, 0), (2, 1, 1), area=(0.1, -1, 0))
 
 
 def test_wetted_drag_keeps_full_area_on_flat_axis():

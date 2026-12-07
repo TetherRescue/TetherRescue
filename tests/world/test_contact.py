@@ -2,7 +2,7 @@
 
 config.Contacts 표에서 배·사람·구명환은 서로 부딪히게 되어 있다. test_world는 비트 설정만 보고,
 여기서는 잔잔한 물 위에서 실제로 부딪혔을 때 물리가 멀쩡한지 확인한다.
-장면은 sim/world/scenarios.py의 ContactDemo이며 화면(python -m sim.world.view_contact)과 같다.
+장면은 sim/world/contact.py의 ContactDemo이며 화면(python -m sim.world.view_contact)과 같다.
 사람은 접근 단계처럼 구명환이 없다 (구명환은 배에 실려 있다가 전달된다).
 
 구조 접근(RescueApproach)은 0.1m 안에서 미리 멈추므로, 이 시험은 그 안전장치가 실패했을 때의
@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("mujoco")
 
-from sim.world.scenarios import ContactDemo  # noqa: E402
+from sim.world.contact import ContactDemo  # noqa: E402
 
 MAX_PENETRATION = 0.01        # m. 충돌 겹침 허용 (측정 최대 3.0mm)
 MAX_PUSH_PENETRATION = 0.015  # m. 최대 추력으로 계속 밀 때 (측정 최대 3.8mm)

@@ -1,4 +1,4 @@
-"""구명환의 현재 연결점으로 접근해 선미를 정렬하는 독립 시험 제어."""
+"""사람(다가갈 기준 site)에게 접근해 선미를 정렬하는 제어. 잡기 구조(hold_mission)가 손잡이 기준으로 쓴다."""
 
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -52,20 +52,21 @@ class RescueApproachSettings:
 class RescueApproach:
     """바깥 경로 → 선미 정렬 → 저속 후진 → 연결 대기. 로프는 연결하지 않는다.
 
-    목표 위치는 현재 구명환 site를 따라 갱신한다. 목표 방향은 지정한 견인 방향이다.
+    목표 위치는 현재 기준 site(사람 손)를 따라 갱신한다. 목표 방향은 지정한 견인 방향이다.
     고정된 사람이 아닌 강체 부유 시험이며 전역 장애물 회피 계획기는 아니다.
     """
 
     def __init__(self, world, robot, *, tow_heading=0., settings=None, navigation=None,
                  target_site=None, victim_bodies=None, target_source=None):
-        """target_site: 다가갈 기준 site 이름 (기본 = 떠 있는 구명환의 로프 점).
+        """target_site: 다가갈 기준 site 이름 (예: 사람 손 잡기 점). 2026-12-07 튜브 정리로 구명환 기본값은 뺐다.
         target_source: 다가갈 기준 위치를 돌려주는 함수 () → 월드 xy. 주면 site 대신 이 값을 쓴다
         (카메라로 찾은 사람 손, person_camera.py). site 는 간격 검사·기록(readings)에만 쓴다.
-        배가 구명환을 싣고 가는 발사 시나리오는 사람 손 site 를 주고, 실린 환은 victim_bodies 에서 뺀다.
-        victim_bodies: 선체와의 간격을 검사할 body 이름들 (기본 = 사람·구명환).
+        victim_bodies: 선체와의 간격을 검사할 body 이름들 (기본 = 사람·target_site 가 붙은 몸체).
         """
         import mujoco
 
+        if not target_site:
+            raise ValueError('다가갈 기준 site(target_site) 이름이 필요합니다.')
         if robot not in world.parts or robot.body_id is None:
             raise ValueError('world에 조립·bind된 로봇이 필요합니다.')
         self.world, self.robot = world, robot
@@ -75,14 +76,13 @@ class RescueApproach:
             raise ValueError('견인 방향은 유한한 각도여야 합니다.')
         self.target_heading = math.atan2(math.sin(tow_heading), math.cos(tow_heading))
         try:
-            # ring_site = 다가갈 기준 site (이름은 기존 API 호환. 발사 시나리오에서는 사람 손)
-            self.ring_site = world.model.site(target_site or config.Names.LIFEBUOY_TOW_SITE).id
+            self.target_site = world.model.site(target_site).id
             self.stern_site = world.model.site(config.Names.TOW_POINT_SITE).id
             if victim_bodies is None:
-                victim_bodies = (config.Names.HUMAN_BODY, int(world.model.site_bodyid[self.ring_site]))
+                victim_bodies = (config.Names.HUMAN_BODY, int(world.model.site_bodyid[self.target_site]))
             victim_ids = {name if isinstance(name, int) else world.model.body(name).id for name in victim_bodies}
         except KeyError as error:
-            raise ValueError('구명환·선미 연결점이 먼저 조립되어야 합니다.') from error
+            raise ValueError('다가갈 기준 site·선미 연결점이 먼저 조립되어야 합니다.') from error
         if world.model.site_bodyid[self.stern_site] != robot.body_id:
             raise ValueError('선미 연결점은 로봇에 속해야 합니다.')
         self.navigation = ApproachSettings() if navigation is None else navigation
@@ -125,7 +125,7 @@ class RescueApproach:
         self._last_time = float(self.world.data.time)
 
     def clearance(self):
-        """현재 배 충돌 형상과 사람·구명환 사이 최소 표면 간격. 파생 위치 갱신 후 호출한다."""
+        """현재 배 충돌 형상과 사람 사이 최소 표면 간격. 파생 위치 갱신 후 호출한다."""
         import mujoco
 
         return min(mujoco.mj_geomDistance(self.world.model, self.world.data, boat, geom, 10., None)
@@ -140,13 +140,13 @@ class RescueApproach:
             self._next_clearance_time = float(world.data.time) + self.controller.control_period
             if self._clearance < self.settings.minimum_clearance:
                 self.robot.set_command(0, 0)
-                raise RuntimeError('선체와 사람·구명환의 간격이 너무 작아 접근 시험을 중단했습니다.')
+                raise RuntimeError('선체와 사람의 간격이 너무 작아 접근 시험을 중단했습니다.')
 
     def _plan_route(self):
         offset = self.world.data.xipos[self.robot.body_id, :2] - self.target_point()
         radius = float(np.linalg.norm(offset))
         if radius < self.settings.route_radius:
-            raise ValueError('이 시험은 배를 구명환에서 route_radius 이상 떨어뜨려 시작해야 합니다.')
+            raise ValueError('이 시험은 배를 기준 site에서 route_radius 이상 떨어뜨려 시작해야 합니다.')
         start_angle = math.atan2(offset[1], offset[0])
         turn = math.atan2(math.sin(self.target_heading - start_angle),
                           math.cos(self.target_heading - start_angle))
@@ -158,7 +158,7 @@ class RescueApproach:
         """다가갈 기준 위치 (월드 xy). target_source 가 있으면 그 값 (카메라 추정), 없으면 site 정답."""
         if self.target_source is not None:
             return np.asarray(self.target_source(), dtype=float)[:2]
-        return self.world.data.site_xpos[self.ring_site, :2]
+        return self.world.data.site_xpos[self.target_site, :2]
 
     @property
     def arrived(self):
@@ -228,9 +228,9 @@ class RescueApproach:
 
         state = self.controller.readings()
         data, model = self.world.data, self.world.model
-        start, end = data.site_xpos[self.stern_site], data.site_xpos[self.ring_site]
+        start, end = data.site_xpos[self.stern_site], data.site_xpos[self.target_site]
         velocities = []
-        for site in (self.stern_site, self.ring_site):
+        for site in (self.stern_site, self.target_site):
             velocity = np.zeros(6)
             mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_SITE, site, velocity, 0)
             velocities.append(velocity[3:])
