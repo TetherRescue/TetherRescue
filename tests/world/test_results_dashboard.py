@@ -92,3 +92,24 @@ def test_wolmido_scene_records_a_short_run():
     assert short.spec['map'] == 'wolmido'
     assert 4.5 < short.series['time'][-1] <= 5.1
     assert len({len(v) for v in short.series.values()}) == 1
+
+
+def test_map_buttons_open_the_map_regardless_of_the_table(result, monkeypatch):
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    opened = []
+    monkeypatch.setattr(rd, 'spawn_player', lambda spec, speed=2.: opened.append(spec))
+    try:
+        dashboard = rd.Dashboard(root, [result], source='시험')   # 표에는 빈 바다만 있어도
+        dashboard.map_tide.set('간조')
+        dashboard.play_map('wolmido')
+        dashboard.play_map('hanagae')
+        assert [spec.map for spec in opened] == ['wolmido', 'hanagae']
+        assert opened[0].tide == 'low' and opened[0].waves == 'calm'
+    finally:
+        root.destroy()

@@ -11,7 +11,7 @@
   python -m sim.world.results_dashboard --play 0        # 기본 묶음 0번 시나리오 시연 (--speed 2)
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
-[시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면으로 재생. 빈 바다는 이 파일의 재생 화면(잡은 뒤 머리 위로 모인 팔까지),
+[시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면으로 재생. [월미도 시연]·[하나개 시연] = 표와 상관없이 그 맵 화면을 바로 연다. 빈 바다는 이 파일의 재생 화면(잡은 뒤 머리 위로 모인 팔까지),
   월미도·하나개는 팀 메인 실행 화면(python -m sim.run_sim --map ...)을 같은 맵·파도·물때로 연다.
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
 (사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선). 결과 파일은 results/ (git 에 안 올림).
@@ -444,11 +444,23 @@ class Dashboard:
         self.speed = tk.StringVar(value='2')
         ttk.Combobox(bar, textvariable=self.speed, values=('1', '2', '3', '5'), width=3,
                      state='readonly').pack(side='left')
+        # 맵 시연 줄: 표 선택과 상관없이 월미도·하나개 맵 화면(팀 메인 실행)을 바로 연다 (2026-12-07 가영 요청)
+        maps = ttk.Frame(root, padding=(6, 0, 6, 6))
+        maps.pack(fill='x')
+        ttk.Label(maps, text='맵 시연:').pack(side='left')
+        ttk.Button(maps, text='▶ 월미도 시연', command=lambda: self.play_map('wolmido')).pack(side='left', padx=4)
+        ttk.Button(maps, text='▶ 하나개 시연', command=lambda: self.play_map('hanagae')).pack(side='left')
+        self.map_waves = tk.BooleanVar(value=False)
+        ttk.Checkbutton(maps, text='파도', variable=self.map_waves).pack(side='left', padx=(10, 0))
+        ttk.Label(maps, text='  월미도 물때').pack(side='left')
+        self.map_tide = tk.StringVar(value='만조')
+        ttk.Combobox(maps, textvariable=self.map_tide, values=('만조', '간조'), width=5,
+                     state='readonly').pack(side='left')
         self.status = tk.StringVar(value='')
-        ttk.Label(bar, textvariable=self.status).pack(side='left', padx=12)
+        ttk.Label(maps, textvariable=self.status).pack(side='left', padx=12)
 
         columns = ('name', 'map') + tuple(key for key, _ in RunResult.SUMMARY)
-        self.table = ttk.Treeview(root, columns=columns, show='headings', height=9, selectmode='browse')
+        self.table = ttk.Treeview(root, columns=columns, show='headings', height=11, selectmode='browse')
         self.table.heading('name', text='시나리오')
         self.table.column('name', width=190, anchor='w')
         self.table.heading('map', text='맵')
@@ -593,6 +605,15 @@ class Dashboard:
         spawn_player(spec, float(self.speed.get()))
         where = '팀 메인 실행 화면(run_sim)' if spec.map != 'test' else 'MuJoCo 창'
         self.status.set(f"시연 창 여는 중: {spec.name} — {where}이 따로 뜹니다 (처음 몇 초 걸림)")
+
+    def play_map(self, map_name):
+        """[월미도 시연]·[하나개 시연]: 표 선택과 상관없이 그 맵 화면(팀 메인 실행, run_sim)을 연다."""
+        tide = 'low' if self.map_tide.get() == '간조' else 'high'
+        spec = RunSpec(f'{MAPS[map_name]} 시연', map=map_name, waves='on' if self.map_waves.get() else 'calm',
+                       tide=tide)
+        spawn_player(spec)
+        self.status.set(f"{spec.describe()} 화면 여는 중 — 팀 메인 실행 창이 따로 뜹니다 "
+                        f"({'하나개는 맵을 만드는 데 10초쯤' if map_name == 'hanagae' else '몇 초'} 걸림)")
 
     def open_file(self):
         from tkinter import filedialog
