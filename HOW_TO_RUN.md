@@ -194,11 +194,11 @@ python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py 
 
 12/07 팀 결정으로 구명환 발사·줄 연결 구조(옛 `view_launch`·`view_rescue` 전체 시나리오)는 뺐습니다.
 `APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 옵니다.
-배가 홈 입구를 사람 쪽으로 대고 기다리면, 사람은 등을 배 쪽으로 돌려 머리 위로 홈 입구를 잡습니다. 잡은 뒤 2초 동안
-홈 앞끝 가운데 손잡이(`config.Hull.GRIP_POINT_B`)까지 끌려 들어가고, 등을 대고 누운 채(얼굴 위) `TOW`로 끌려가
-`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 잡은 뒤 화면의 두 손은 머리 위 손 잡기 점에
+배가 홈 입구를 사람 쪽으로 대고 기다리면, 사람은 배를 보며 헤엄쳐 와 얼굴 앞·머리 위로 홈 입구를 잡습니다. 잡은 뒤
+2초 동안 홈 앞끝 가운데 손잡이(`config.Hull.GRIP_POINT_B`)까지 끌려 들어가고, 배를 보며 몸을 배 쪽으로 60° 엎드려
+기울인 채 `TOW`로 끌려가 `COMPLETE`로 멈춥니다 (머리는 물 위, 사람 모델에 목이 없어 얼굴은 몸과 함께 아래쪽을 봄). 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 잡은 뒤 화면의 두 손은 머리 위 손 잡기 점에
 모입니다 (옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않음). 잡은 뒤 자세는 `HoldSettings.after_grab`
-(`Struggle.AFTER_GRAB`: stand·free·supine, 기본 supine). 코드는 `sim/world/hold_mission.py`·`sim/world/struggle.py`.
+(`Struggle.AFTER_GRAB`: prone·supine·free·stand, 기본 prone = 배 보며 끌려감, supine = 굴러서 등 대고 누움). 코드는 `sim/world/hold_mission.py`·`sim/world/struggle.py`.
 `--speed`는 화면 배속이며, 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다.
 
 ### 결과 대시보드 (가영)

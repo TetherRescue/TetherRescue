@@ -111,9 +111,15 @@ class Struggle:
     #              돌렸다. 잡은 뒤 몸 전체를 돌리면 잡는 점이 1 m 휘둘러 배가 1초에 180° 돌았다 — 동경 측정)
     #              스크래치 측정 (빈 바다 (8, 3), 잔잔): 등 돌림 41.2 s·배 기울기 32° → 배 보며 잡기 40.0 s·29°,
     #              얼굴 위 0.91, 잡고 6초 뒤 머리 수면 위 0.065 m (z 값별 측정은 hold_mission.HOLD_GRIP_B 주석) [시험값]
+    #   'prone'    (2026-12-07 가영, 기본) 배를 보며 헤엄쳐 와 얼굴 앞·머리 위(z +0.3)로 잡고, 잡은 뒤에도 배(손잡이)를
+    #              보며 끌려간다: 몸을 배 쪽으로 PRONE_LEAN 만큼 엎드려 기울인 자세를 붙잡는다 (선 자세는 배를 들어
+    #              올리고, 다 엎드리면 머리가 낮아짐). 이 몸 모델은 목이 없어 얼굴이 몸과 함께 아래(약 60°)를 본다.
+    #              스크래치 측정 (빈 바다 (8, 3), 잔잔, 잡고 6초 뒤부터): 기울기 45° 머리 수면 위 0.073 m·배 8° /
+    #              60° 0.104 m·12°·36.9 s / 30° 0.052 m·12° / z +0.15·30° 견인 0 m/s (배 33°) [시험값]
     #   동경 측정(홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s): stand 0 m/s(배를 41° 들어 올림) · free 1.04 m/s(엎드려
     #   얼굴이 물속) · supine 1.02 m/s(얼굴 위, 머리 수면 위 0.14 m). 어느 것을 쓸지는 HoldSettings.after_grab 이 정한다.
-    AFTER_GRAB = ('stand', 'lay_back', 'free', 'supine')
+    AFTER_GRAB = ('stand', 'lay_back', 'free', 'supine', 'prone')
+    PRONE_LEAN = math.radians(60)   # prone 잡은 뒤 몸을 배 쪽으로 기울이는 각 (0 = 선 자세, 90° = 다 엎드림) [시험값]
     ROLL_STIFFNESS = 150.0  # supine 잡은 뒤 얼굴을 위로 굴리는 토크 [N·m/rad] (몸 긴 축으로만, 시험값)
     ROLL_DAMPING = 40.0     # [N·m/(rad/s)]
     ROLL_MAX = 200.0        # [N·m]
@@ -162,8 +168,11 @@ class Struggle:
         self._waiting = bool(waiting)
 
     def current_facing(self, data):
-        """지금 얼굴이 보는 수평 방향 [rad]. supine 이면 잡기 전엔 배 손잡이(잡는 점) 쪽, 그 밖엔 facing."""
-        if self._after_grab != 'supine' or self.grasp is None or data is None or self._held(data):
+        """지금 얼굴이 보는 수평 방향 [rad]. supine·prone 이면 배 손잡이(잡는 점) 쪽 (supine 은 잡기 전만,
+        prone 은 잡은 뒤에도), 그 밖엔 facing."""
+        if self.grasp is None or data is None:
+            return self.facing
+        if not (self._after_grab == 'prone' or (self._after_grab == 'supine' and not self._held(data))):
             return self.facing
         body, target = data.xpos[self.human.body_id], data.site_xpos[self.grasp.target_site]
         dx, dy = target[0] - body[0], target[1] - body[1]
@@ -334,6 +343,9 @@ class Struggle:
             return 0., 0.
         if self._after_grab == 'stand':
             return 0., 1.
+        if self._after_grab == 'prone':
+            # target_rotation 의 theta = lay·π/2 − (1 − lay)·LEAN 이 −PRONE_LEAN (배 쪽으로 엎드려 기울임)이 되는 lay
+            return (self.LEAN - self.PRONE_LEAN) / (math.pi / 2 + self.LEAN), 1.
         x = float(np.clip(after / self.LAY_SECONDS, 0., 1.))
         lay = x * x * (3 - 2 * x)
         return lay, 1.

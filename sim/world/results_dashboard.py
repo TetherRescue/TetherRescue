@@ -41,11 +41,13 @@ HANAGAE_VICTIM_RANGE = 200.   # 하나개 해안–익수자 거리 [m] (run_sim
 class RunSpec:
     """시나리오 하나.
     map: MAPS 중 하나. waves: 'calm' 잔잔 / 'on' 출렁임 (빈 바다 WAVES_DEFAULT, 맵은 run_sim '출렁임' 높이).
-    빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (stand·free·supine).
+    빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (AFTER_GRAB, 기본 prone = 배를 보며
+    끌려감, hold_mission.HoldSettings 기본과 같음). 맵은 늘 HoldSettings 기본 자세.
     월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만)."""
+    AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
     name: str
     start: tuple = (8., 3.)
-    after_grab: str = 'supine'
+    after_grab: str = 'prone'
     waves: str = 'calm'
     map: str = 'test'
     tide: str = 'high'
@@ -56,8 +58,8 @@ class RunSpec:
             raise ValueError(f'map 은 {tuple(MAPS)} 중 하나 (지금 {self.map!r})')
         if self.waves not in WAVES:
             raise ValueError(f'waves 는 {tuple(WAVES)} 중 하나 (지금 {self.waves!r})')
-        if self.after_grab not in ('stand', 'free', 'supine'):
-            raise ValueError("after_grab 은 'stand'·'free'·'supine' 중 하나")
+        if self.after_grab not in self.AFTER_GRAB:
+            raise ValueError(f'after_grab 은 {self.AFTER_GRAB} 중 하나')
         if self.tide not in ('high', 'low') or self.weather not in ('clear', 'rain', 'fog'):
             raise ValueError("tide 는 high·low, weather 는 clear·rain·fog")
 
@@ -91,6 +93,7 @@ GROUPS = {
     '빈 바다': (
         RunSpec('빈 바다 기본 (8, 3)'),
         RunSpec('빈 바다 먼 출발 (15, 3)', start=(15., 3.)),
+        RunSpec('빈 바다 자세 supine', after_grab='supine'),
         RunSpec('빈 바다 자세 free', after_grab='free'),
         RunSpec('빈 바다 자세 stand', after_grab='stand'),
         RunSpec('빈 바다 파도', waves='on'),

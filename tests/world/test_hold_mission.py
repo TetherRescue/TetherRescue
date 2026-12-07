@@ -109,7 +109,8 @@ def test_no_tube_boat_backs_in_person_grabs_and_is_towed(start):
             inverted |= m.robot.inverted
             if m.grab_time is not None and d.time > m.grab_time + 6:
                 rotation = d.xmat[m.human_body].reshape(3, 3)
-                face_up.append(rotation[2, 2])
+                toward = d.site_xpos[m.grasp.target_site][:2] - d.xpos[m.human_body][:2]
+                face_up.append(float(rotation[:2, 2] @ toward / np.linalg.norm(toward)))   # 얼굴이 배 쪽인 정도
                 head.append((d.xpos[m.human_body] + rotation @ np.array(config.Human.HEAD_POS_B))[2])
         s = m.readings()
         print(m.arrived, m.failure, round(m.grab_time or -1, 1), round(s['tow_progress'], 2),
@@ -121,8 +122,9 @@ def test_no_tube_boat_backs_in_person_grabs_and_is_towed(start):
     assert 0 < float(grab) < 60
     assert float(progress) >= 2. and held == 'True' and inverted == 'False'
     assert float(clearance) >= .03
-    # 잡은 뒤 등을 대고 누워 끌려온다: 얼굴이 위, 머리 중심이 물 밖
-    assert float(face_up) > .7 and float(head) > .05, out
+    # 잡은 뒤 배를 보며 엎드려 기울인 채 끌려온다 (2026-12-07 가영: 기본 after_grab 'prone', 예전 기준은 '얼굴이 위'):
+    #   얼굴이 배 쪽, 머리 중심이 물 밖
+    assert float(face_up) > .3 and float(head) > .05, out
 
 
 def test_grab_only_from_behind_the_slot_mouth():

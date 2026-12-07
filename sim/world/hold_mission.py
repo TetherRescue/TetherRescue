@@ -52,7 +52,15 @@ BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot �
 #   잔잔, 출발 (8, 3)·(15, 3), 잡고 6초 뒤부터 최저 머리): z −0.3 등 돌림 41.2 s·배 기울기 32° /
 #   z 0 배 보며 38.2 s·11°·머리 수면 위 0.025 m (시험 기준 0.05 미달) / −0.1 0.054 m·22° / −0.15 0.065 m·28~29°
 #   (40.0·42.6 s) / −0.2 0.05~0.07 m·34° [시험값]
-HOLD_GRIP_B = (1.05, 0., -.15)
+#   z +0.3 (기본, 2026-12-07 가영): 'prone' — 배를 보며 잡고 잡은 뒤에도 배를 보며 끌려감. 얼굴 앞·머리 위로 잡아야
+#   엎드려 기울인 몸의 머리가 물 위에 남는다 (z +0.15·기울기 45° 머리 0.049 m / z +0.3·60° 0.104 m, Struggle 주석)
+HOLD_GRIP_B = (1.05, 0., .3)
+HOLD_GRIP_SUPINE_B = (1.05, 0., -.15)
+
+
+def hold_grip_b(after_grab):
+    """잡은 뒤 자세별 사람 잡는 점 [몸 좌표]. supine 은 굴러 눕는 축 가까이, 나머지는 얼굴 앞·머리 위."""
+    return HOLD_GRIP_SUPINE_B if after_grab == 'supine' else HOLD_GRIP_B
 
 
 # 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 등을 대고 누워 끌리면 추진기 둘(156 N)로 1.02 m/s 까지 나와
@@ -117,8 +125,10 @@ class HoldSettings:
     #   2026-12-07 스크래치 측정 (홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s, 출발 3곳):
     #     stand  → 선 몸이 홈 안에서 배를 41° 들어 견인 0 m/s
     #     free   → 1.04 m/s, 배 기울기 3° (잡을 때 10°), 그러나 엎드려 얼굴이 물속 (머리 중심 수면 위 0.09 m)
-    #     supine → 1.02 m/s, 배 기울기 4° (뒤로 넘어갈 때 31~33°), 얼굴 위, 머리 수면 위 0.14 m ← 기본
-    after_grab: str = 'supine'
+    #     supine → 1.02 m/s, 배 기울기 4° (뒤로 넘어갈 때 31~33°), 얼굴 위, 머리 수면 위 0.14 m
+    #   'prone' 배를 보며 헤엄쳐 와 잡고, 잡은 뒤에도 배를 보며 엎드려 기울인 채 끌려감 ← 기본 (2026-12-07 가영 결정:
+    #     "앞으로 보고 잡아서 가야". 머리 수면 위 0.10 m·배 기울기 12°, 얼굴은 아래쪽을 봄. Struggle 주석 참고)
+    after_grab: str = 'prone'
     # 선미 정렬 중 잡기 대기로 넘어가도 되는 배 방향 오차 [rad] [시험값]
     align_heading: float = math.radians(25)
     # 후진해서 멈출 자리: 잡는 점이 선미 홈 입구에서 이만큼 뒤 [m]. reach 보다 작아야 멈춘 자리에서 잡을 수 있다.
@@ -146,8 +156,8 @@ class HoldSettings:
     def __post_init__(self):
         for name, value in vars(self).items():
             if name == 'after_grab':
-                if value not in ('stand', 'free', 'supine'):
-                    raise ValueError("after_grab 은 'stand'·'free'·'supine' 중 하나여야 합니다.")
+                if value not in ('stand', 'free', 'supine', 'prone'):
+                    raise ValueError("after_grab 은 'stand'·'free'·'supine'·'prone' 중 하나여야 합니다.")
                 continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('잡기 구조 설정은 유한한 양수여야 합니다.')
@@ -167,8 +177,9 @@ class HoldGrip:
       (config.Hull.GRIP_POINT_B)로 미끄러뜨린다."""
     REQUIRES = {}
 
-    def __init__(self, hand_site):
+    def __init__(self, hand_site, grip_b=HOLD_GRIP_B):
         self.hand_site = hand_site
+        self.grip_b = tuple(grip_b)   # 사람 잡는 점 [몸 좌표] (hold_grip_b: 잡은 뒤 자세별)
 
     def build(self, spec):
         if spec.site(self.hand_site) is None:
@@ -178,7 +189,7 @@ class HoldGrip:
         site = model.site(self.hand_site).id
         if int(model.site_bodyid[site]) != model.body(config.Names.HUMAN_BODY).id:
             raise ValueError('HoldGrip 은 사람 몸체에 붙은 손 site 에 쓴다 (고정 팔 모델).')
-        model.site_pos[site] = np.asarray(HOLD_GRIP_B) * _length_scale(model)
+        model.site_pos[site] = np.asarray(self.grip_b) * _length_scale(model)
         boat_site = model.site(BOAT_GRIP_SITE).id
         # 손잡이 자리가 배 몸체 원점 (0, 0, 0) 이면 MuJoCo 가 컴파일 때 '몸체와 같은 자리'(site_sameframe)로 표시해
         #   site_pos 를 바꿔도 무시한다 → 표시를 끄고 옮긴다
@@ -230,7 +241,8 @@ def hold_parts(*, hand='left', settings=None):
     """조립 부품 [BoatHandle, HumanGrasp, HoldGrip] (Robot·Human 다음에 넣는다). make_victim(grasp=...) 에 grasp(두 번째)를
     넘긴다. HoldGrip 은 2026-12-07 추가 (목록 끝이라 kit[1] 로 grasp 를 꺼내는 곳은 그대로 된다)."""
     grasp = hold_grasp(hand=hand, settings=settings)
-    return [BoatHandle(), grasp, HoldGrip(grasp.hand_name)]
+    after_grab = (HoldSettings() if settings is None else settings).after_grab
+    return [BoatHandle(), grasp, HoldGrip(grasp.hand_name, hold_grip_b(after_grab))]
 
 
 class HandleApproach(RescueApproach):

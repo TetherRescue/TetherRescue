@@ -129,13 +129,14 @@ def test_supine_never_turns_its_back():
     assert stand.current_facing(data) == pytest.approx(.3)
 
 
-def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
+def _grab_and_tow(after_grab, seconds=6.):
+    """잡기 전엔 늘 손잡이 쪽을 보는지 확인하며 잡고, 잡은 뒤 seconds 동안 끈다. (mission, struggle)."""
     import math
 
-    from sim.world.hold_mission import HoldStage, build_hold_mission
+    from sim.world.hold_mission import HoldSettings, HoldStage, build_hold_mission
     from sim.world.struggle import Struggle
 
-    mission = build_hold_mission(start=(8., 3.), tow_distance=10.)
+    mission = build_hold_mission(start=(8., 3.), tow_distance=10., hold=HoldSettings(after_grab=after_grab))
     data = mission.world.data
     struggle = next(part for part in mission.world.parts if isinstance(part, Struggle))
     body = struggle.human.body_id
@@ -147,10 +148,29 @@ def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
             assert abs(math.remainder(struggle.current_facing(data) - want, 2 * math.pi)) < 1e-6
     assert mission.stage == HoldStage.TOW, mission.readings()
     grabbed = float(data.time)
-    while data.time < grabbed + 6.:
+    while data.time < grabbed + seconds:
         mission.step()
-    face = data.xmat[body].reshape(3, 3)[:, 2]
+    return mission, struggle
+
+
+def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
+    mission, struggle = _grab_and_tow('supine')
+    face = mission.world.data.xmat[struggle.human.body_id].reshape(3, 3)[:, 2]
     assert face[2] > .8   # 굴러서 얼굴이 하늘
+
+
+def test_prone_keeps_facing_the_boat_while_towed():
+    """기본 (2026-12-07 가영): 잡은 뒤에도 배 쪽을 보며 엎드려 기울인 채 끌려간다. 머리는 물 위."""
+    mission, struggle = _grab_and_tow('prone')
+    data = mission.world.data
+    body = struggle.human.body_id
+    rotation = data.xmat[body].reshape(3, 3)
+    handle = data.site_xpos[mission.grasp.target_site] - data.xpos[body]
+    toward = handle[:2] / np.linalg.norm(handle[:2])
+    assert rotation[:2, 2] @ toward > .3    # 얼굴이 배 쪽 (등이 아님)
+    assert rotation[:2, 0] @ toward > .5    # 머리가 배 쪽으로 기울어짐
+    head = data.xpos[body] + rotation @ np.asarray(config.Human.HEAD_POS_B)
+    assert head[2] - config.WaterParams.SURFACE_Z > .05
 
 
 def test_hold_mission_hands_its_after_grab_to_the_struggle(held):
