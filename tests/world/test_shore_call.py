@@ -111,8 +111,8 @@ def test_prelude_steps_stay_finite_on_both_maps():
     import argparse
 
     args = argparse.Namespace(launch_delay=0.0, victim_range=30.0)
-    hanagae = open_session(SceneSetup('hanagae', waves=False), args)
-    wolmido = open_session(SceneSetup('wolmido', waves=False, tide='high', weather='clear'), args)
+    hanagae = open_session(SceneSetup('hanagae', waves=False, skip_launch=False), args)
+    wolmido = open_session(SceneSetup('wolmido', waves=False, tide='high', weather='clear', skip_launch=False), args)
     for session in (hanagae, wolmido):
         for _ in range(30):
             session.step()

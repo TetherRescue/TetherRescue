@@ -35,7 +35,9 @@ class SortieStage(str, Enum):
 # 견인 끝 = 사람 위치 물 깊이 [m] (월미도 BEACH_TOW_END_DEPTH 와 같게, 2026-11-29 팀 결정)
 TOW_END_DEPTH = 1.2
 # 견인 속도 기본값 [m/s] (월미도와 같게). run_sim 배 속도 슬라이더가 견인 중에는 이 값을 바꾼다
-TOW_SPEED = .7
+#   2026-12-07 동경 (태수 님 확인): .7 → 1.2 (hold_mission.TOW_SPEED 와 같음). 등을 대고 누워 끌리면 1.02 m/s 까지 나온다.
+#   측정 (사람 40 m, 잔잔한 물): 완료 72.2 → 57.9초
+TOW_SPEED = 1.2
 
 
 def x_at_depth(depth):

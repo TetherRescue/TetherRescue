@@ -58,7 +58,7 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings
     """
     from sim.robot.robot import Robot
     from sim.water.water import Water
-    from sim.world.hold_mission import HoldMission, hold_parts
+    from sim.world.hold_mission import TOW_SPEED, HoldMission, hold_parts
     from sim.world.hold_mission import RescueMissionSettings
     from sim.world.victim import make_victim
     from sim.world.wave_visual import WaveSurface
@@ -90,7 +90,9 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings
         parts.append(WolmidoWeather(weather))
     world = build_world(parts=parts)
     mujoco.mj_forward(world.model, world.data)
-    tow = RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7)
+    # 견인 목표 속도 .7 → 1.2 m/s (2026-12-07 동경, 가영 님 확인, hold_mission.TOW_SPEED).
+    #   측정 완료 시각: calm 86.9 → 66.9초, waves 92.5 → 71.4초, low_tide 55.4 → 46.8초
+    tow = RescueMissionSettings(tow_distance=tow_distance, tow_speed=TOW_SPEED)
     mission = HoldMission(world, robot, grasp, tow_heading=tow_heading, settings=tow,
                           watchdog_settings=watchdog_settings)
     return mission, world_map

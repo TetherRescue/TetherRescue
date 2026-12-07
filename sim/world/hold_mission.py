@@ -52,6 +52,11 @@ BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot �
 HOLD_GRIP_B = (1.05, 0., -.3)
 
 
+# 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 등을 대고 누워 끌리면 추진기 둘(156 N)로 1.02 m/s 까지 나와
+#   (스크래치 측정, 잔잔한 물) .7 이면 0.61 m/s 로 묶였다. 하나개 견인 약 185 m: 약 300초 → 약 180초 [시험값]
+TOW_SPEED = 1.2
+
+
 def entrance_point_b():
     """배가 사람 쪽으로 대는 기준점: 선미 홈 입구 가운데, 손잡이 높이 (배 몸체 좌표 [m])."""
     return np.array([-config.Hull.LENGTH / 2, 0., config.Hull.GRIP_POINT_B[2]])
@@ -256,7 +261,7 @@ class HoldMission:
         if grasp not in world.parts or grasp.target_body_id != robot.body_id:
             raise ValueError('배 손잡이를 잡는 HumanGrasp(hold_grasp) 가 조립되어 있어야 합니다.')
         self.world, self.robot, self.grasp = world, robot, grasp
-        self.settings = RescueMissionSettings(tow_distance=10., tow_speed=.7) if settings is None else settings
+        self.settings = RescueMissionSettings(tow_distance=10., tow_speed=TOW_SPEED) if settings is None else settings
         self.hold = HoldSettings() if hold is None else hold
         navigation = replace(ApproachSettings(), capture_radius=.1, position_tolerance=.3, reapproach_radius=.4,
                              heading_tolerance=math.radians(15), speed_tolerance=.1, yaw_speed_tolerance=.1,
@@ -641,7 +646,7 @@ def build_hold_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0
         person_camera = PersonCamera(world, robot, settings=camera_settings,
                                      initial_guess=victim + np.asarray(report_offset, dtype=float))
     return HoldMission(world, robot, grasp, tow_heading=tow_heading, hold=hold,
-                       settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7),
+                       settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=TOW_SPEED),
                        watchdog_settings=watchdog_settings, person_camera=person_camera,
                        inference_settings=inference_settings, inference_clock=inference_clock)
 

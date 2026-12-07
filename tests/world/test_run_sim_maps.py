@@ -184,12 +184,15 @@ def test_waves_on_default_is_hs_1_on_hanagae_and_amplitude_on_wolmido():
     assert 4 * np.sqrt(0.5 * np.sum(sea.groups[0][1] ** 2)) == pytest.approx(WAVE_HEIGHT_ON_HANAGAE)
 
 
-def test_boat_speed_slider_tops_at_15_kmh_and_uses_full_thrust():
+def test_boat_speed_slider_tops_at_10_mps_and_uses_full_thrust():
     from sim import config
+    from sim.run_sim import BOAT_SPEED_DEFAULT
+    assert BOAT_SPEED_MAX == pytest.approx(10.0)
+    assert BOAT_SPEED_DEFAULT == pytest.approx(15 / 3.6, abs=.01)
     session = open_session(SceneSetup('hanagae', waves=False), _args())
     apply_controls(session, {'wave_height': 0.0, 'boat_speed': 25.0, 'weather': 'clear'})
     approach = session.sortie.settings.approach
-    assert approach.max_speed == pytest.approx(BOAT_SPEED_MAX) == pytest.approx(15 / 3.6, abs=.01)
+    assert approach.max_speed == pytest.approx(BOAT_SPEED_MAX)
     assert approach.max_force == pytest.approx(2 * config.Thruster.MAX_FORWARD)
 
 
