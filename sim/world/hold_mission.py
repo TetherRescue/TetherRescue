@@ -52,6 +52,11 @@ BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot �
 HOLD_GRIP_B = (1.05, 0., -.3)
 
 
+# 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 등을 대고 누워 끌리면 추진기 둘(156 N)로 1.02 m/s 까지 나와
+#   (스크래치 측정, 잔잔한 물) .7 이면 0.61 m/s 로 묶였다. 하나개 견인 약 185 m: 약 300초 → 약 180초 [시험값]
+TOW_SPEED = 1.2
+
+
 def entrance_point_b():
     """배가 사람 쪽으로 대는 기준점: 선미 홈 입구 가운데, 손잡이 높이 (배 몸체 좌표 [m])."""
     return np.array([-config.Hull.LENGTH / 2, 0., config.Hull.GRIP_POINT_B[2]])
@@ -256,7 +261,7 @@ class HoldMission:
         if grasp not in world.parts or grasp.target_body_id != robot.body_id:
             raise ValueError('배 손잡이를 잡는 HumanGrasp(hold_grasp) 가 조립되어 있어야 합니다.')
         self.world, self.robot, self.grasp = world, robot, grasp
-        self.settings = RescueMissionSettings(tow_distance=10., tow_speed=.7) if settings is None else settings
+        self.settings = RescueMissionSettings(tow_distance=10., tow_speed=TOW_SPEED) if settings is None else settings
         self.hold = HoldSettings() if hold is None else hold
         navigation = replace(ApproachSettings(), capture_radius=.1, position_tolerance=.3, reapproach_radius=.4,
                              heading_tolerance=math.radians(15), speed_tolerance=.1, yaw_speed_tolerance=.1,
@@ -274,7 +279,7 @@ class HoldMission:
         self._handle_b = np.asarray(config.Hull.GRIP_POINT_B, dtype=float)   # 끌어 들인 끝 (손잡이)
         self.controller = self.approach.controller
         self.human_body = world.model.body(config.Names.HUMAN_BODY).id
-        self._struggle = None   # after_grab 이 stand 가 아니면 자세를 바꾸는 발버둥
+        self._struggle = None   # 잡기와 묶인 발버둥 (잡은 뒤 자세·잡기 대기 알림)
         self._configure_struggle()
         # 잡기: 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지 (발사는 쏘고 떨어지면 바로 잡음) → 30초.
         # 견인: 선 자세 사람은 0.43 m/s 라 구명환 견인보다 느리다 → 견인 200초·전체 400초 [시험값]
@@ -286,36 +291,17 @@ class HoldMission:
         self.reset()
 
     def _configure_struggle(self):
-        """잡기와 묶인 발버둥(Struggle)의 잡은 뒤 자세를 HoldSettings.after_grab 으로 바꾼다 (2026-12-07 동경).
+        """잡기와 묶인 발버둥(Struggle)의 잡은 뒤 자세를 HoldSettings.after_grab 으로 정한다.
 
-        Struggle(가영 님 struggle.py)은 고치지 않고 이 인스턴스의 facing·lay_back·pose_schedule 만 바꾼다. 놓으면 되돌린다.
-        - stand: 그대로 (선 자세 유지 토크 + 선헤엄 받침).
-        - free: 잡은 뒤 pose_schedule → (0, 0): 자세 유지·선헤엄이 빠지고 머리 받침(_hold_head_up)만 남는다.
-        - supine: 잡기 대기 중 자리를 고정하면(_hold_turn) 바라보는 방향을 배 반대쪽으로 돌린다 (선 자세 그대로).
-          잡은 뒤엔 free 와 같이 풀어 두어, 배에 끌리며 뒤로 넘어가 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘).
-          잡은 뒤에 돌거나 눕히면(lay_back) 70 kg 사람이 몸 중심을 축으로 돌며 머리 위 잡는 점이 1 m 휘둘러
-          13.7 kg 배가 1초에 180° 돌았다 (스크래치 측정).
-        TODO(가영): Struggle 에 잡은 뒤 자세 선택지가 생기면 그걸로 바꾼다."""
+        자세별 동작은 Struggle.AFTER_GRAB 주석 참고 (2026-12-07 동경이 정하고 측정, 가영이 Struggle 선택지로 옮김).
+        supine 은 잡기 대기 중 자리를 고정하면 Struggle.set_waiting(True) 로 등을 배 쪽으로 돌린다."""
         from sim.world.struggle import Struggle
 
-        mode = self.hold.after_grab
         for part in self.world.parts:
-            if (mode == 'stand' or not isinstance(part, Struggle) or part.grasp is not self.grasp
-                    or hasattr(part, '_hold_original')):
-                continue
-            part._hold_original = part.facing
-            part._hold_turn = False
-            schedule = part.pose_schedule
-
-            def after_grab(data, part=part, schedule=schedule):
-                held = part._held(data)
-                turn = mode == 'supine' and (held or part._hold_turn)
-                part.facing = part._hold_original + (math.pi if turn else 0.)
-                lay, hold = schedule(data)
-                return (0., 0.) if held else (lay, hold)
-
-            part.pose_schedule = after_grab
-            self._struggle = part
+            if isinstance(part, Struggle) and part.grasp is self.grasp:
+                part.after_grab = self.hold.after_grab
+                self._struggle = part
+                break
 
     def grip_point_b(self):
         """사람 잡는 점의 배 몸체 좌표 [m]. 호출 전 mj_forward."""
@@ -386,7 +372,7 @@ class HoldMission:
         self._wait_xy = None   # 잡기를 기다리며 멈출 자리 (월드 xy, 무게중심)
         self._wait_settings = None   # 잡기 대기에 들어설 때의 제어 설정 (자리를 고정하면 정착 범위를 넓힌 값으로 바꿈)
         if self._struggle is not None:
-            self._struggle._hold_turn = False
+            self._struggle.set_waiting(False)
         self.grab_time = None
         self._human_start = None
         self._complete_since = None
@@ -589,7 +575,7 @@ class HoldMission:
                 if self._wait_settings is None:
                     self._wait_settings = self.controller.settings
                 if self._struggle is not None:
-                    self._struggle._hold_turn = not far   # supine: 자리를 고정하면 등을 배 쪽으로
+                    self._struggle.set_waiting(not far)   # supine: 자리를 고정하면 등을 배 쪽으로
                 if far:
                     self.controller.settings = self._wait_settings
                 elif self.controller.settings is self._wait_settings:
@@ -660,7 +646,7 @@ def build_hold_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0
         person_camera = PersonCamera(world, robot, settings=camera_settings,
                                      initial_guess=victim + np.asarray(report_offset, dtype=float))
     return HoldMission(world, robot, grasp, tow_heading=tow_heading, hold=hold,
-                       settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=.7),
+                       settings=RescueMissionSettings(tow_distance=tow_distance, tow_speed=TOW_SPEED),
                        watchdog_settings=watchdog_settings, person_camera=person_camera,
                        inference_settings=inference_settings, inference_clock=inference_clock)
 

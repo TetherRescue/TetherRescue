@@ -196,9 +196,32 @@ python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py 
 `APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 옵니다.
 배가 홈 입구를 사람 쪽으로 대고 기다리면, 사람은 등을 배 쪽으로 돌려 머리 위로 홈 입구를 잡습니다. 잡은 뒤 2초 동안
 홈 앞끝 가운데 손잡이(`config.Hull.GRIP_POINT_B`)까지 끌려 들어가고, 등을 대고 누운 채(얼굴 위) `TOW`로 끌려가
-`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 그려지는 팔은 아직 옆으로 뻗은 자세입니다.
-코드는 `sim/world/hold_mission.py`.
+`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 잡은 뒤 화면의 두 손은 머리 위 손 잡기 점에
+모입니다 (옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않음). 잡은 뒤 자세는 `HoldSettings.after_grab`
+(`Struggle.AFTER_GRAB`: stand·free·supine, 기본 supine). 코드는 `sim/world/hold_mission.py`·`sim/world/struggle.py`.
 `--speed`는 화면 배속이며, 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다.
+
+### 결과 대시보드 (가영)
+
+여러 시나리오를 창 없이 돌려 표와 그래프로 비교하고, 고른 시나리오의 시연 화면을 엽니다.
+묶음: `빈 바다`(잡기 구조 단독 장면: 출발 위치·잡은 뒤 자세·파도, 시나리오 하나에 약 30초),
+`맵`(월미도 만조·간조·파도와 하나개, 팀 메인 실행과 같은 장면 · 하나개는 하나에 약 4분 반), `전체`.
+
+```bash
+source .venv/bin/activate                              # WSL 을 다시 켰으면 먼저
+python -m sim.world.results_dashboard                  # 가장 최근 결과로 창 열기
+python -m sim.world.results_dashboard --run --group 맵  # 창 없이 묶음을 돌려 results/dashboard/날짜-시각.json 저장
+python -m sim.world.results_dashboard --play 0         # 기본 묶음 0번 시나리오 시연만 바로
+python -m pytest tests/world/test_results_dashboard.py -q
+```
+
+창 위쪽: [묶음 고르기]·[시나리오 실행]·[결과 열기]·[저장]·[▶ 시연 보기]·배속.
+[▶ 시연 보기]는 표에서 고른 시나리오를 엽니다. 빈 바다는 잡은 뒤 머리 위로 모인 팔까지 그리는 재생 화면,
+월미도·하나개는 팀 메인 실행 화면(`python -m sim.run_sim --map ...`)을 같은 맵·파도·물때로 엽니다.
+표: 맵·결과(COMPLETE·FAILED·TIMEOUT)·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘.
+정속 견인 속도는 잡은 뒤 사람 속도의 3초 이동 평균 최댓값입니다 (평균은 출발·멈춤까지 포함).
+왼쪽 막대는 시나리오별 정속 견인 속도(색 = 결과, 점선 = 견인 목표), 오른쪽은 고른 시나리오의 시간별
+속도·배 기울기·머리 높이·잡기 힘입니다 (점선 = 잡은 시각). 결과 파일은 `results/`라 git에 올라가지 않습니다.
 
 ## 실패 감지와 물리 중단 (Watchdog)
 

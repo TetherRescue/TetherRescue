@@ -87,3 +87,44 @@ def test_release_restores_arm_contacts(held):
         assert struggle.hold_weight(data) == 0.
     finally:
         data.eq_active[mission.grasp.eq_id] = True
+
+
+# ── 잡은 뒤 자세 선택지 (Struggle.after_grab, 2026-12-07 가영: 동경 hold_mission 덮어쓰기를 옮김) ──
+
+def _struggle(**kwargs):
+    from sim.world.human import Human
+    from sim.world.struggle import Struggle
+
+    return Struggle(Human(grip_sites=True), None, facing=.3, **kwargs)
+
+
+def test_after_grab_defaults_follow_lay_back_and_rejects_unknown_modes():
+    assert _struggle().after_grab == 'lay_back'
+    assert _struggle(lay_back=False).after_grab == 'stand'
+    assert _struggle(lay_back=True, after_grab='supine').after_grab == 'supine'
+    with pytest.raises(ValueError):
+        _struggle(after_grab='sit')
+    struggle = _struggle()
+    with pytest.raises(ValueError):
+        struggle.after_grab = 'sit'
+
+
+def test_supine_turns_its_back_only_while_waiting():
+    import math
+
+    struggle = _struggle(after_grab='supine')
+    data = None   # 잡기(grasp) 없음 → 잡지 않은 상태
+    assert struggle.current_facing(data) == pytest.approx(.3)
+    struggle.set_waiting(True)
+    assert struggle.current_facing(data) == pytest.approx(.3 + math.pi)
+    struggle.set_waiting(False)
+    assert struggle.current_facing(data) == pytest.approx(.3)
+    stand = _struggle(after_grab='stand')
+    stand.set_waiting(True)
+    assert stand.current_facing(data) == pytest.approx(.3)
+
+
+def test_hold_mission_hands_its_after_grab_to_the_struggle(held):
+    mission, struggle = held
+    assert struggle.after_grab == mission.hold.after_grab
+    assert 'pose_schedule' not in vars(struggle)   # 인스턴스에서 덮어쓰지 않는다

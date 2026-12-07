@@ -101,15 +101,27 @@ class Struggle:
              'leg_l', 'leg_r', 'shin_l', 'shin_r', 'foot_l', 'foot_r')
     SKIN, SHIRT, TROUSERS, SHOES = (.72, .48, .32, 1), (.12, .39, .52, 1), (.10, .14, .20, 1), (.055, .065, .075, 1)
 
-    def __init__(self, human, grasp, *, facing=0.0, seed=0, lay_back=True):
+    # 잡은 뒤 자세 (2026-12-07 가영: 동경 hold_mission 이 pose_schedule 을 덮어쓰던 것을 여기 선택지로 옮김)
+    #   'stand'    선 자세 유지 토크·선헤엄 받침 그대로 끌려간다 (2026-12-04 태수 no_tube 구조)
+    #   'lay_back' LAY_SECONDS 동안 뒤로 눕히고 누운 자세를 붙잡는다 (구명환 견인 때 쓰던 것)
+    #   'free'     잡은 뒤 자세를 붙잡지 않는다: 자세 유지·선헤엄이 빠지고 머리 받침(_hold_head_up)만 남는다
+    #   'supine'   잡기를 기다리는 동안(set_waiting) 등을 배 쪽으로 돌리고(선 자세 그대로), 잡은 뒤엔 free 처럼 풀어
+    #              배에 끌리며 뒤로 넘어가 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘). 잡은 뒤에 돌리거나 눕히면
+    #              70 kg 사람이 돌며 머리 위 잡는 점이 1 m 휘둘러 13.7 kg 배가 1초에 180° 돌았다 (2026-12-07 동경 측정)
+    #   동경 측정(홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s): stand 0 m/s(배를 41° 들어 올림) · free 1.04 m/s(엎드려
+    #   얼굴이 물속) · supine 1.02 m/s(얼굴 위, 머리 수면 위 0.14 m). 어느 것을 쓸지는 HoldSettings.after_grab 이 정한다.
+    AFTER_GRAB = ('stand', 'lay_back', 'free', 'supine')
+
+    def __init__(self, human, grasp, *, facing=0.0, seed=0, lay_back=True, after_grab=None):
         """facing: 선 자세에서 얼굴이 보는 수평 방향 [rad] (월드).
-        lay_back: 잡은 뒤 뒤로 눕는다 (구명환). False 면 선 자세 그대로 끌려간다 — 배를 직접 잡는 no_tube 구조
-        (2026-12-04 태수: 누우면 앞으로 뻗은 손이 수면 위 0.25 m 로 올라가 배 꼬리를 들고, 흡입구가 물 밖으로 나와 추력이 끊김)."""
+        after_grab: 잡은 뒤 자세 (AFTER_GRAB 중 하나). 생략하면 lay_back 으로 정한다 (True → 'lay_back', False → 'stand').
+        lay_back: 예전 인자 (after_grab 을 주면 무시)."""
         if human.articulated_arms:
             raise ValueError("발버둥은 고정 팔 사람 모델에 쓴다 (관절 팔은 부력에서 빠짐).")
         self.human, self.grasp = human, grasp
         self.facing = float(facing)
-        self.lay_back = bool(lay_back)
+        self.after_grab = after_grab if after_grab is not None else ('lay_back' if lay_back else 'stand')
+        self._waiting = False       # 배가 가까이 와 잡기를 기다리는 중 (set_waiting)
         self.phase = np.random.default_rng(seed).uniform(0, 2 * math.pi)
         self.limb_geoms = {}
         self._hidden = False
@@ -122,6 +134,31 @@ class Struggle:
         self._skin_time = None      # 마지막으로 팔다리 뼈를 옮긴 시뮬 시각
         self._arm_contacts = {}     # 팔 고정 형상 geom → 원래 (contype, conaffinity)
         self._arms_free = False     # 잡은 뒤 팔 ↔ 배 접촉을 껐는지
+
+    @property
+    def after_grab(self):
+        return self._after_grab
+
+    @after_grab.setter
+    def after_grab(self, mode):
+        if mode not in self.AFTER_GRAB:
+            raise ValueError(f"after_grab 은 {self.AFTER_GRAB} 중 하나여야 합니다 (지금 {mode!r}).")
+        self._after_grab = mode
+
+    @property
+    def lay_back(self):
+        """잡은 뒤 눕히는지 (예전 이름, after_grab == 'lay_back')."""
+        return self._after_grab == 'lay_back'
+
+    def set_waiting(self, waiting):
+        """배가 가까이 와 잡기를 기다리는지 알려 준다 (hold_mission 이 잡기 대기 중 자리를 고정할 때 True).
+        after_grab='supine' 이면 기다리는 동안 등을 배 쪽으로 돌린다. 다른 자세에선 아무것도 바뀌지 않는다."""
+        self._waiting = bool(waiting)
+
+    def current_facing(self, data):
+        """지금 얼굴이 보는 수평 방향 [rad]. supine 이면 기다리는 동안·잡은 뒤 반대쪽(등이 배 쪽)."""
+        turned = self._after_grab == 'supine' and (self._waiting or self._held(data))
+        return self.facing + (math.pi if turned else 0.)
 
     # ── 조립 ──────────────────────────────────────────────
     def build(self, spec):
@@ -282,17 +319,21 @@ class Struggle:
             self._held_since = data.time
         self._set_arms_free(True)
         after = data.time - self._held_since
-        if not self.lay_back:
+        if self._after_grab in ('free', 'supine'):
+            return 0., 0.
+        if self._after_grab == 'stand':
             return 0., 1.
         x = float(np.clip(after / self.LAY_SECONDS, 0., 1.))
         lay = x * x * (3 - 2 * x)
         return lay, 1.
 
-    def target_rotation(self, lay, sway=(0., 0.), look=0.):
-        """목표 자세 회전 행렬 (열 = 몸 x·y·z 축, 월드 좌표). lay=0 선 자세(얼굴 facing), lay=1 뒤로 누움(얼굴 위)."""
+    def target_rotation(self, lay, sway=(0., 0.), look=0., facing=None):
+        """목표 자세 회전 행렬 (열 = 몸 x·y·z 축, 월드 좌표). lay=0 선 자세(얼굴 facing), lay=1 뒤로 누움(얼굴 위).
+        facing: 얼굴 방향 [rad] (생략하면 self.facing)."""
+        facing = self.facing if facing is None else facing
         # 발버둥 중엔 앞으로 LEAN만큼 기울인다 (꼿꼿이 서면 바닥을 딛고 선 것처럼 보임, 2026-11-23). 잡은 뒤엔 뒤로 눕는다.
         theta = lay * math.pi / 2 - (1 - lay) * self.LEAN
-        front = np.array([math.cos(self.facing), math.sin(self.facing), 0.])
+        front = np.array([math.cos(facing), math.sin(facing), 0.])
         up = np.array([0., 0., 1.])
         x = math.cos(theta) * up - math.sin(theta) * front     # 머리 쪽: 위 → 뒤로 넘어감
         z = math.cos(theta) * front + math.sin(theta) * up     # 얼굴: 앞 → 하늘
@@ -351,7 +392,7 @@ class Struggle:
             sway = (k * self.SWAY * (.7 * math.sin(.5 * w * t) + .3 * math.sin(1.3 * w * t + .4)),
                     k * self.SWAY * (.7 * math.sin(.37 * w * t + 1) + .3 * math.sin(1.1 * w * t + 2.2)))
             look = k * self.LOOK * (.7 * math.sin(.21 * w * t + .3) + .3 * math.sin(.53 * w * t + 1.7))
-            error = self.target_rotation(lay, sway, look) @ rotation.T
+            error = self.target_rotation(lay, sway, look, self.current_facing(data)) @ rotation.T
             angle = math.acos(float(np.clip((np.trace(error) - 1) / 2, -1., 1.)))
             axis = np.array([error[2, 1] - error[1, 2], error[0, 2] - error[2, 0], error[1, 0] - error[0, 1]])
             size = np.linalg.norm(axis)
