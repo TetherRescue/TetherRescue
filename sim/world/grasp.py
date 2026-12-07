@@ -56,7 +56,7 @@ class HumanGrasp:
         for name in (self.hand_name, self.target_name):
             if spec.site(name) is None:
                 raise ValueError(f'잡기 제약 생성 전에 {name} site가 필요합니다.')
-        equality = spec.add_equality(name=config.Names.HUMAN_RING_GRASP_EQ,
+        equality = spec.add_equality(name=config.Names.HUMAN_GRASP_EQ,
                                      type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
                                      name1=spec.site(self.hand_name).parent.name, name2=self.target_body,
                                      active=False)
@@ -82,7 +82,7 @@ class HumanGrasp:
             ancestor = int(model.body_parentid[ancestor])
         if (ancestor != self.human_body or model.site_bodyid[self.target_site] != self.target_body_id):
             raise ValueError('손·잡는 점 site의 소유 몸체를 확인하세요.')
-        self.eq_id = model.equality(config.Names.HUMAN_RING_GRASP_EQ).id
+        self.eq_id = model.equality(config.Names.HUMAN_GRASP_EQ).id
         self._initial_data = model.eq_data[self.eq_id].copy()
         self._model = model
 

@@ -149,15 +149,17 @@ class CoastalMap:
         self.route_swimmers.animate(model, data)
 
 
-# 암초: 수평 길이는 선체 길이의 약 5배. 바닥은 수면 아래, 꼭대기는 수면 위라 배가 타고 넘지 못한다.
+# 암초: 바닥은 수면 아래, 꼭대기는 수면 위라 배가 타고 넘지 못한다.
 REEF_CENTER = (-110.0, 0.0)
-REEF_LENGTH = 5 * config.Hull.LENGTH
+# 수평 길이 [m] = 아래 REEF_ROCKS 바위들의 실제 x 폭. 2026-12-07 동경: 예전엔 5 × 선체 길이(튜브 배 1.15 m → 5.75 m)로
+#   계산했는데 바위 크기는 고정이라, 배를 0.96 m 로 바꾸자 4.8 m 로 줄어 실제 폭(7.25 m)과 어긋났다 → 바위 폭으로 고정
+REEF_LENGTH = 7.25
 REEF_WIDTH = 4.0
 REEF_BOTTOM = -2.2
 REEF_TOP = 1.3
 
 
-# 돌섬 바위: (dx, dy, z, rx, ry, rz, 기울기 rad, 색). z는 수면 기준. 전체 길이는 선체의 약 5배.
+# 돌섬 바위: (dx, dy, z, rx, ry, rz, 기울기 rad, 색). z는 수면 기준. 전체 x 폭 7.25 m (= REEF_LENGTH).
 REEF_ROCKS = (
     (0.0, 0.0, .15, 2.1, 1.5, 1.7, .35, (.45, .42, .38, 1)),
     (-2.3, .7, -.35, 1.5, 1.1, 1.15, -.5, (.38, .36, .33, 1)),
