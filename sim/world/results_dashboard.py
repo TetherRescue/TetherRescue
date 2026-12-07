@@ -5,8 +5,10 @@
   python -m sim.world.results_dashboard              # 창을 열고 [시나리오 실행] 또는 [결과 열기]
   python -m sim.world.results_dashboard --run        # 창 없이 기본 시나리오를 돌려 results/dashboard/ 에 저장
   python -m sim.world.results_dashboard 결과.json      # 저장한 결과를 창으로 보기
+  python -m sim.world.results_dashboard --play 0     # 기본 묶음 0번 시나리오를 MuJoCo 화면으로 시연 (--speed 2)
 
 창 구성: 위 = 시나리오별 요약 표 (결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
+[시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면(따로 뜨는 창)으로 재생. 잡은 뒤 머리 위로 모인 팔까지 그린다.
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
 (사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선).
 시나리오는 hold_mission.build_hold_mission (잡기 구조 단독 시험 장면)을 쓴다. 결과 파일은 results/ (git 에 안 올림).
@@ -183,6 +185,67 @@ def latest_results_path():
     return os.path.join(RESULTS_DIR, files[-1]) if files else None
 
 
+# ── 시연 (MuJoCo 화면) ───────────────────────────────────────
+
+def play_scenario(spec, *, speed=2., no_shadow=False):
+    """시나리오 하나를 MuJoCo 화면으로 실시간 재생한다 (view_hold 와 같은 화면 + 발버둥 팔 그리기).
+    창을 닫으면 끝난다. 끝(COMPLETE·실패) 뒤에도 마지막 장면을 보여 준다."""
+    import mujoco
+    import mujoco.viewer
+
+    from sim.world.hold_mission import HoldSettings, build_hold_mission
+    from sim.world.struggle import Struggle
+    from sim.world.view_approach import decorate_goal
+    from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
+
+    waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
+    mission = build_hold_mission(start=tuple(spec.start), waves=waves, hold=HoldSettings(after_grab=spec.after_grab))
+    world = mission.world
+    struggle = next(part for part in world.parts if isinstance(part, Struggle))
+    if no_shadow:
+        world.model.light_castshadow[:] = 0
+    label = (f'start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}')
+    with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
+        viewer.opt.geomgroup[config.Groups.PHYSICS] = 1
+        viewer.cam.azimuth, viewer.cam.elevation = 100, -30
+        playback = Playback(speed, world.model.opt.timestep)
+        text_due = 0.
+        while viewer.is_running():
+            started = time.monotonic()
+            with viewer.lock():
+                if not mission.failed and not mission.arrived and world.data.time < TIME_LIMIT:
+                    playback.advance(mission.step)
+                if mission.failed and mission.display_data is not world.data:
+                    mujoco.mj_copyData(world.data, world.model, mission.display_data)
+                decorate_goal(mission, viewer.user_scn)
+                struggle.draw(viewer.user_scn, world.model, world.data)   # 발버둥·잡은 뒤 팔
+                boat, person = world.data.xpos[mission.robot.body_id], world.data.xpos[mission.human_body]
+                viewer.cam.lookat[:] = (boat + person) / 2
+                viewer.cam.distance = max(6., .9 * float(np.linalg.norm(boat[:2] - person[:2])) + 4.)
+            if started >= text_due:
+                text_due = started + TEXT_INTERVAL
+                state = mission.readings()
+                status = (mission.failure.code.value if mission.failed else 'COMPLETE' if mission.arrived
+                          else 'TIMEOUT' if world.data.time >= TIME_LIMIT else state['phase'])
+                viewer.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                                   f'RESCUE DEMO (x{speed:g})\n{label}\nPhase\nTime\nHeld\nPerson speed\nGrip force',
+                                   f"\n\n{status}\n{world.data.time:.1f} s\n{state['held']}"
+                                   f"\n{state['human_speed']:.2f} m/s\n{state['tension']:.0f} N")])
+            viewer.sync()
+            time.sleep(max(0., FRAME - (time.monotonic() - started)))
+
+
+def spawn_player(spec, speed=2.):
+    """시연 화면을 따로 프로세스로 연다 (tkinter 창과 MuJoCo 창이 서로 막지 않게)."""
+    import subprocess
+    import sys
+
+    env = dict(os.environ)
+    env.setdefault('MUJOCO_GL', 'glfw')
+    return subprocess.Popen([sys.executable, '-m', 'sim.world.results_dashboard', '--play-spec',
+                             json.dumps(asdict(spec), ensure_ascii=False), '--speed', str(speed)], env=env)
+
+
 # ── 창 ──────────────────────────────────────────────────────
 
 def _korean_font_path():
@@ -238,7 +301,11 @@ class Dashboard:
         self.root, self.results, self.source = root, list(results), source
         self._busy = False
         root.title('TetherRescue 결과 대시보드')
-        root.geometry('1280x820')
+        root.geometry('1280x820+60+40')
+        # WSLg 에서 창이 작업 표시줄에만 뜨고 화면 뒤에 숨는 일이 있어 처음에 잠깐 맨 앞으로 올린다
+        root.lift()
+        root.attributes('-topmost', True)
+        root.after(800, lambda: root.attributes('-topmost', False))
 
         bar = ttk.Frame(root, padding=6)
         bar.pack(fill='x')
@@ -246,6 +313,12 @@ class Dashboard:
         self.run_button.pack(side='left')
         ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=4)
         ttk.Button(bar, text='저장', command=self.save_file).pack(side='left')
+        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
+        ttk.Button(bar, text='▶ 시연 보기', command=self.play_selected).pack(side='left')
+        ttk.Label(bar, text=' 배속').pack(side='left')
+        self.speed = tk.StringVar(value='2')
+        ttk.Combobox(bar, textvariable=self.speed, values=('1', '2', '3', '5'), width=3,
+                     state='readonly').pack(side='left')
         self.status = tk.StringVar(value='')
         ttk.Label(bar, textvariable=self.status).pack(side='left', padx=12)
 
@@ -378,6 +451,15 @@ class Dashboard:
         threading.Thread(target=work, daemon=True).start()
         poll()
 
+    def play_selected(self):
+        result = self.selected()
+        if result is None:
+            self.status.set('표에서 시연할 시나리오를 고르세요')
+            return
+        spec = RunSpec(**{**result.spec, 'start': tuple(result.spec['start'])})
+        spawn_player(spec, float(self.speed.get()))
+        self.status.set(f"시연 창 여는 중: {spec.name} (MuJoCo 창이 따로 뜹니다, 처음 몇 초 걸림)")
+
     def open_file(self):
         from tkinter import filedialog
 
@@ -397,7 +479,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='잡기 구조 결과 대시보드')
     parser.add_argument('path', nargs='?', help='열 결과 JSON (생략하면 results/dashboard/ 의 가장 최근 파일)')
     parser.add_argument('--run', action='store_true', help='창 없이 기본 시나리오를 돌려 저장만 한다')
+    parser.add_argument('--play', type=int, metavar='N', help='기본 묶음 N번 시나리오를 MuJoCo 화면으로 시연')
+    parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
+    parser.add_argument('--speed', type=float, default=2., help='시연 배속')
+    parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
     args = parser.parse_args(argv)
+    if args.play is not None or args.play_spec:
+        os.environ.setdefault('MUJOCO_GL', 'glfw')
+        if args.play_spec:
+            raw = json.loads(args.play_spec)
+            spec = RunSpec(**{**raw, 'start': tuple(raw['start'])})
+        else:
+            spec = DEFAULT_RUNS[args.play]
+        play_scenario(spec, speed=args.speed, no_shadow=args.no_shadow)
+        return
     if args.run:
         def progress(index, name, sim_time):
             if sim_time % 10 < .5:   # 10초마다 한 줄
