@@ -1,7 +1,7 @@
 """배 손잡이를 잡은 뒤 사람 팔 (담당: 가영, 2026-12-07 동경 요청).
 
-잡은 뒤 두 손을 가슴 앞 가운데(Struggle.HOLD_GRIP_B)로 모아 손잡이를 쥐고, 옆으로 뻗은 부력용 팔 형상은
-배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
+잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 위·뒤)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
+형상은 배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
 """
 import numpy as np
 import pytest
@@ -9,9 +9,6 @@ import pytest
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
-
-pytestmark = pytest.mark.skipif(config.ROBOT_VARIANT != 'no_tube',
-                                reason='배 손잡이 잡기는 튜브 없는 배(TETHER_ROBOT=no_tube)만')
 
 
 @pytest.fixture(scope='module')
@@ -26,7 +23,7 @@ def held():
         mission.step()
     assert mission.stage == HoldStage.TOW, mission.readings()
     grabbed = float(data.time)
-    while data.time < grabbed + Struggle.HOLD_PULL_SECONDS + 1.:
+    while data.time < grabbed + mission.hold.pull_seconds + 1.:
         mission.step()
     return mission, struggle
 
@@ -52,14 +49,14 @@ def test_held_arms_do_not_touch_the_boat_but_keep_terrain_contact(held):
         assert not (pair & set(arms) and boat in bodies)
 
 
-def test_handle_is_pulled_to_the_chest_front_centre(held):
+def test_person_is_pulled_in_on_the_slot_centre_line(held):
     mission, struggle = held
     model, data = mission.world.model, mission.world.data
     human = struggle.human.body_id
     rotation = data.xmat[human].reshape(3, 3)
     handle_b = rotation.T @ (data.site_xpos[mission.grasp.target_site] - data.xpos[human])
     np.testing.assert_allclose(handle_b, struggle.hold_grip_point(), atol=.08)
-    # 손잡이가 몸 가운데에 오므로 사람은 배 가운데 선 위에 있다 (예전엔 옆 손끝 때문에 0.64 m 비켜남)
+    # 손 잡기 점이 몸 가운데라 사람은 배 가운데 선 위에 있다 (옆 손끝으로 잡으면 0.64 m 비켜남)
     boat = model.body(config.Names.BOAT_BODY).id
     offset = data.xmat[boat].reshape(3, 3).T @ (data.xipos[human] - data.xpos[boat])
     assert abs(offset[1]) < .15
