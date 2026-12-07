@@ -240,11 +240,11 @@ GUI는 리셋 없이 계속 실행하며 창을 닫으면 종료합니다.
 ## 구명환의 연결 위치로 접근하기
 
 ```bash
-python -m sim.world.view_rescue --approach-only
+python -m sim.world.view_rescue
 python -m sim.world.view_rescue --no-ring              # 구명환 없는 사람에게 접근, 건네줄 자리에서 정지
-python -m sim.world.view_rescue --approach-only --headless
-python -m sim.world.view_rescue --approach-only --start -6 0 --yaw 0
-python -m sim.world.view_rescue --approach-only --start 5 6 --yaw 180 --heading 90
+python -m sim.world.view_rescue --headless
+python -m sim.world.view_rescue --start -6 0 --yaw 0
+python -m sim.world.view_rescue --start 5 6 --yaw 180 --heading 90
 python -m pytest tests/robot/test_rescue_approach.py -q
 ```
 
@@ -270,74 +270,35 @@ CLI 각도는 도, `build_rescue_demo`·`RescueApproach` API 각도는 rad입니
 선체와 사람·구명환의 실제 형상 간격을 50Hz로 확인하고 0.1m 미만이면 명령을 0으로 바꿔 시험을 중단합니다.
 충돌 반응·실제 접촉 판정은 아직 꺼져 있습니다. 이 경로는 현재 형상의 잔잔한 물 시험용이며
 일반 장애물 회피 계획기가 아닙니다. `READY`는 로프가 실제 연결됐다는 뜻이 아닙니다.
-실제 연결과 견인은 아래 전체 시나리오에서 실행합니다.
+줄 연결·견인 전체 시나리오는 12/07에 뺐습니다. 구조 흐름은 아래 잡기 구조 시나리오(`view_hold`)입니다.
 
-## 구명환 발사 구조 시나리오 (2026-11-19, 기본 구조 방식)
-
-```bash
-python -m sim.world.view_launch --speed 3
-python -m sim.world.view_launch --no-shadow     # 화면이 끊길 때
-python -m sim.world.view_launch --headless
-python -m sim.world.view_launch --start 5 6 --yaw 180 --heading 90
-python -m pytest tests/robot/test_launcher.py -q
-```
-
-배 홈 위 발사대에 구명환을 고정해 싣고 출발합니다. 줄은 처음부터 배와 구명환에 연결되어 있고 느슨합니다.
-`APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 줄 묶는 점이 사람 손에서 3 m(`Launcher.STAGING_GAP`)인
-자리에 멈춥니다. 후진하지 않고 그 자리에서 `LAUNCH`: 발사대 weld를 풀고 0.05초 동안 밀어 쏩니다(반동은 배가 받음).
-동시에 윈치를 발사 거리 + 2 m로 풀어 날아가는 동안 줄이 당기지 않습니다. 구명환이 물에 닿으면 `GRAB`에서
-잡는 점이 손 0.45 m 안이고 느리면 사람이 잡은 것으로 보고 `TOW`로 끌고 갑니다.
-공기 저항·바람·팔 뻗는 동작은 없습니다. 착수 속력이 약 4.4 m/s라 실제로는 사람 몸에 맞지 않게 겨눠야 합니다.
-`--speed`는 화면 배속이며, 계산이 못 따라가면 실제 배속은 그보다 낮습니다. 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다
-(그래픽 카드 없는 WSL에서 x1은 실제 1.0배, x3은 실제 약 1.5배).
-기본 배치(사람에게서 50m)에서 최고 약 4m/s로 다가와 약 22초에 발사하고 약 52초에 견인을 마칩니다.
-추진기 100N·접근 4.5m/s·사람 근처 1.2m/s·견인 0.7m/s는 테스트값입니다(11/23 회의에서 확정).
-
-## 접근 → 로프 연결 → 견인 → 정지 전체 시나리오 (착용 구명환, 이전 방식)
+## 사람이 배 손잡이를 잡는 구조 시나리오 (튜브 없는 배, 2026-12-07부터 유일한 구조 방식)
 
 ```bash
-python -m sim.world.view_rescue
-python -m sim.world.view_rescue --headless
-python -m sim.world.view_rescue --start 5 6 --yaw 180 --heading 90
-python -m sim.world.view_rescue --tow-distance 8
-python -m pytest tests/world/test_tether.py tests/world/test_rescue_mission.py -q
+python -m sim.world.view_hold --speed 3
+python -m sim.world.view_hold --no-shadow     # 화면이 끊길 때
+python -m sim.world.view_hold --headless
+python -m sim.world.view_hold --start 5 6 --yaw 180 --heading 90
+python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py -q
 ```
 
-이제 `view_rescue` 기본 실행은 전체 시나리오입니다. 기존 연결 대기 시험은 `--approach-only`로 선택합니다.
-`APPROACH`에서 바깥 경로·선미 정렬·저속 접근을 마치고, `ATTACH`에서 현재 연결 조건을 다시 확인합니다.
-조건이 유지되면 미리 생성해 둔 tendon의 스프링 계수를 켜고 `TOW`로 전환합니다.
-연결 전에는 스프링·감쇠가 모두 0이며, 연결 시 위치·속도·로프 기준 길이 2m는 바꾸지 않습니다.
-약 0.7m 간격에서 연결하므로 처음에는 느슨하고, 배가 전진해 2m 이상 벌어져야 장력이 생깁니다.
-
-배의 목적지는 연결 순간의 선체 원점에서 지정 견인 방향으로 기본 6m 떨어진 위치입니다.
-목표 속도는 최대 0.4m/s이고, 끝에서는 제동·방향 정렬로 정지합니다.
-견인 중 목표 20cm 안에 들어오면 일찍 정렬해 선미가 크게 회전하는 것을 줄입니다.
-배의 도착 조건뿐 아니라 사람의 실제 진행 2m 이상, 수평 속도 0.05m/s 이하,
-잔여 장력 10N 이하를 1초 동안 만족해야 `COMPLETE`로 판정합니다.
-headless는 완료 후에도 5초 연속 정지 유지를 확인합니다. 기본 제한은 240초입니다.
-`--tow-distance`는 배의 이동 거리이며, 로프 길이와 최소 사람 진행 거리 합계인 4m보다 커야 합니다.
-
-HUD에 연결 여부·장력·사람 진행 거리를 표시합니다. 로프는 미연결일 때 숨기고,
-연결 후에는 길이를 유지하는 회색 느슨한 곡선 또는 주황 인장선으로 그립니다.
-곡선은 화면 표시이며 실제 로프 처짐·접촉을 계산하지 않습니다.
-월드 리셋 시 `RescueMission.reset`은 모델에 남아 있는 스프링 계수도 미연결 상태로 복원합니다.
-
-연결은 거리·상대속도·방향 조건에 따른 자동 연결 근사이며 실제 접촉·후크 동작은 미구현입니다.
-이번 검증은 현재 선체·인체 형상과 잔잔한 물 조건입니다.
-시뮬레이션 시간 초과·수치 오류는 아래 Watchdog에서 처리합니다(전복 판정은 2026-11-19에 없앰). 추론 응답이 없으면 안전 모드로 멈추며, 로프 끊김은 후속 작업입니다.
+12/07 팀 결정으로 구명환 발사·줄 연결 구조(옛 `view_launch`·`view_rescue` 전체 시나리오)는 뺐습니다.
+`APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 와
+배 손잡이(`config.Hull.GRIP_POINT_B`, 선미 홈 입구 가운데)를 잡으면 `TOW`로 끌고 가서 `COMPLETE`로 멈춥니다.
+사람은 선 자세로 끌려옵니다. 잡는 동작은 손잡이 한 점 고정(weld, 회전 자유) 근사입니다. 코드는 `sim/world/hold_mission.py`.
+`--speed`는 화면 배속이며, 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다.
 
 ## 실패 감지와 물리 중단 (Watchdog)
 
-전체 시나리오에는 Watchdog가 기본 적용됩니다.
+잡기 구조(`HoldMission`)에는 Watchdog가 기본 적용됩니다.
 
 ```bash
-python -m sim.world.view_rescue
-python -m sim.world.view_rescue --headless
+python -m sim.world.view_hold --headless
 # 명시적으로 오류를 주입해 중단을 확인하는 시연
-python -m sim.world.view_rescue --headless --failure-demo timeout
-python -m sim.world.view_rescue --headless --failure-demo nonfinite
-python -m sim.world.view_rescue --headless --failure-demo warning
-python -m sim.world.view_rescue --headless --failure-demo inference
+python -m sim.world.view_hold --headless --failure-demo timeout
+python -m sim.world.view_hold --headless --failure-demo nonfinite
+python -m sim.world.view_hold --headless --failure-demo warning
+python -m sim.world.view_hold --headless --failure-demo inference
 python -m pytest tests/world/test_watchdog.py -q
 ```
 
@@ -351,9 +312,9 @@ headless의 `--timeout`은 추가 상한입니다. 더 크게 지정해도 Watch
 | 조건 | 기본 시험값 / 동작 |
 | --- | --- |
 | 접근 단계 제한 | 150초 (경유점·선미 정렬·후진 접근 포함) |
-| 연결 단계 제한 | 5초 |
-| 견인 단계 제한 | 100초 |
-| 전체 실행 제한 | 240초; 완료 뒤 정지 유지에는 적용하지 않음 |
+| 잡기 단계 제한 | 30초 (`HoldMission` 기본, `WatchdogSettings` 기본은 5초) |
+| 견인 단계 제한 | 200초 (`WatchdogSettings` 기본은 100초) |
+| 전체 실행 제한 | 400초 (`WatchdogSettings` 기본은 240초); 완료 뒤 정지 유지에는 적용하지 않음 |
 | 비정상 수치 | 위치·속도·가속도·외력 등에 NaN/무한대가 있거나 선체 quaternion이 무효 |
 | MuJoCo 경고 | 누적 warning이 하나라도 있으면 중단 |
 | 추론 무응답 | 실제 시간 0.5초 안에 응답이 없으면 안전 모드. 시뮬레이션 시간과 별개 |
@@ -362,10 +323,10 @@ headless의 `--timeout`은 추가 상한입니다. 더 크게 지정해도 Watch
 필요하면 Python API로 기준을 전달할 수 있습니다.
 
 ```python
-from sim.world.view_rescue import build_rescue_mission
+from sim.world.hold_mission import build_hold_mission
 from sim.world.watchdog import WatchdogSettings
 
-mission = build_rescue_mission(
+mission = build_hold_mission(
     watchdog_settings=WatchdogSettings(approach_timeout=180, tow_timeout=120),
 )
 ```
@@ -374,26 +335,18 @@ Watchdog는 물리 진행 전후에 검사합니다. 스텝 시작 시 이미 �
 계산 도중 발생한 수치 오류·경고는 스텝 직후 검사해 추가 진행을 중단합니다.
 실패하면 추진 명령과 누적·적용 외력을 0으로 만들고 이후 `step()`은 `False`를 반환하며
 물리 시각·위치·속도를 더 진행시키지 않습니다. 이는 추진을 끈 뒤 관성으로 흘러가는 시뮬레이션과 다릅니다.
-로프 연결 상태는 유지하고, 실패 원인과 단계·시각도 최초 기록을 유지합니다.
+잡은 상태는 유지하고, 실패 원인과 단계·시각도 최초 기록을 유지합니다.
 기존 형상 간격 검사에서 발생한 중단도 `CONTROL_ERROR`로 같은 실패 상태에 연결합니다.
 
 수치 오류가 난 실제 물리 상태는 렌더러에 전달하지 않습니다.
 GUI는 유효한 별도 표시 데이터를 사용하고, 실패 후 수치 표시는 마지막 정상 기록을 유지합니다.
 시간 초과처럼 자세가 유효한 실패는 그 시점 자세를 표시합니다.
-실패 상태는 월드 리셋만으로 자동 해제하지 않습니다. 재실행하려면 명시적으로 둘 다 초기화하세요.
-
-```python
-import mujoco
-mujoco.mj_resetData(mission.world.model, mission.world.data)
-mission.reset()
-```
-
-`--approach-only`는 기존 독립 접근 시험이므로 전체 시나리오 Watchdog와 오류 주입 옵션을 사용하지 않습니다.
-로프 끊김과 고장 복구 정책은 아직 구현하지 않았습니다.
+실패 상태는 월드 리셋만으로 자동 해제하지 않습니다. 재실행하려면 `mission.reset()`을 부르세요
+(출발 배치로 되돌리고 잡기도 풉니다). 고장 복구 정책은 아직 구현하지 않았습니다.
 
 추론 감시만 실제 시간을 봅니다. 요청이 없으면 시계를 읽지 않으므로 기존 규칙 제어는 그대로 진행합니다.
 응답이 제한 시간(기본 0.5초, `InferenceWatchdogSettings`의 시연값)을 넘기거나 오지 않으면
-`INFERENCE_TIMEOUT`으로 고정하고 추진 명령과 외력을 0으로 둡니다. 로프는 끊지 않습니다.
+`INFERENCE_TIMEOUT`으로 고정하고 추진 명령과 외력을 0으로 둡니다.
 재요청은 처음 요청 시각을 연장하지 않으며, 해제는 명시적 `reset`만 가능합니다.
 
 ```python

@@ -27,7 +27,7 @@
 
 ```bash
 conda activate tether_rescue
-python -m pytest tests/water/test_water.py tests/robot/test_robot.py tests/water/test_water_physics.py tests/robot/test_rescue_approach.py tests/world/test_rescue_mission.py tests/test_integration.py -q
+python -m pytest tests/water/test_water.py tests/robot/test_robot.py tests/water/test_water_physics.py tests/robot/test_rescue_approach.py tests/test_integration.py -q
 python tests/water/measure_water_integration.py --case all
 ```
 
