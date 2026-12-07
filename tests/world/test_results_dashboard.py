@@ -95,7 +95,7 @@ def test_wolmido_scene_records_a_short_run():
     assert len({len(v) for v in short.series.values()}) == 1
 
 
-def test_map_buttons_open_the_map_regardless_of_the_table(result, monkeypatch):
+def test_demo_button_always_opens_a_map(result, monkeypatch):
     tk = pytest.importorskip('tkinter')
     if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
         pytest.skip('화면 없음')
@@ -106,12 +106,14 @@ def test_map_buttons_open_the_map_regardless_of_the_table(result, monkeypatch):
     opened = []
     monkeypatch.setattr(rd, 'spawn_player', lambda spec, speed=2.: opened.append(spec))
     try:
-        dashboard = rd.Dashboard(root, [result], source='시험')   # 표에는 빈 바다만 있어도
-        dashboard.map_tide.set('간조')
-        dashboard.play_map('wolmido')
-        dashboard.play_map('hanagae')
-        assert [spec.map for spec in opened] == ['wolmido', 'hanagae']
-        assert opened[0].tide == 'low' and opened[0].waves == 'calm'
+        hanagae = rd.RunResult(spec={**result.spec, 'name': '하나개', 'map': 'hanagae'}, result='COMPLETE',
+                               series=result.series)
+        dashboard = rd.Dashboard(root, [result, hanagae], source='시험')
+        dashboard.play_selected()                  # 처음 고른 줄 = 하나개
+        dashboard.table.selection_set('0')         # 빈 바다 줄을 골라도
+        root.update()
+        dashboard.play_selected()
+        assert [spec.map for spec in opened] == ['hanagae', 'wolmido']
     finally:
         root.destroy()
 
