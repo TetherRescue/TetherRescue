@@ -8,6 +8,8 @@
 화면에 실제로 보이는 자세를 따라간다.
   익수자(Human)      몸에 붙인다. 발버둥(Struggle) 중에는 그려지는 팔다리 위치로 옮긴다 (Struggle.sync_keypoints).
   물놀이 사람·행인   움직이는 팔다리 mocap 몸체에 붙인다 (add_segment_sites).
+2026-12-07: 익수자(Struggle)·물놀이 사람·행인은 MakeHuman 몸(sim.world.mh_body)으로 그리므로 얼굴·관절 점도
+  MakeHuman 뼈대 자리다. 발버둥 없는 Human 만 예전 형상(config.Human)으로 그려지고 아래 rest_points_b 를 쓴다.
 표시점 이름은 f'{사람 이름}_kp_{점 이름}' (익수자는 'human_kp_left_wrist').
 사이트 그룹 SITE_GROUP(5)은 뷰어·카메라 기본 설정에서 안 보인다 → 학습 영상에 점이 찍히지 않는다.
 뷰어 왼쪽 메뉴 Rendering → Site groups 에서 5번을 켜면 분홍 점으로 확인할 수 있다.
@@ -83,11 +85,12 @@ def add_segment_sites(spec, person):
     몸체 원점이 관절이다: 위팔 = 어깨, 아래팔 = 팔꿈치, 허벅지 = 엉덩이, 정강이 = 무릎.
     손목·발목은 아래팔·정강이 끝 (bathers.skeleton 의 lower·shin).
     """
+    from sim.world import mh_body
     from sim.world.bathers import skeleton
 
     sk = skeleton()
     torso = spec.body(person)
-    for name, pos in face_points_b(sk.s).items():
+    for name, pos in mh_body.skeleton(sk.s).face.items():   # MakeHuman 몸 얼굴 (2026-12-07)
         add_site(torso, person, name, pos)
     for side in ('l', 'r'):
         part = sk.sides[side]

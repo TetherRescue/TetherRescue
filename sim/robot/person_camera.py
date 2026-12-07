@@ -54,6 +54,21 @@ def _arm_geoms(model, root, side):
     return np.asarray(keep, int)
 
 
+def _person_skins(model):
+    """익수자 MakeHuman 몸 skin 번호 {부위: 번호 배열}. 이름 f'human_skin_{부위}_{n}' (sim/world/mh_body.py).
+
+    2026-12-07: 익수자는 물리 형상을 숨기고 MakeHuman skin 으로 그린다. 구분 영상에서 skin 화소는
+    (skin 번호, mjOBJ_SKIN) 이다. 부위 = head·torso·arm_l·arm_r·hand_l·hand_r·leg_l·leg_r.
+    """
+    prefix = f"{config.Names.HUMAN_BODY}_skin_"
+    parts = {}
+    for i in range(model.nskin):
+        name = model.skin(i).name or ""
+        if name.startswith(prefix):
+            parts.setdefault(name[len(prefix):].rsplit("_", 1)[0], []).append(i)
+    return {part: np.asarray(ids, int) for part, ids in parts.items()}
+
+
 def _hand_geoms(model, side):
     """손 관절점으로 보는 geom 번호 (손 모양, 없으면 아래팔)."""
     prefix = config.Names.HUMAN_DETAIL_PREFIX
@@ -305,23 +320,49 @@ class TruthPersonDetector:
         root = model.body_rootid[human]
         self._person_geom = model.body_rootid[model.geom_bodyid] == root
         self._geom_kind = int(mujoco.mjtObj.mjOBJ_GEOM)
-        self._parts = {"head": model.geom(config.Names.HUMAN_HEAD_GEOM).id,
-                       "torso": model.geom(config.Names.HUMAN_GEOM).id}
+        self._skin_kind = int(mujoco.mjtObj.mjOBJ_SKIN)
+        none = np.zeros(0, int)
+        # 부위 → (geom 번호들, skin 번호들). 숨긴 geom 은 그려지지 않으므로 MakeHuman skin 이 있으면 skin 으로 본다
+        self._parts = {"head": (np.array([model.geom(config.Names.HUMAN_HEAD_GEOM).id]), none),
+                       "torso": (np.array([model.geom(config.Names.HUMAN_GEOM).id]), none)}
         for side in ("l", "r"):
             geom = _hand_geoms(model, side)
             if geom is not None:
-                self._parts[f"hand_{side}"] = geom
+                self._parts[f"hand_{side}"] = (np.array([geom]), none)
             arm = _arm_geoms(model, root, side)
             if len(arm):
-                self._parts[f"arm_{side}"] = arm
+                self._parts[f"arm_{side}"] = (arm, none)
+        skins = _person_skins(model)
+        # 손 skin 은 사람 화소로만 쓰고 손 관절점으로는 쓰지 않는다: 화면의 손은 허우적대며 움직이는데
+        #   배가 겨누는 잡는 점(물리 손 잡기 site)은 몸에 붙은 자리라, 보이는 손으로 잡는 점을 고치면 크게 빗나간다
+        #   (2026-12-07 측정: 0.95 m). 예전 카메라 영상에는 움직이는 팔이 없었다 (뷰어에만 그렸음).
+        #   팔은 쓴다: 몸통이 물에 잠기면 머리 → 양팔 방향이 몸 방향(yaw)의 유일한 단서다.
+        for name in ("head", "torso", "arm_l", "arm_r"):
+            if name in skins:
+                geoms = self._parts.get(name, (none, none))[0]
+                self._parts[name] = (geoms, skins[name])
         self._axis = np.zeros(model.ngeom, bool)
         self._axis[_axis_geoms(model, root)] = True
+        self._person_skin = np.zeros(model.nskin, bool)
+        self._axis_skin = np.zeros(model.nskin, bool)
+        for part, ids in skins.items():
+            self._person_skin[ids] = True
+            if part == "torso" or part.startswith("leg"):
+                self._axis_skin[ids] = True
+
+    def _kind_mask(self, segment, kind, table):
+        """구분 영상에서 kind(geom·skin) 화소 중 table[번호] 가 참인 곳."""
+        ids, kinds = segment[..., 0], segment[..., 1]
+        mask = (kinds == kind) & (ids >= 0)
+        if len(table):
+            mask[mask] = table[np.minimum(ids[mask], len(table) - 1)]
+        else:
+            mask[:] = False
+        return mask
 
     def mask(self, segment):
-        ids, kinds = segment[..., 0], segment[..., 1]
-        mask = (kinds == self._geom_kind) & (ids >= 0)
-        mask[mask] = self._person_geom[ids[mask]]
-        return mask
+        return (self._kind_mask(segment, self._geom_kind, self._person_geom)
+                | self._kind_mask(segment, self._skin_kind, self._person_skin))
 
     def detect(self, segment, pose, data):
         mask = self.mask(segment)
@@ -331,12 +372,13 @@ class TruthPersonDetector:
         rows, cols = np.nonzero(mask)
         ids, kinds = segment[..., 0], segment[..., 1]
         geoms = (kinds == self._geom_kind) & (ids >= 0)
-        body = np.zeros_like(mask)
-        body[geoms] = self._axis[ids[geoms]]
+        skins = (kinds == self._skin_kind) & (ids >= 0)
+        body = (self._kind_mask(segment, self._geom_kind, self._axis)
+                | self._kind_mask(segment, self._skin_kind, self._axis_skin))
         body_rows, body_cols = np.nonzero(body)
         keypoints, parts = {}, {}
-        for name, geom in self._parts.items():
-            part = geoms & np.isin(ids, geom)
+        for name, (geom, skin) in self._parts.items():
+            part = (geoms & np.isin(ids, geom)) | (skins & np.isin(ids, skin))
             r, c = np.nonzero(part)
             if len(r):
                 keypoints[name] = (float(c.mean()) + .5, float(r.mean()) + .5, True)

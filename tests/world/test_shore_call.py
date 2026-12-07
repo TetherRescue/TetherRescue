@@ -102,8 +102,11 @@ def test_skip_launch_starts_with_the_boat_afloat():
     assert sortie.stage == SortieStage.LAUNCHING
     assert sortie.shore.done
     assert sortie.world.data.xpos[sortie.robot.body_id, 0] < SHORE_X
-    assert sortie.world.model.geom('shore_caller_head').type == mujoco.mjtGeom.mjGEOM_ELLIPSOID
-    assert sortie.world.model.geom('hanagae_bather_0_torso').type == mujoco.mjtGeom.mjGEOM_MESH
+    # 발견자·물놀이 사람도 그대로 만든다 (2026-12-07부터 MakeHuman 몸 skin)
+    model = sortie.world.model
+    skins = [model.skin(i).name for i in range(model.nskin)]
+    assert any(name.startswith('shore_caller_skin_head') for name in skins)
+    assert any(name.startswith('hanagae_bather_0_skin_torso') for name in skins)
 
 
 def test_prelude_steps_stay_finite_on_both_maps():

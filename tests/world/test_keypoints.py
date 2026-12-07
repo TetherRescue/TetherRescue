@@ -7,7 +7,7 @@ import pytest
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
-from sim.world import keypoints as K
+from sim.world import keypoints as K, mh_body
 from sim.world.bathers import LAYOUT, Motions, ROUTE_SWIMMER_SPAN, route_swimmer_layout, skeleton, solve
 from sim.world.coast_map import CoastalMap
 from sim.world.human import Human
@@ -131,7 +131,7 @@ def test_bather_keypoints_match_the_solved_pose():
         (root, *_limbs), hands = solve(coast.bathers.motions.pose(b['index'], data.time))
         np.testing.assert_allclose(points[K.NAMES.index('left_wrist')], hands['l'], atol=1e-9)
         np.testing.assert_allclose(points[K.NAMES.index('right_wrist')], hands['r'], atol=1e-9)
-        nose = np.asarray(root[0]) + _rotate(root[1], K.face_points_b(skeleton().s)['nose'])
+        nose = np.asarray(root[0]) + _rotate(root[1], mh_body.skeleton(skeleton().s).face['nose'])   # MakeHuman 얼굴
         np.testing.assert_allclose(points[0], nose, atol=1e-9)
 
 

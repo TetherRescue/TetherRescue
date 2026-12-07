@@ -13,6 +13,12 @@
 살려달라는 손짓: HELP_PERIOD마다 HELP_SECONDS 동안 오른팔을 머리 위로 높이 들어 좌우로 흔들고, 머리 위에 HELP! 글자를
   띄운다 (MuJoCo 화면 글꼴이 한글을 지원하지 않아 영어). 나머지 시간은 두 팔로 물을 휘젓는다.
 잡을 곳(배 손잡이)이 손 가까이 오면 잦아들고 (잡기 상대 속도 조건을 지키려고), 손으로 잡으면 멈춘다.
+2026-12-07 태수 MakeHuman 몸: 화면의 익수자는 MakeHuman 몸 skin 이다 (sim/world/mh_body.py). 몸통 뼈 = 물리 사람 몸체,
+  팔다리 8토막 = 사람 몸체에 관절 없이 붙인 화면 전용 몸체 (f'human_skin_{토막}', 질량·접촉·자유도 없음)이고
+  limb_points 자세로 model.body_pos·body_quat 를 옮긴다 (표시점 site_pos 와 같은 방식). 몸에 붙어 있으므로
+  물리를 돌리지 않아도(카메라 시험 등) 팔다리가 몸을 따라온다.
+  물리 사람 형상(부력·접촉·손 잡기 점)은 그대로 두고 화면에서만 숨긴다. 팔다리 자리는 MakeHuman 뼈대 비율이다
+  (limb_points·자세추정 점). 손 잡기 점(물리)은 예전 형상(config.Human) 손끝 그대로.
 2026-12-07 튜브 정리: 구명환 발사대 확인(_mount_eq)을 뺐고 grasp.ring_site → grasp.target_site. 아래 주석의 '구명환'은
 만들 때 기준이고, 지금 잡는 곳은 배 손잡이 (hold_mission).
 
@@ -106,13 +112,14 @@ class Struggle:
         self.lay_back = bool(lay_back)
         self.phase = np.random.default_rng(seed).uniform(0, 2 * math.pi)
         self.limb_geoms = {}
-        self._rgba = None
         self._hidden = False
         self._home = None
         self._held_since = None
         self._grip_from = None
         self._model = None
         self._keypoint_sites = {}   # 팔다리 12점 이름 → site 번호 (sync_keypoints)
+        self._skin_bodies = {}      # MakeHuman 팔다리 뼈 → 몸체 번호 (sync_skin)
+        self._skin_time = None      # 마지막으로 팔다리 뼈를 옮긴 시뮬 시각
         self._arm_contacts = {}     # 팔 고정 형상 geom → 원래 (contype, conaffinity)
         self._arms_free = False     # 잡은 뒤 팔 ↔ 배 접촉을 껐는지
 
@@ -132,8 +139,27 @@ class Struggle:
         for side, name in (('l', config.Names.HUMAN_GRIP_L_SITE), ('r', config.Names.HUMAN_GRIP_R_SITE)):
             site = spec.site(name)
             if site is not None:
-                _, _, wrist, direction = self._arm_points(side, s, **self.ARM_REST)
+                _, _, wrist, direction = self._arm_points(side, s, **self.ARM_REST, physics=True)
                 site.pos[:] = wrist + .04 * s * direction
+        self._build_skin(spec)
+
+    SKIN_BODY = 'human_skin'    # 화면용 팔다리 뼈 몸체 이름 앞부분 (사람 몸체의 자식, 관절 없음)
+
+    def _build_skin(self, spec):
+        """MakeHuman 몸 skin: 몸통 뼈 = 물리 사람 몸체, 팔다리 = 그 몸체에 관절 없이 붙인 화면 전용 몸체
+        (geom 이 없어 질량·접촉·부력이 없다). 처음 자리는 쉬는 자세."""
+        from sim.world import mh_body
+
+        human = self.human
+        torso = spec.body(config.Names.HUMAN_BODY)
+        skeleton = mh_body.skeleton(human.length_scale)
+        bones = {'torso': config.Names.HUMAN_BODY}
+        for bone in mh_body.BONES[1:]:
+            bones[bone] = torso.add_body(name=f'{self.SKIN_BODY}_{bone}', pos=skeleton.bind(bone)).name
+        variant = 'female' if human.size == 'small' else 'male'
+        colors = mh_body.palette(self.SHIRT, self.TROUSERS, skin=self.SKIN, shoes=self.SHOES, legs='full')
+        mh_body.add_person(spec, config.Names.HUMAN_BODY, bones, colors, variant=variant,
+                           s=human.length_scale, g=human.girth_scale)
 
     @staticmethod
     def _quat_mul(a, b):
@@ -148,14 +174,30 @@ class Struggle:
         full = {'arm_l': names.HUMAN_ARM_L_GEOM, 'arm_r': names.HUMAN_ARM_R_GEOM,
                 'leg_l': names.HUMAN_LEG_L_GEOM, 'leg_r': names.HUMAN_LEG_R_GEOM}
         self.limb_geoms = {limb: model.geom(full.get(limb, f"{detail}_{limb}")).id for limb in self.LIMBS}
-        self._rgba = {gid: model.geom_rgba[gid].copy() for gid in self.limb_geoms.values()}
         self._arm_contacts = {self.limb_geoms[limb]: (int(model.geom_contype[self.limb_geoms[limb]]),
                                                       int(model.geom_conaffinity[self.limb_geoms[limb]]))
                               for limb in self.LIMBS if limb.startswith(('arm', 'forearm', 'hand'))}
         self._arms_free = False
         import mujoco
         self._model = model
-        from sim.world import keypoints
+        from sim.world import keypoints, mh_body
+        # 물리 사람 형상은 화면에서 숨긴다 (MakeHuman skin 이 그린다). 눈알(mh_eye)만 남긴다
+        human = model.body(names.HUMAN_BODY).id
+        for gid in np.nonzero(model.geom_bodyid == human)[0]:
+            if '_mh_eye_' not in (model.geom(gid).name or ''):
+                model.geom_rgba[gid, 3] = 0.
+        self._hidden = True
+        self._skin_bodies = {}
+        for bone in mh_body.BONES[1:]:
+            body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f'{self.SKIN_BODY}_{bone}')
+            if body >= 0:
+                self._skin_bodies[bone] = body
+        self._skin_time = None
+        # 얼굴 5점을 MakeHuman 얼굴 자리로
+        for name, pos in mh_body.skeleton(self.human.length_scale).face.items():
+            site = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, keypoints.site_name(names.HUMAN_BODY, name))
+            if site >= 0:
+                model.site_pos[site] = pos
         self._keypoint_sites = {}
         for side in ('l', 'r'):
             for joint in keypoints.LIMB_JOINTS:
@@ -261,9 +303,13 @@ class Struggle:
         turn = np.array([[math.cos(look), -math.sin(look), 0], [math.sin(look), math.cos(look), 0], [0, 0, 1]])
         return turn @ tilt_x @ tilt_y @ target
 
+    SKIN_INTERVAL = 1 / 30      # 화면용 팔다리 뼈를 옮기는 간격 [s] (카메라·화면 없이도 자세가 따라오게)
+
     def add_forces(self, model, data, acc):
         import mujoco
 
+        if self._skin_time is None or not 0. <= data.time - self._skin_time < self.SKIN_INTERVAL:
+            self.sync_skin(data)
         k = self.intensity(data)
         lay, u = self.pose_schedule(data)
         held = self._held(data)
@@ -385,14 +431,21 @@ class Struggle:
         return np.array([math.sin(lift), sign * math.cos(lift) * math.cos(swing), math.cos(lift) * math.sin(swing)])
 
     @classmethod
-    def _arm_points(cls, side, s, lift, swing, bend):
-        """선 자세 팔 (어깨, 팔꿈치, 손목, 아래팔 방향) [몸 좌표]. bend: 팔꿈치에서 앞으로 더 굽히는 각."""
-        cfg = config.Human
+    def _arm_points(cls, side, s, lift, swing, bend, *, physics=False):
+        """선 자세 팔 (어깨, 팔꿈치, 손목, 아래팔 방향) [몸 좌표]. bend: 팔꿈치에서 앞으로 더 굽히는 각.
+        physics=True 면 물리 형상(config.Human) 팔, 아니면 화면 MakeHuman 뼈대 팔."""
         sign = 1 if side == 'l' else -1
-        shoulder = np.asarray(getattr(cfg, f"ARM_{side.upper()}_FROMTO_B")[0]) * s
-        elbow0 = np.asarray(getattr(cfg, f"ELBOW_{side.upper()}_B")) * s
-        wrist0 = np.asarray(getattr(cfg, f"ARM_{side.upper()}_FROMTO_B")[1]) * s
-        upper, fore = np.linalg.norm(elbow0 - shoulder), np.linalg.norm(wrist0 - elbow0)
+        if physics:
+            cfg = config.Human
+            shoulder = np.asarray(getattr(cfg, f"ARM_{side.upper()}_FROMTO_B")[0]) * s
+            elbow0 = np.asarray(getattr(cfg, f"ELBOW_{side.upper()}_B")) * s
+            wrist0 = np.asarray(getattr(cfg, f"ARM_{side.upper()}_FROMTO_B")[1]) * s
+            upper, fore = np.linalg.norm(elbow0 - shoulder), np.linalg.norm(wrist0 - elbow0)
+        else:
+            from sim.world import mh_body
+            sk = mh_body.skeleton(s)
+            shoulder = sk.joints[f'shoulder_{side}']
+            upper, fore = sk.lengths[f'upper_{side}'], sk.lengths[f'lower_{side}']
         elbow = shoulder + upper * cls._direction(sign, lift, swing)
         d_fore = cls._direction(sign, lift - .3 * bend, swing + bend)
         return shoulder, elbow, elbow + fore * d_fore, d_fore
@@ -440,6 +493,24 @@ class Struggle:
                          (world(p['ankle']), world(p['ankle'] + .13 * s * p['d_foot']), .05 * s, self.SHOES)]
         return segments
 
+    def sync_skin(self, data):
+        """MakeHuman 팔다리 뼈를 지금 그리는 팔다리 자세로 옮긴다 (몸 좌표 model.body_pos·body_quat).
+        월드 자리는 다음 mj_forward·mj_step 때 따라온다."""
+        from sim.world import mh_body
+
+        self._skin_time = float(data.time)
+        if not self._skin_bodies:
+            return
+        model = self._model
+        for p in self.limb_points(data, self.intensity(data)):
+            side = p['side']
+            for seg, a, b in (('upper', 'shoulder', 'elbow'), ('lower', 'elbow', 'wrist'),
+                              ('thigh', 'hip', 'knee'), ('shin', 'knee', 'ankle')):
+                pos, quat = mh_body.segment_frame(p[a], p[b], seg, side, np.eye(3))
+                body = self._skin_bodies[f'{seg}_{side}']
+                model.body_pos[body] = pos
+                model.body_quat[body] = quat
+
     def sync_keypoints(self, model, data):
         """자세추정 17점 중 팔다리 12점(sim.world.keypoints)을 지금 그려지는 팔다리 관절 자리로 옮긴다.
         얼굴 5점은 몸에 붙어 있어 그대로다. 사람 모델에 표시점이 없으면(box) 아무것도 안 한다."""
@@ -452,9 +523,12 @@ class Struggle:
 
     def limb_points(self, data, k):
         """발버둥 팔다리 관절 [몸 좌표]: 한쪽마다 dict(side, shoulder, elbow, wrist, hip, knee, ankle,
-        d_fore = 아래팔 방향, d_foot = 발끝 방향). 왼쪽, 오른쪽 순서. k = 발버둥 세기."""
-        cfg = config.Human
+        d_fore = 아래팔 방향, d_foot = 발끝 방향). 왼쪽, 오른쪽 순서. k = 발버둥 세기.
+        뼈대는 화면 MakeHuman 뼈대 (mh_body)."""
+        from sim.world import mh_body
+
         s = self.human.length_scale
+        skeleton = mh_body.skeleton(s)
         rotation, origin = data.xmat[self.human.body_id].reshape(3, 3), data.xpos[self.human.body_id]
         w = 2 * math.pi * self.FREQUENCY
         t = data.time + self.phase / w
@@ -517,9 +591,8 @@ class Struggle:
             # 다리: 두 다리를 반 박자 어긋나게 자전거 페달 밟듯 부드럽게 돌린다 (물에서 버티는 발차기).
             #   2026-11-23: 팔 박자에 묶여 너무 빠르고(초당 2.8번) 들쭉날쭉해 부자연스러웠음 → 다리는 팔과 따로
             #   LEG_FREQUENCY로 느리게, 사인 하나로 매끄럽게. 허벅지가 앞으로 올라올 때 무릎이 더 굽는다.
-            hip, ankle0 = (np.asarray(p) * s for p in getattr(cfg, f"LEG_{side.upper()}_FROMTO_B"))
-            knee0 = np.asarray(getattr(cfg, f"KNEE_{side.upper()}_B")) * s
-            thigh, shin = np.linalg.norm(knee0 - hip), np.linalg.norm(ankle0 - knee0)
+            hip = skeleton.joints[f'hip_{side}']     # 화면 MakeHuman 뼈대
+            thigh, shin = skeleton.lengths[f'thigh_{side}'], skeleton.lengths[f'shin_{side}']
             pedal = 2 * math.pi * self.LEG_FREQUENCY * data.time + self.phase + (0. if side == 'l' else math.pi)
             leg = min(k, 1.2)
             # 2026-11-23: 다리를 아래로 쭉 뻗으면 바닥에 선 것처럼 보여서, 무릎을 크게 접어 발이 엉덩이 뒤로 올라오게 한다.
@@ -564,23 +637,12 @@ class Struggle:
         return drops
 
     def draw(self, scene, model, data):
-        """고정 팔다리(누운 자세용)를 숨기고 선 자세로 움직이는 팔다리를 그린다. 잡은 뒤에는 쉬는 자세로 그린다."""
+        """선 자세로 움직이는 팔다리(MakeHuman skin 뼈)·물보라·HELP 글자를 그린다. 잡은 뒤에는 쉬는 자세로 그린다."""
         import mujoco
 
         k = self.intensity(data)
-        if not self._hidden:
-            for gid, rgba in self._rgba.items():
-                model.geom_rgba[gid] = (*rgba[:3], 0.)
-            self._hidden = True
         self.sync_keypoints(model, data)   # 뷰어에서 사이트 그룹 5를 켜면 17점이 팔다리를 따라 보인다
-        for start, end, radius, color in self.limb_segments(data, k):
-            if scene.ngeom >= scene.maxgeom:
-                return
-            geom = scene.geoms[scene.ngeom]
-            mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3), np.eye(3).ravel(),
-                                np.asarray(color, dtype=np.float32))
-            mujoco.mjv_connector(geom, mujoco.mjtGeom.mjGEOM_CAPSULE, radius, start, end)
-            scene.ngeom += 1
+        self.sync_skin(data)               # 팔다리는 MakeHuman skin 이 그린다 (2026-12-07)
         for center, radius in self.splash_drops(data, k):
             if scene.ngeom >= scene.maxgeom:
                 return

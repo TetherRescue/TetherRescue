@@ -45,7 +45,9 @@ def test_root_rotations_match_the_shared_human_helpers():
     assert head[2] == pytest.approx(-1.0)
 
 
-def test_rest_pose_puts_limbs_where_add_visual_human_draws_them():
+def test_rest_pose_puts_limbs_on_the_makehuman_skeleton():
+    from sim.world import mh_body
+
     sk = skeleton()
     rest = dict(pos=(1.0, 2.0, 3.0), quat=upright(.4),
                 arms={side: (*(np.array(sk.sides[side]['upper_dir']) * [1, sk.sides[side]['sign'], 1]), 0.0)
@@ -64,7 +66,7 @@ def test_rest_pose_puts_limbs_where_add_visual_human_draws_them():
         expect = np.zeros(3)
         mujoco.mju_rotVecQuat(expect, np.asarray(local, float), root_q)
         assert np.allclose(pos, np.add(rest['pos'], expect)), name
-    wrist = np.array(config.Human.ARM_L_FROMTO_B[1]) * sk.s
+    wrist = mh_body.skeleton(sk.s).joints['wrist_l']   # 쉬는 자세 = MakeHuman 뼈대 (2026-12-07)
     expect = np.zeros(3)
     mujoco.mju_rotVecQuat(expect, wrist, root_q)
     assert np.allclose(hands['l'], np.add(rest['pos'], expect))

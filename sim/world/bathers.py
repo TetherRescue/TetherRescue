@@ -97,20 +97,21 @@ def supine(heading, pitch_down=0.0, roll=0.0):
 # ── 몸 치수 (add_visual_human과 같은 형상) ──
 
 class _Skeleton:
+    """화면용 뼈대 (mh_body.skeleton: MakeHuman 비율, 2026-12-07 태수). 쉬는 자세 팔다리 방향은 예전과 같다."""
+
     def __init__(self):
+        from sim.world import mh_body
         from sim.world.human import Human
 
         cfg = config.Human
         _height, _mass, s, g = Human._size_scales(cfg.SIZE)
         self.s, self.g = s, g
+        mh = mh_body.skeleton(s)
         self.sides = {}
-        for side, arm, elbow, leg, knee in (
-                ('l', cfg.ARM_L_FROMTO_B, cfg.ELBOW_L_B, cfg.LEG_L_FROMTO_B, cfg.KNEE_L_B),
-                ('r', cfg.ARM_R_FROMTO_B, cfg.ELBOW_R_B, cfg.LEG_R_FROMTO_B, cfg.KNEE_R_B)):
-            shoulder, wrist = (tuple(float(v) * s for v in p) for p in arm)
-            hip, ankle = (tuple(float(v) * s for v in p) for p in leg)
-            elbow = tuple(float(v) * s for v in elbow)
-            knee = tuple(float(v) * s for v in knee)
+        for side in ('l', 'r'):
+            shoulder, elbow, wrist = (tuple(float(v) for v in mh.joints[f'{j}_{side}'])
+                                      for j in ('shoulder', 'elbow', 'wrist'))
+            hip, knee, ankle = (tuple(float(v) for v in mh.joints[f'{j}_{side}']) for j in ('hip', 'knee', 'ankle'))
             sign = 1.0 if side == 'l' else -1.0
             upper = tuple(e - o for e, o in zip(elbow, shoulder))
             thigh = tuple(k - h for k, h in zip(knee, hip))
@@ -121,9 +122,8 @@ class _Skeleton:
                 upper_dir=_unit(upper), thigh_dir=_unit(thigh),
                 # 팔꿈치: 옆으로 뻗은 팔에서 아래팔이 얼굴 쪽으로 굽는다. 무릎: 정강이가 등 쪽으로 굽는다.
                 elbow_axis=(sign, 0.0, 0.0), knee_axis=(0.0, -1.0, 0.0))
-        ankle_x = float(cfg.LEG_L_FROMTO_B[1][0]) * s
-        # 발 타원(중심 ankle − .04, 반지름 .08)의 바닥에서 골반까지. 선 자세 골반 높이.
-        self.stand_height = -(ankle_x - .12 * s) - SINK
+        # 발바닥(MakeHuman 몸 메시의 가장 낮은 점)에서 골반까지. 선 자세 골반 높이.
+        self.stand_height = -mh.sole - SINK
         self.hand_offset = {'l': (-.015 * s, .035 * s, 0.0), 'r': (-.015 * s, -.035 * s, 0.0)}
 
 
@@ -600,6 +600,24 @@ LAYOUT = (
 LAYOUT = tuple(dict(entry, index=i) for i, entry in enumerate(LAYOUT))
 BEACH_KINDS = ('sunbathe', 'read', 'sit', 'chair', 'castle')
 
+
+# 몸 종류 (2026-12-07 태수, MakeHuman 몸): 웃옷과 하의 색이 같으면 원피스 수영복 → 여성, 맨몸(top=None) → 남성,
+#   티셔츠 + 반바지는 번호 홀짝으로 나눈다. 같은 성별 안에서 체형을 돌려 쓴다. body= 로 직접 고를 수도 있다.
+_MALE = ('male', 'male_heavy', 'male_slim')
+_FEMALE = ('female', 'female_slim', 'female_heavy')
+
+
+def body_style(b):
+    """배치 한 줄 → (MakeHuman 몸 종류, 색 영역별 rgba). sim.world.mh_body.palette 참고."""
+    from sim.world import mh_body
+
+    top, trunks, i = b.get('top'), b['trunks'], b['index']
+    swimsuit = top is not None and tuple(top) == tuple(trunks)
+    female = swimsuit or (top is not None and i % 2 == 1)
+    variant = b.get('body') or (_FEMALE if female else _MALE)[i % 3]
+    colors = mh_body.palette(top, trunks, skin=_SKIN, legs='short', sleeves=not swimsuit)
+    return variant, colors
+
 # 항로 수영자 (2026-12-04 태수): 출항 지점 → 익수자 항로 위. 화면 전용 (배 회피는 나중에 카메라 학습으로 한다).
 ROUTE_SWIMMER_AT = .25        # 출항 지점에서 익수자까지 거리의 이 비율 지점에 둔다
 ROUTE_SWIMMER_CLEAR = 20.0    # 출항 지점·익수자에서 적어도 이만큼 떨어뜨린다 [m]. 안 되면 두지 않는다
@@ -643,42 +661,20 @@ class Bathers:
 
     def build(self, spec):
         import mujoco
-        from sim.world.human import add_visual_human
+        from sim.world import mh_body
         from sim.world.keypoints import add_segment_sites
 
         sk = skeleton()
         visual = dict(group=config.Groups.VISUAL, contype=0, conaffinity=0, mass=0.0)
-        r_arm = config.Human.ARM_RADIUS * sk.g
-        r_leg = config.Human.LEG_RADIUS * sk.g
-        s = sk.s
         for b in self.layout:
             name = self.name(b['index'])
             (root, *limbs), _hands = solve(self.motions.pose(b['index'], 0.0))
-            top = _SKIN if b.get('top') is None else b['top']
-            add_visual_human(spec, name, root[0], root[1], shirt=top, limbs=False)
+            spec.worldbody.add_body(name=name, pos=root[0], quat=root[1], mocap=True)
             for seg, (pos, quat) in zip(SEGMENTS, limbs):
-                kind, side = seg.split('_')
-                part = sk.sides[side]
-                body = spec.worldbody.add_body(name=f'{name}_{seg}', pos=pos, quat=quat, mocap=True)
-
-                def capsule(tip, radius, rgba, label, body=body):
-                    body.add_geom(name=f'{name}_{label}_{side}', type=mujoco.mjtGeom.mjGEOM_CAPSULE,
-                                  fromto=(0, 0, 0, *tip), size=(radius, 0, 0), rgba=rgba, **visual)
-
-                def ellipsoid(pos, size, label, body=body):
-                    body.add_geom(name=f'{name}_{label}_{side}', type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
-                                  pos=pos, size=size, rgba=_SKIN, **visual)
-
-                if kind == 'upper':
-                    capsule(part['upper'], r_arm, top, 'arm')
-                elif kind == 'lower':
-                    capsule(part['lower'], r_arm * .78, _SKIN, 'forearm')
-                    ellipsoid(_add(part['lower'], sk.hand_offset[side]), (.037 * s, .065 * s, .022 * s), 'hand')
-                elif kind == 'thigh':
-                    capsule(part['thigh'], r_leg, b['trunks'], 'leg')
-                else:
-                    capsule(part['shin'], r_leg * .7, _SKIN, 'shin')
-                    ellipsoid(_add(part['shin'], (-.04 * s, 0, .035 * s)), (.08 * s, .045 * s, .045 * s), 'foot')
+                spec.worldbody.add_body(name=f'{name}_{seg}', pos=pos, quat=quat, mocap=True)
+            variant, colors = body_style(b)
+            bones = {'torso': name, **{seg: f'{name}_{seg}' for seg in SEGMENTS}}
+            mh_body.add_person(spec, name, bones, colors, variant=variant, s=sk.s, g=sk.g, lod='low')
             add_segment_sites(spec, name)   # 자세추정 표준 17점 (화면에 안 보이는 표시점)
             if b['kind'] == 'tube':
                 self._build_ring(spec, b, visual)
