@@ -8,11 +8,11 @@ import importlib
 import pytest
 
 MODULES = ["config", "forces", "frames", "water.sea", "water.water", "water.buoyancy", "robot.robot", "robot.phase_manager",
-           "robot.rescue_approach", "world.world", "world.human", "world.tether", "world.watchdog",
-           "world.coast_map", "world.sortie", "run_sim"]
+           "robot.rescue_approach", "world.world", "world.human", "world.grasp", "world.hold_mission",
+           "world.watchdog", "world.coast_map", "world.sortie", "run_sim"]
 
-# 05 문서 2장: 물·로봇·사람·줄 공통 모양
-PARTS = [("water.water", "Water"), ("robot.robot", "Robot"), ("world.human", "Human"), ("world.tether", "Tether")]
+# 05 문서 2장: 물·로봇·사람·잡기 공통 모양 (2026-12-07 튜브 정리로 줄(Tether) 대신 잡기(HumanGrasp))
+PARTS = [("water.water", "Water"), ("robot.robot", "Robot"), ("world.human", "Human"), ("world.grasp", "HumanGrasp")]
 
 
 @pytest.mark.parametrize("name", MODULES)

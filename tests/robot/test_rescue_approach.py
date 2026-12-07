@@ -1,4 +1,4 @@
-"""부유하는 구명환에 선미를 맞추고 정지하는 실제 엔진 시험."""
+"""떠 있는 사람의 건네줄 자리에 선미를 맞추고 정지하는 실제 엔진 시험."""
 import math
 
 import numpy as np
@@ -9,7 +9,7 @@ mujoco = pytest.importorskip('mujoco')
 from sim import config
 from sim.robot.rescue_approach import RescueApproachSettings, RescueStage
 from sim.world.view_rescue import build_rescue_demo
-from sim.world.view_towing import advance
+from sim.world.world import advance_world as advance
 
 
 @pytest.mark.parametrize('start,yaw,heading', [
@@ -46,7 +46,7 @@ def test_reaches_connection_position_without_intersecting_person(start, yaw, hea
     assert stages == set(RescueStage)
     assert manager.minimum_observed_clearance > manager.settings.minimum_clearance
     # 실제 선미 연결점이 구명환에서 지정한 견인 방향에 놓이는지 확인한다.
-    offset = world.data.site_xpos[manager.stern_site, :2] - world.data.site_xpos[manager.ring_site, :2]
+    offset = world.data.site_xpos[manager.stern_site, :2] - world.data.site_xpos[manager.target_site, :2]
     assert offset @ manager.direction > .5
     assert np.linalg.norm(offset - (offset @ manager.direction) * manager.direction) < .15
 

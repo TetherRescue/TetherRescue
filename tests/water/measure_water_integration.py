@@ -17,7 +17,6 @@ from sim.robot.robot import Robot
 from sim.water.water import Water
 from sim.world.world import advance_world, build_world
 from sim.world.view_rescue import build_rescue_demo
-from sim.world.view_towing import build_surface_towing_world
 
 
 def measure(case, intake_cutoff=True):
@@ -29,13 +28,6 @@ def measure(case, intake_cutoff=True):
         robot = Robot()
         world = build_world(parts=[water, robot])   # 조립 때 수면 함수가 자동 연결됨 → 끔 비교는 아래에서 덮어씀
         robot.surface_height = water.wave_height if intake_cutoff else None
-        limit = 30.
-    elif case == 'waves_towing':
-        world, robot, tow_human, tow_rope = build_surface_towing_world()
-        water = next(p for p in world.parts if isinstance(p, Water))
-        water.waves = waves
-        robot.surface_height = water.wave_height if intake_cutoff else None
-        human_start = world.data.xpos[tow_human.body_id].copy()
         limit = 30.
     else:
         manager = build_rescue_demo()   # 줄 연결 전체 흐름(mission)은 2026-12-07 튜브 정리로 뺐다
@@ -121,7 +113,7 @@ def measure(case, intake_cutoff=True):
 
 
 def main():
-    cases = ('calm_approach', 'waves_boat', 'waves_towing', 'waves_approach')
+    cases = ('calm_approach', 'waves_boat', 'waves_approach')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=('all', *cases), default='all')
     parser.add_argument('--no-cutoff', action='store_true', help='노즐은 항상 물속이라는 기존 기본 가정으로 비교')

@@ -121,7 +121,7 @@ def hold_grasp(*, hand='left', settings=None):
     from sim.world.grasp import GraspSettings, HumanGrasp
 
     settings = HoldSettings() if settings is None else settings
-    return HumanGrasp(hand=hand, ring_site=BOAT_GRIP_SITE, target_body=config.Names.BOAT_BODY, free_rotation=True,
+    return HumanGrasp(hand=hand, target_site=BOAT_GRIP_SITE, target_body=config.Names.BOAT_BODY, free_rotation=True,
                       settings=GraspSettings(max_distance=settings.reach,
                                              max_relative_speed=settings.grab_relative_speed))
 
@@ -162,7 +162,7 @@ class HoldMission:
                  inference_clock=None):
         import mujoco
 
-        if grasp not in world.parts or grasp.ring_body != robot.body_id:
+        if grasp not in world.parts or grasp.target_body_id != robot.body_id:
             raise ValueError('배 손잡이를 잡는 HumanGrasp(hold_grasp) 가 조립되어 있어야 합니다.')
         self.world, self.robot, self.grasp = world, robot, grasp
         self.settings = RescueMissionSettings(tow_distance=10., tow_speed=.7) if settings is None else settings
@@ -179,7 +179,7 @@ class HoldMission:
         self.approach = HandleApproach(world, robot, tow_heading=tow_heading, settings=approach, navigation=navigation,
                                        target_site=grasp.hand_name, victim_bodies=(config.Names.HUMAN_BODY,),
                                        target_source=source)
-        self.approach.use_handle(grasp.ring_site)
+        self.approach.use_handle(grasp.target_site)
         self.controller = self.approach.controller
         self.human_body = world.model.body(config.Names.HUMAN_BODY).id
         # 잡기: 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지 (발사는 쏘고 떨어지면 바로 잡음) → 30초.

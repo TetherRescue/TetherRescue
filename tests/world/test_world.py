@@ -169,7 +169,7 @@ def _collides(model, a, b):
 
 
 def test_contact_table_pairs_in_assembled_world():
-    # 기본 세계: 배·사람·구명환은 서로 부딪히고, 같은 종류끼리는 부딪히지 않는다.
+    # 기본 세계: 배·사람은 서로 부딪히고, 같은 종류끼리는 부딪히지 않는다 (2026-12-07 튜브 정리로 구명환 뺌).
     world = build_world(**SETTINGS)
     model = world.model
 
@@ -181,15 +181,12 @@ def test_contact_table_pairs_in_assembled_world():
 
     boat = physics_geoms(config.Names.BOAT_BODY)
     human = physics_geoms(config.Names.HUMAN_BODY)
-    ring = physics_geoms(config.Names.LIFEBUOY_BODY)
-    assert boat and human and ring
+    assert boat and human
+    assert not physics_geoms(config.Names.LIFEBUOY_BODY)
     assert _collides(model, boat[0], human[0])
-    assert _collides(model, boat[0], ring[0])
-    assert _collides(model, human[0], ring[0])
     assert not _collides(model, human[0], human[1])
-    assert not _collides(model, ring[0], ring[1])
     visual = [g for g in range(model.ngeom) if model.geom_group[g] == config.Groups.VISUAL]
-    assert all(not _collides(model, v, g) for v in visual for g in boat + human + ring)
+    assert all(not _collides(model, v, g) for v in visual for g in boat + human)
 
 
 def test_articulated_arms_have_no_self_contact():

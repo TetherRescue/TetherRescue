@@ -46,20 +46,6 @@ def test_boat_handle_sits_at_the_stern_mouth_near_the_bottom():
     assert site.pos.tolist() == pytest.approx([-hull.LENGTH / 2, 0., -hull.HEIGHT / 2 + GRIP_ABOVE_BOTTOM])
 
 
-def test_lifebuoy_grasp_keeps_its_rotation_lock():
-    """기본 HumanGrasp(구명환)는 그대로: 회전까지 고정(torque scale 1), 고정점 = 구명환 원점."""
-    from sim.world.grasp import HumanGrasp
-    from sim.world.human import Human
-    from sim.world.lifebuoy import Lifebuoy
-    from sim.world.world import build_world
-
-    grasp = HumanGrasp()
-    world = build_world(parts=[Human(grip_sites=True), Lifebuoy(attached=False, grip_sites=True), grasp], gravity=0)
-    data = world.model.eq_data[grasp.eq_id]
-    assert grasp.target_body == config.Names.LIFEBUOY_BODY and not grasp.free_rotation
-    assert data[10] == 1 and data[:3].tolist() == [0, 0, 0]
-
-
 def test_boat_grasp_pins_only_the_handle_point():
     """배를 잡으면 손잡이 한 점만 손에 고정 (회전 자유): 고정점 = 손잡이, torque scale 0."""
     from sim.robot.robot import Robot
@@ -70,16 +56,16 @@ def test_boat_grasp_pins_only_the_handle_point():
     human = Human(position=(0., 0., config.WaterParams.SURFACE_Z - .03), grip_sites=True)
     world = build_world(parts=[Robot(position=(.8, 0., .1)), human, BoatHandle(), grasp], gravity=0)
     model, data = world.model, world.data
-    assert grasp.ring_body == model.body(config.Names.BOAT_BODY).id
+    assert grasp.target_body_id == model.body(config.Names.BOAT_BODY).id
     assert model.eq_data[grasp.eq_id, 10] == 0
     mujoco.mj_forward(model, data)
     # 거리와 상관없이 고정점 계산만 확인하려고 잡기 허용 범위를 넓힌다
     grasp.settings = type(grasp.settings)(max_distance=10., max_relative_speed=10., max_relative_angular_speed=10.)
     assert grasp.try_grab(model, data, delivery_ready=True)
-    np.testing.assert_allclose(model.eq_data[grasp.eq_id, :3], model.site_pos[grasp.ring_site])
+    np.testing.assert_allclose(model.eq_data[grasp.eq_id, :3], model.site_pos[grasp.target_site])
     rotation = data.xmat[grasp.grasp_body].reshape(3, 3)
     np.testing.assert_allclose(data.xpos[grasp.grasp_body] + rotation @ model.eq_data[grasp.eq_id, 3:6],
-                               data.site_xpos[grasp.ring_site], atol=1e-9)
+                               data.site_xpos[grasp.target_site], atol=1e-9)
 
 
 def test_no_tube_boat_backs_in_person_grabs_and_is_towed():
@@ -114,7 +100,7 @@ def test_no_tube_maps_build_without_ring_launcher_or_winch():
         world, robot, _water, _human = build_hanagae_world(boat_on_land=True, rescue=True)
         model = world.model
         names = {model.body(i).name for i in range(model.nbody)}
-        print('hanagae', config.Names.LIFEBUOY_BODY in names, robot.winch, model.site(BOAT_GRIP_SITE).id >= 0)
+        print('hanagae', config.Names.LIFEBUOY_BODY in names, hasattr(robot, 'winch'), model.site(BOAT_GRIP_SITE).id >= 0)
         mission, _map = build_wolmido('calm', struggle=True)
         names = {mission.world.model.body(i).name for i in range(mission.world.model.nbody)}
         print('wolmido', type(mission) is HoldMission, config.Names.LIFEBUOY_BODY in names, mission.rope is None)
