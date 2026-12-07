@@ -159,13 +159,15 @@ def _mass_properties(shell_mass, shell_size, parts, shell_center=(0.0, 0.0, 0.0)
 # 변경: 2026-11-19 동경 — 직육면체 → A형 (구명환을 싣는 홈 + 가운데 카메라). 실험 근거는 PR 설명.
 # 변경: 2026-11-30 동경 — U-Safe(말발굽 무인 구명 부이, usaferescue.com: 960 × 780 × 255 mm, 13.7 kg, 15 km/h)
 #   크기 기준 배 2종. 기술은 EMILY, 모양·크기는 U-Safe. 목격자가 들고 던질 수 있게 가볍게.
-#   "tube"    = 구명환 있는 배 (기본). 구명환(바깥지름 0.8 m)을 홈 안 높이 가운데에 눕혀 싣고 쏜다 → 뒤집혀도 같음.
+#   "tube"    = 구명환 있는 배. 구명환(바깥지름 0.8 m)을 홈 안 높이 가운데에 눕혀 싣고 쏜다 → 뒤집혀도 같음.
 #               홈 0.87 m(환 0.8 + 양쪽 3.5 cm)가 필요해 U-Safe 보다 큼: 1.15 × 1.16 × 0.19 m
-#   "no_tube" = 구명환 없는 배. U-Safe 크기 그대로 0.96 × 0.78 × 0.255 m, 사람이 배를 직접 잡는다 (윈치·발사대 없음)
+#   "no_tube" = 구명환 없는 배 (기본). U-Safe 크기 그대로 0.96 × 0.78 × 0.255 m, 사람이 배를 직접 잡는다 (윈치·발사대 없음)
 #   고르기: 환경변수 TETHER_ROBOT=tube|no_tube (import 때 한 번 읽음). 발사 구조 시나리오는 tube 만.
 #   다리 폭·홈 깊이는 공식 스펙에 없어 사진에서 잰 어림값. 부품 무게는 전부 추정값 (실측 아님)
 ROBOT_VARIANTS = ("tube", "no_tube")
-ROBOT_VARIANT = __import__("os").environ.get("TETHER_ROBOT", "tube")
+# 변경: 2026-12-07 동경 — 기본값 tube → no_tube. 팀 결정: 튜브 있는 배는 빼고 튜브 없는 배로만 견인한다.
+#   tube 관련 코드는 담당별로 정리 중 (그동안 TETHER_ROBOT=tube 로 예전 배를 고를 수 있음)
+ROBOT_VARIANT = __import__("os").environ.get("TETHER_ROBOT", "no_tube")
 if ROBOT_VARIANT not in ROBOT_VARIANTS:
     raise ValueError(f"TETHER_ROBOT 은 {ROBOT_VARIANTS} 중 하나 (지금 {ROBOT_VARIANT!r})")
 _HULL_VARIANT = {
