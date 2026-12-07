@@ -539,9 +539,15 @@ class Contacts:
     HUMAN_AFFINITY = BOAT | LIFEBUOY
     LIFEBUOY_AFFINITY = BOAT | HUMAN
     ENV_AFFINITY = BOAT | HUMAN | LIFEBUOY
+    # 배 손잡이를 잡은 동안의 사람 팔 고정 형상 (contype, conaffinity). 2026-12-07 가영 (동경 요청):
+    #   부력용 팔은 옆으로 뻗은 고정 형상이라 사람이 홈(폭 0.50 m) 안으로 끌려 들어가면 홈 다리에 걸린다.
+    #   잡은 동안(struggle.py)만 배와는 부딪히지 않고 지형과는 그대로 부딪힌다. 놓으면 원래 (HUMAN, HUMAN_AFFINITY).
+    #   화면의 팔은 두 손을 모아 손잡이를 쥔 모습으로 따로 그린다.
+    HELD_ARM = (0, ENV | LIFEBUOY)
     # PHYSICS geom이 쓸 수 있는 (contype, conaffinity) 조합. (0, 0)은 시험용으로 접촉을 끈 형상.
     ALLOWED_PHYSICS = {
         (0, 0),
+        HELD_ARM,
         (BOAT, BOAT_AFFINITY),
         (HUMAN, HUMAN_AFFINITY),
         (LIFEBUOY, LIFEBUOY_AFFINITY),

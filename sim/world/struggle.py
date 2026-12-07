@@ -84,6 +84,17 @@ class Struggle:
     #   잡은 뒤 GRIP_PULL_SECONDS 동안 고정 위치(weld 상대 위치)를 옮겨 구명환 잡는 점을 손 잡기 점으로 끌어온다.
     #   구명환 기울기는 잡은 순간 그대로. grasp.py(공용)는 고치지 않고 여기서 weld 값만 옮긴다.
     GRIP_PULL_SECONDS = .5
+    # 배 손잡이를 잡은 뒤 손 자리 (2026-12-07 가영, 동경 요청: 홈 앞끝 가운데 손잡이·끌어 들이기).
+    #   잡는 손(옆으로 뻗은 손끝, 몸 가운데서 0.6 m)에 손잡이를 끌어오면 몸이 홈 가운데에서 비켜나 홈 안으로 못 들어가고,
+    #   옆으로 뻗은 팔(부력용 고정 형상)이 홈 다리에 걸렸다 (손잡이를 홈 앞끝으로 옮기면 견인 내내 걸려 0.12 m/s).
+    #   → 잡은 뒤에는 두 손을 가슴 앞 가운데로 모아 손잡이를 쥔다. 몸 좌표 [m] (+x 머리, +z 얼굴 앞), 키 비율 s 를 곱한다.
+    #   x 0.45 = 어깨(0.50) 바로 아래, z 0.35 = 가슴 앞면(0.125)에서 팔꿈치를 조금 굽혀 뻗은 거리. 시험용 가정값.
+    HOLD_GRIP_B = (.45, 0., .35)
+    # 손잡이를 HOLD_GRIP_B 로 끌어오는 시간 [s]. 옆 손끝에서 가운데까지 약 0.7 m 라 GRIP_PULL_SECONDS(0.5 s)로는
+    #   잡기 힘이 너무 커진다. 시험용 가정값.
+    HOLD_PULL_SECONDS = 1.5
+    # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만)
+    HOLD_HAND_GAP = .05
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
     ARM_REST = dict(lift=.05, swing=.35, bend=.35)
     LIMBS = ('arm_l', 'arm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
@@ -108,6 +119,8 @@ class Struggle:
         self._grip_from = None
         self._model = None
         self._keypoint_sites = {}   # 팔다리 12점 이름 → site 번호 (sync_keypoints)
+        self._arm_contacts = {}     # 팔 고정 형상 geom → 원래 (contype, conaffinity)
+        self._arms_free = False     # 잡은 뒤 팔 ↔ 배 접촉을 껐는지
 
     # ── 조립 ──────────────────────────────────────────────
     def build(self, spec):
@@ -142,6 +155,10 @@ class Struggle:
                 'leg_l': names.HUMAN_LEG_L_GEOM, 'leg_r': names.HUMAN_LEG_R_GEOM}
         self.limb_geoms = {limb: model.geom(full.get(limb, f"{detail}_{limb}")).id for limb in self.LIMBS}
         self._rgba = {gid: model.geom_rgba[gid].copy() for gid in self.limb_geoms.values()}
+        self._arm_contacts = {self.limb_geoms[limb]: (int(model.geom_contype[self.limb_geoms[limb]]),
+                                                      int(model.geom_conaffinity[self.limb_geoms[limb]]))
+                              for limb in self.LIMBS if limb.startswith(('arm', 'forearm', 'hand'))}
+        self._arms_free = False
         import mujoco
         self._model = model
         from sim.world import keypoints
@@ -183,6 +200,30 @@ class Struggle:
     def _held(self, data):
         return self.grasp is not None and self.grasp.is_held(data)
 
+    def _set_arms_free(self, free):
+        """잡은 동안 팔 고정 형상(옆으로 뻗은 부력용 팔)이 배와 부딪히지 않게 한다. 지형 접촉·부력은 그대로.
+        화면의 팔은 두 손을 모아 손잡이를 쥔 모습(HOLD_GRIP_B)으로 따로 그린다. 놓으면 원래 접촉으로 되돌린다."""
+        if free == self._arms_free or self._model is None:
+            return
+        model = self._model
+        for gid, (contype, conaffinity) in self._arm_contacts.items():
+            if free:
+                model.geom_contype[gid], model.geom_conaffinity[gid] = config.Contacts.HELD_ARM
+            else:
+                model.geom_contype[gid], model.geom_conaffinity[gid] = contype, conaffinity
+        self._arms_free = free
+
+    def hold_weight(self, data):
+        """잡은 뒤 두 손을 손잡이 쪽으로 모은 정도 0~1 (HOLD_PULL_SECONDS 동안 부드럽게 0 → 1). 안 잡았으면 0."""
+        if not self._held(data) or self._held_since is None:
+            return 0.
+        x = float(np.clip((data.time - self._held_since) / self.HOLD_PULL_SECONDS, 0., 1.))
+        return x * x * (3 - 2 * x)
+
+    def hold_grip_point(self):
+        """잡은 뒤 손잡이를 쥐는 자리 [몸 좌표]."""
+        return np.asarray(self.HOLD_GRIP_B, dtype=float) * self.human.length_scale
+
     def intensity(self, data):
         """발버둥 세기 0~1. 잡았으면 0, 잡는 점이 손 가까이 오면 줄어든다. 잡기(grasp)가 없으면 계속 1."""
         if self.grasp is None:
@@ -199,9 +240,11 @@ class Struggle:
         if not self._held(data):
             self._held_since = None
             self._grip_from = None
+            self._set_arms_free(False)
             return 0., 1.
         if self._held_since is None:
             self._held_since = data.time
+        self._set_arms_free(True)
         after = data.time - self._held_since
         if not self.lay_back:
             return 0., 1.
@@ -298,7 +341,8 @@ class Struggle:
         acc.add(body, force, torque_w=torque)
 
     def _pull_target_to_hand(self, model, data):
-        """잡은 뒤 GRIP_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 잡는 점이 손 잡기 점에 오게 한다."""
+        """잡은 뒤 HOLD_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 잡는 점이 가슴 앞 가운데(HOLD_GRIP_B)에 오게 한다.
+        (2026-12-07 가영: 예전엔 옆으로 뻗은 손 잡기 점으로 GRIP_PULL_SECONDS 동안 끌어왔다 → 몸이 홈 옆으로 비켜남)"""
         import mujoco
 
         grasp = self.grasp
@@ -307,14 +351,13 @@ class Struggle:
         eq = grasp.eq_id
         if self._grip_from is None:   # 잡은 순간의 상대 위치 (HumanGrasp.try_grab 이 넣은 값)
             self._grip_from = model.eq_data[eq, 3:6].copy()
-        x = float(np.clip((data.time - self._held_since) / self.GRIP_PULL_SECONDS, 0., 1.))
-        u = x * x * (3 - 2 * x)
+        u = self.hold_weight(data)
         rotation = np.empty(9)
         mujoco.mju_quat2Mat(rotation, model.eq_data[eq, 6:10])
-        # 고정점 자리 = 손 잡기 점 − (구명환 기울기 × (구명환 안의 잡는 점 − 고정점)), 사람 몸 좌표.
-        #   고정점(eq_data 0:3)은 구명환 weld 는 원점(0), 배를 잡는 HumanGrasp(free_rotation) 은 잡는 점 (2026-12-04 태수)
+        # 고정점 자리 = 쥐는 자리 − (잡을 몸체 기울기 × (몸체 안의 잡는 점 − 고정점)), 사람 몸 좌표.
+        #   고정점(eq_data 0:3)은 배를 잡는 HumanGrasp(free_rotation) 이면 잡는 점이라 괄호 안이 0 (2026-12-04 태수)
         anchor = model.eq_data[eq, :3]
-        target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ (model.site_pos[grasp.target_site] - anchor)
+        target = self.hold_grip_point() - rotation.reshape(3, 3) @ (model.site_pos[grasp.target_site] - anchor)
         model.eq_data[eq, 3:6] = (1 - u) * self._grip_from + u * target
 
     def _hold_head_up(self, model, data, acc):
@@ -359,6 +402,27 @@ class Struggle:
         elbow = shoulder + upper * cls._direction(sign, lift, swing)
         d_fore = cls._direction(sign, lift - .3 * bend, swing + bend)
         return shoulder, elbow, elbow + fore * d_fore, d_fore
+
+    def _hold_arm(self, shoulder, sign, upper, fore, grip):
+        """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 grip 옆 HOLD_HAND_GAP 에 오도록
+        두 마디 팔을 푼다. 팔꿈치는 바깥·아래(발 쪽)로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다."""
+        s = self.human.length_scale
+        hand = grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.])
+        reach = hand - shoulder
+        distance = float(np.linalg.norm(reach))
+        direction = reach / max(distance, 1e-9)
+        wrist_distance = min(max(distance - .06 * s, 1e-6), (upper + fore) * .999)
+        wrist = shoulder + wrist_distance * direction
+        # 팔꿈치 자리: 어깨-손목 선에서 바깥·아래(pole) 쪽으로 (두 마디 길이로 정해지는 만큼) 비켜남
+        along = (upper ** 2 - fore ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
+        side = math.sqrt(max(upper ** 2 - along ** 2, 0.))
+        pole = np.array([-.5, sign * 1., 0.])
+        pole -= np.dot(pole, direction) * direction
+        pole /= max(np.linalg.norm(pole), 1e-9)
+        elbow = shoulder + along * direction + side * pole
+        d_fore = wrist - elbow
+        d_fore /= max(np.linalg.norm(d_fore), 1e-9)
+        return elbow, wrist, d_fore
 
     def limb_segments(self, data, k):
         """(시작점, 끝점, 반지름, 색) 목록 [월드 좌표]. k = 발버둥 세기 (0이면 쉬는 자세).
@@ -414,6 +478,8 @@ class Struggle:
         if reach_weight > 0:
             reach_side = 'l' if self.grasp.hand == 'left' else 'r'
             ring = data.site_xpos[self.grasp.target_site]
+        held_weight = self.hold_weight(data)
+        grip = self.hold_grip_point()
 
         points = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):
@@ -445,6 +511,14 @@ class Struggle:
                 elbow = (1 - reach_weight) * elbow + reach_weight * (shoulder + upper * aim)
                 wrist = (1 - reach_weight) * wrist + reach_weight * (shoulder + (upper + fore) * aim)
                 d_fore = (1 - reach_weight) * d_fore + reach_weight * aim
+                d_fore /= max(np.linalg.norm(d_fore), 1e-9)
+            if held_weight > 0:
+                # 잡은 뒤: 두 손을 가슴 앞 가운데(HOLD_GRIP_B)에 나란히 모아 손잡이를 쥔다
+                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, np.linalg.norm(elbow - shoulder),
+                                                          np.linalg.norm(wrist - elbow), grip)
+                elbow = (1 - held_weight) * elbow + held_weight * g_elbow
+                wrist = (1 - held_weight) * wrist + held_weight * g_wrist
+                d_fore = (1 - held_weight) * d_fore + held_weight * g_fore
                 d_fore /= max(np.linalg.norm(d_fore), 1e-9)
             # 다리: 두 다리를 반 박자 어긋나게 자전거 페달 밟듯 부드럽게 돌린다 (물에서 버티는 발차기).
             #   2026-11-23: 팔 박자에 묶여 너무 빠르고(초당 2.8번) 들쭉날쭉해 부자연스러웠음 → 다리는 팔과 따로
