@@ -196,9 +196,26 @@ python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py 
 `APPROACH`에서 바깥 경로를 돌아 선미를 사람 쪽으로 두고 저속 후진합니다. `GRAB`에서 사람이 헤엄쳐 옵니다.
 배가 홈 입구를 사람 쪽으로 대고 기다리면, 사람은 등을 배 쪽으로 돌려 머리 위로 홈 입구를 잡습니다. 잡은 뒤 2초 동안
 홈 앞끝 가운데 손잡이(`config.Hull.GRIP_POINT_B`)까지 끌려 들어가고, 등을 대고 누운 채(얼굴 위) `TOW`로 끌려가
-`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 그려지는 팔은 아직 옆으로 뻗은 자세입니다.
-코드는 `sim/world/hold_mission.py`.
+`COMPLETE`로 멈춥니다. 잡는 동작은 한 점 고정(weld, 회전 자유) 근사이고, 잡은 뒤 화면의 두 손은 머리 위 손 잡기 점에
+모입니다 (옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않음). 잡은 뒤 자세는 `HoldSettings.after_grab`
+(`Struggle.AFTER_GRAB`: stand·free·supine, 기본 supine). 코드는 `sim/world/hold_mission.py`·`sim/world/struggle.py`.
 `--speed`는 화면 배속이며, 실제 배속은 화면 왼쪽 위 `now x`에 나옵니다.
+
+### 결과 대시보드 (가영)
+
+여러 시나리오(출발 위치·잡은 뒤 자세·파도)를 창 없이 돌려 표와 그래프로 비교합니다.
+
+```bash
+python -m sim.world.results_dashboard --run    # 기본 6개 시나리오를 돌려 results/dashboard/날짜-시각.json 저장 (몇 분)
+python -m sim.world.results_dashboard          # 가장 최근 결과로 창 열기 ([시나리오 실행]·[결과 열기]·[저장] 버튼)
+python -m sim.world.results_dashboard results/dashboard/20261207-150753.json
+python -m pytest tests/world/test_results_dashboard.py -q
+```
+
+표: 결과(COMPLETE·FAILED·TIMEOUT)·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘.
+정속 견인 속도는 잡은 뒤 사람 속도의 3초 이동 평균 최댓값입니다 (평균은 출발·멈춤까지 포함).
+왼쪽 막대는 시나리오별 정속 견인 속도(색 = 결과, 점선 = 견인 목표), 오른쪽은 표에서 고른 시나리오의 시간별
+속도·배 기울기·머리 높이·잡기 힘입니다 (점선 = 잡은 시각). 결과 파일은 `results/`라 git에 올라가지 않습니다.
 
 ## 실패 감지와 물리 중단 (Watchdog)
 
