@@ -178,38 +178,40 @@
 
 하나개·월미도(`run_sim`)·단독 시연(`view_hold`)의 구조는 `sim/world/hold_mission.py`의 `HoldMission`이 맡는다.
 
-- 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배 손잡이를 잡음 → 손잡이까지 끌려 들어감 →
-  등을 대고 누운 채 견인 → 완료. 겉모습: step·readings·failed·failure·arrived·stage·settings·controller·approach·watchdog·
+- 흐름: 접근(`RescueApproach`: 바깥 경로 → 선미 정렬 → 저속 후진) → 사람이 배를 본 채 헤엄쳐 홈 안으로 들어와
+  손잡이를 잡음 → 배 쪽으로 엎드린 자세(킥판 자세)로 견인 → 완료. 겉모습: step·readings·failed·failure·arrived·stage·settings·controller·approach·watchdog·
   display_data, `request_inference`·`receive_inference`. `rope`는 `None`.
 - 손잡이 site `boat_grip` (2026-12-07): 홈 앞끝 벽에서 7cm 튀어나온 가운데, 선체 높이 가운데 = 배 몸체 (0, 0, 0)
   (`Hull.GRIP_POINT_B`, 예전 홈 입구·바닥 위 3cm). 배 무게중심(x 0.07) 가까이라 사람이 배를 비트는 힘이 작다.
   `Robot`이 만들고 `BoatHandle`은 확인만 한다.
 - 조립 부품 `hold_parts()` = `[BoatHandle, HumanGrasp, HoldGrip]` (`HoldGrip`은 2026-12-07 추가, 목록 끝이라 `kit[1]`로
-  grasp 를 꺼내는 곳은 그대로). `HoldGrip.bind`가 잡는 점 두 개를 옮긴다:
-  - 배 쪽 `boat_grip` → 홈 입구 가운데 (`entrance_point_b()`, 기다리는 동안 잡는 자리). 손잡이가 몸체 원점이라 MuJoCo 가
-    `site_sameframe` 으로 표시해 site_pos 를 무시하므로 그 표시를 끈다.
-  - 사람 손 잡기 site → 두 손을 머리 위·뒤로 뻗어 쥐는 자리 `HOLD_GRIP_B = (1.05, 0, −0.3)` (사람 몸 좌표).
-    옆으로 뻗은 손(0.6m)으로 잡으면 몸이 홈 다리에 걸린다. 그려지는 팔은 아직 옆으로 뻗은 자세 (가영 님 팔 자세 작업).
-- 접근 기준점은 손잡이가 아니라 홈 입구 가운데 (`HandleApproach.use_entrance`). 잡기: 사람 잡는 점이 홈 입구 뒤
-  (배 좌표 x ≤ 선미 + 0.05, |y| ≤ 0.15)이고 입구에서 `reach` 0.45m 안, 상대 속도 0.25m/s 이하 (`HoldMission.at_entrance`).
-- 끌어 들이기: 잡은 뒤 `pull_seconds` 2초 동안 `boat_grip` site 와 잡기 weld 의 배 쪽 고정점을 홈 입구 → 손잡이로 옮긴다.
-  고정점을 안 옮기면 사람 무게(약 150N)가 선미 끝에 걸려 뱃머리가 24° 들렸다.
-- 잡은 뒤 자세 `HoldSettings.after_grab` (기본 `supine`): 배가 가까이 와 자리를 고정하면(손 ↔ 잡는 점 2.5m) 사람이 등을
-  배 쪽으로 돌리고, 잡은 뒤에는 자세 유지 토크를 풀어 끌리며 뒤로 넘어가 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘).
-  `Struggle`(가영 님)은 고치지 않고 `HoldMission._configure_struggle`이 그 인스턴스의 facing·pose_schedule 만 바꾼다 (임시).
-  측정 (잔잔한 물, 견인 목표 1.2m/s, 출발 3곳):
+  grasp 를 꺼내는 곳은 그대로). `HoldGrip.bind`는 사람 손 잡기 site 만 두 손을 앞으로 뻗어 모아 쥐는 자리
+  `HOLD_GRIP_B = (0.75, 0, 0.45)` (사람 몸 좌표, +x 머리·+z 얼굴 쪽)로 옮긴다. 배 쪽 `boat_grip` 은 손잡이 자리 그대로.
+  그려지는 두 손은 가영 님 팔 작업으로 이 점에 모인다.
+- 접근 기준점은 손잡이가 아니라 홈 입구 가운데 (`entrance_point_b()`, `HandleApproach.use_entrance`).
+- 잡기 (`HoldMission.in_slot`): 사람 잡는 점이 홈 안(배 좌표 x 가 입구 − 0.05 ~ 손잡이 + 0.05, |y| ≤ 0.15)이고
+  손잡이에서 `grab_reach` 0.15m 안, 상대 속도 0.25m/s 이하. 사람은 발버둥(`Struggle`)으로 헤엄쳐 들어와 잡는다.
+  거리만 보면 뱃머리 쪽에서 선체 너머로 잡았다. 끌어 들이기(`pull_seconds`)는 뺐다 (값 0 고정, `test_hold_arms`가 읽음).
+- 잡은 뒤 자세 `HoldSettings.after_grab` → `Struggle.after_grab` (선택지 `Struggle.AFTER_GRAB`, 가영 님). 사람은 뒤로
+  돌지 않고 배를 본 채 잡는다. 기본 `prone` (가영 님 `Struggle`): 잡은 뒤에도 배를 보며 60° 엎드린 자세(킥판 잡은 자세,
+  머리가 배 쪽, 얼굴은 앞·아래, 머리는 물 밖). 측정 (2026-12-07 동경, MakeHuman 몸체 반영 후, 잔잔한 물, 견인 목표
+  1.2m/s, `prone`은 출발 6곳, `free`는 3곳):
 
-  | `after_grab` | 견인 속도 | 견인 중 배 기울기 | 잡을 때 최대 | 사람 |
+  | `after_grab` | 견인 속도 | 견인 중 배 기울기 | 최대 | 사람 |
   | --- | --- | --- | --- | --- |
   | `stand` (12-04 구조) | 0 m/s | 41° | 47° | 선 몸이 홈 안에서 배를 들어 올림 |
-  | `free` | 1.04 m/s | 3° | 10° | 엎드림, 얼굴이 물속 (머리 중심 수면 위 0.09m) |
-  | **`supine`** | **1.02 m/s** | **4°** | 31~33° | 얼굴 위, 머리 중심 수면 위 0.14m |
+  | `free` | 0.98~0.99 m/s | 13° | 13° | 배를 봄, 머리 중심 수면 위 최저 약 0.1m |
+  | **`prone` 60° (기본)** | **1.00 m/s** | **6°** | 9° | 배를 봄, 머리 중심 수면 위 0.32m, 몸 수평에서 38° |
 
-  잡은 뒤에 돌거나 `lay_back`으로 눕히면 70kg 사람이 몸 중심을 축으로 돌며 머리 위 잡는 점이 1m 휘둘러 13.7kg 배가
-  1초에 180° 돌았다. 기본 견인 목표 0.7m/s 에서는 0.61m/s. 기본 파도(1.2m/s 목표)에서 1.02m/s, 배 기울기 13°.
+  엎드린 각 30° 0.87m/s(머리 0.27m) / 50° 0.98 / 70° 1.02. 기본 파도에서 배 기울기 15~16°, 머리 최저 0.16m.
+  잡는 점을 (0.55, 0, 0.55)로 더 가까이 두면 잡기 전 머리가 선체에 닿아 `CONTROL_ERROR`.
+  가영 님 방식(입구에서 머리 위 (1.05, 0, 0.3)로 잡고 2초 끌어 들이기)은 머리 0.104m·배 12°였다.
+  `supine`(머리 위로 잡고 굴러 눕기)은 홈 안까지 헤엄쳐 들어오면 머리가 홈 안쪽 아치에 걸려 잡기 전에 `CONTROL_ERROR`
+  → 잡기 구조 선택지에서 뺐다 (`Struggle`의 supine 동작은 남아 있음, 결과 대시보드는 예전 파일 읽기용으로만 받음).
 - 잡기 대기: 손 ↔ 잡는 점이 `freeze_range`(2.5m) 안이면 멈출 자리를 고정하고, 정착 범위를 넓혀 위치·방향을 붙잡는다
   (2026-12-07: 접근 모드는 선미를 목표 쪽으로 돌려 고정한 자리 가까이서 배가 13°/s 로 돌았다). 선미 정렬 중 지름길로
-  잡기 대기에 들어가는 것은 배 방향 오차 25° 안일 때만. → (15, 3) 출발 `CONTROL_ERROR` 해결 (6곳 출발 모두 잡음).
+  잡기 대기에 들어가는 것은 배 방향 오차 25° 안일 때만. 자리를 고정한 동안(사람이 홈 안으로 헤엄쳐 들어오는 중)
+  선체 ↔ 사람 간격 하한은 `wait_clearance` 0.001m (닿을 때만 멈춤, 월미도 파도에서 잡기 직전 0.005m까지 줄어듦). → (15, 3) 출발 `CONTROL_ERROR` 해결 (6곳 출발 모두 잡음).
 - 잡기는 `hold_grasp()` = `HumanGrasp(target_body=Names.BOAT_BODY, target_site='boat_grip', free_rotation=True)`.
   `free_rotation`은 weld 고정점을 잡는 점으로 두고 torque scale 0 → 한 점만 손에 묶이고 서로 돌 수 있다.
 - 견인 힘: 추진기 둘 다(156N), 속도 이득 600. `tension` 값은 잡기 제약의 수평 힘이다. 선체 ↔ 사람 간격 하한 0.03m.
