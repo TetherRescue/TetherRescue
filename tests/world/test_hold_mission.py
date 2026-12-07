@@ -1,6 +1,6 @@
-"""튜브 없는 배(no_tube): 사람이 배를 직접 잡는 구조 시나리오와 맵 조립 (담당: 태수, 2026-12-04).
+"""튜브 없는 배: 사람이 배를 직접 잡는 구조 시나리오와 맵 조립 (담당: 태수, 2026-12-04).
 
-배 종류는 import 때 TETHER_ROBOT 으로 한 번 정해지므로, no_tube 시험은 하위 프로세스에서 돌린다.
+긴 시나리오는 하위 프로세스에서 돌린다 (예전엔 배 종류 TETHER_ROBOT 을 고르려고 그랬다. 2026-12-07 배 종류 선택은 뺐다).
 """
 import os
 import subprocess
@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 
 def _run_no_tube(code, timeout=900):
-    env = dict(os.environ, TETHER_ROBOT='no_tube', PYTHONPATH=ROOT, MUJOCO_GL=os.environ.get('MUJOCO_GL', 'egl'))
+    env = dict(os.environ, PYTHONPATH=ROOT, MUJOCO_GL=os.environ.get('MUJOCO_GL', 'egl'))
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=timeout)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -72,7 +72,6 @@ def test_no_tube_boat_backs_in_person_grabs_and_is_towed():
     out = _run_no_tube('''
         from sim import config
         from sim.world.hold_mission import build_hold_mission
-        assert config.ROBOT_VARIANT == 'no_tube'
         m = build_hold_mission(start=(8., 3.), tow_distance=10.)
         d = m.world.data
         inverted = False
