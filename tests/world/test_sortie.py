@@ -4,6 +4,7 @@ import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
+from sim import config
 from sim.world.coast_map import SHORE_X
 from sim.world.sortie import RescueSortie, SortieSettings, SortieStage
 
@@ -51,6 +52,8 @@ def test_sortie_reaches_short_range_victim_gps():
     assert sortie.readings()['distance_to_gps'] <= 4.0 + 1e-6
 
 
+@pytest.mark.skipif(config.ROBOT_VARIANT != 'tube',
+                    reason='실린 구명환은 구명환 있는 배(TETHER_ROBOT=tube)만')
 def test_ring_stays_loaded_while_passerby_carries_the_boat():
     # 연출 동안 배는 사람이 옮긴다 (순간 이동). 실린 구명환이 발사대 자리를 따라가야 한다 (안 그러면 weld 가 튕긴다)
     from sim import config
