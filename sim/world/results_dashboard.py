@@ -401,25 +401,24 @@ def _fmt(value):
     return str(value)
 
 
-# 색 (dataviz 기본 팔레트: 계열 = 분류 1·2번, 결과 = 상태 색, 글자 = 글자 색)
+# 색 (dataviz 기본 팔레트의 어두운 화면 단계: 계열 = 분류 1·2번, 결과 = 상태 색, 글자 = 글자 색)
 THEME = {
-    'page': '#f4f6f9', 'card': '#ffffff', 'line': '#e3e7ee', 'stripe': '#f8f9fb', 'select': '#e6f0fc',
-    'header': '#14213d', 'header_sub': '#a9b4c8',
-    'text': '#191919', 'text2': '#666666', 'grid': '#eceff3',
-    'accent': '#257de0', 'accent_hover': '#1b64be',
-    'series1': '#257de0', 'series2': '#f47230',
+    'page': '#0b1220', 'card': '#131c2e', 'line': '#24304a', 'stripe': '#162138', 'select': '#1f3a63',
+    'text': '#efefef', 'text2': '#9c9c9c', 'grid': '#1e2940',
+    'accent': '#338ced', 'accent_hover': '#519ced',
+    'series1': '#338ced', 'series2': '#e76624',
 }
 STATUS = {   # 결과 → (막대 색, 글자 색, 표시 이름). 색만으로 구분하지 않게 이름을 늘 같이 쓴다
-    'COMPLETE': ('#0aac23', '#006c10', '완료'),
-    'FAILED': ('#dc3c3d', '#b3261e', '실패'),
-    'TIMEOUT': ('#fbb315', '#8a5a00', '시간 초과'),
+    'COMPLETE': ('#0aac23', '#3ccf55', '완료'),
+    'FAILED': ('#dc3c3d', '#f06b6c', '실패'),
+    'TIMEOUT': ('#fbb315', '#fbc54a', '시간 초과'),
 }
 
 
 class Dashboard:
-    """결과 대시보드 창 (tkinter + matplotlib).
-    위: 제목 띠 + 요약 숫자(시나리오·완료·최고 정속 견인·평균 잡은 시각), 도구 줄, 시나리오 표.
-    아래: 정속 견인 막대 | 고른 시나리오의 시간별 그래프. 맨 아래: 상태 줄."""
+    """결과 대시보드 창 (tkinter + matplotlib, 어두운 화면).
+    위: 제목 + 요약 카드 4개(시나리오·완료·최고 정속 견인·평균 잡은 시각), 도구 줄(실행 중이면 진행 막대), 시나리오 표.
+    아래: 정속 견인 막대 | 고른 시나리오의 시간별 그래프 (마우스를 올리면 그 시각 값). 맨 아래: 상태 줄."""
 
     COLORS = {key: bar for key, (bar, _, _) in STATUS.items()}
 
@@ -442,60 +441,73 @@ class Dashboard:
             pass
         self.root, self.results, self.source = root, list(results), source
         self._busy = False
+        self._hover = None
+        t = THEME
         root.title('TetherRescue 결과 대시보드')
-        root.geometry('1320x940+40+10')
-        root.minsize(1100, 720)
-        root.configure(bg=THEME['page'])
+        root.geometry('1320x960+40+10')
+        root.minsize(1100, 760)
+        root.configure(bg=t['page'])
         # WSLg 에서 창이 작업 표시줄에만 뜨고 화면 뒤에 숨는 일이 있어 처음에 잠깐 맨 앞으로 올린다
         root.lift()
         root.attributes('-topmost', True)
         root.after(800, lambda: root.attributes('-topmost', False))
         self._style(ttk, family)
 
-        # ── 제목 띠 + 요약 숫자 ──
-        header = tk.Frame(root, bg=THEME['header'], padx=22, pady=14)
+        # ── 제목 ──
+        header = tk.Frame(root, bg=t['page'], padx=22, pady=14)
         header.pack(fill='x')
-        titles = tk.Frame(header, bg=THEME['header'])
-        titles.pack(side='left')
-        tk.Label(titles, text='TetherRescue', bg=THEME['header'], fg='#ffffff',
-                 font=self._font(family, 17, 'bold')).pack(anchor='w')
-        tk.Label(titles, text='잡기 구조 결과 대시보드', bg=THEME['header'], fg=THEME['header_sub'],
-                 font=self._font(family, 10)).pack(anchor='w')
+        tk.Label(header, text='●', bg=t['page'], fg=t['accent'], font=self._font(family, 14)).pack(side='left')
+        tk.Label(header, text=' TetherRescue', bg=t['page'], fg=t['text'],
+                 font=self._font(family, 17, 'bold')).pack(side='left')
+        tk.Label(header, text='   잡기 구조 결과 대시보드', bg=t['page'], fg=t['text2'],
+                 font=self._font(family, 11)).pack(side='left', pady=(5, 0))
+        self.source_text = tk.StringVar(value='')
+        tk.Label(header, textvariable=self.source_text, bg=t['page'], fg=t['text2'],
+                 font=self._font(family, 9)).pack(side='right', pady=(5, 0))
+
+        # ── 요약 카드 ──
+        tiles = tk.Frame(root, bg=t['page'], padx=16)
+        tiles.pack(fill='x')
         self._kpis = {}
-        for key, label in (('avg_grab', '평균 잡은 시각'), ('best', '최고 정속 견인'),
-                           ('done', '완료'), ('count', '시나리오')):
-            tile = tk.Frame(header, bg=THEME['header'], padx=18)
-            tile.pack(side='right')
+        for column, (key, label, strip) in enumerate((
+                ('count', '시나리오', t['accent']), ('done', '완료', STATUS['COMPLETE'][0]),
+                ('best', '최고 정속 견인', t['series2']), ('avg_grab', '평균 잡은 시각', '#9887ef'))):
+            tiles.columnconfigure(column, weight=1, uniform='kpi')
+            tile = tk.Frame(tiles, bg=t['card'], highlightthickness=1, highlightbackground=t['line'])
+            tile.grid(row=0, column=column, sticky='nsew', padx=6)
+            tk.Frame(tile, bg=strip, width=4).pack(side='left', fill='y')
+            body = tk.Frame(tile, bg=t['card'], padx=16, pady=10)
+            body.pack(side='left', fill='both', expand=True)
+            tk.Label(body, text=label, bg=t['card'], fg=t['text2'], font=self._font(family, 9)).pack(anchor='w')
             value = tk.StringVar(value='-')
-            tk.Label(tile, textvariable=value, bg=THEME['header'], fg='#ffffff',
-                     font=self._font(family, 18, 'bold')).pack(anchor='e')
-            tk.Label(tile, text=label, bg=THEME['header'], fg=THEME['header_sub'],
-                     font=self._font(family, 9)).pack(anchor='e')
+            tk.Label(body, textvariable=value, bg=t['card'], fg=t['text'],
+                     font=self._font(family, 20, 'bold')).pack(anchor='w')
             self._kpis[key] = value
 
         # ── 도구 줄 ──
-        bar = ttk.Frame(root, style='Page.TFrame', padding=(18, 12, 18, 6))
+        bar = ttk.Frame(root, style='Page.TFrame', padding=(22, 14, 22, 8))
         bar.pack(fill='x')
         # 묶음 고르기는 없앰 (2026-12-07 가영): [시나리오 실행] = 기본 묶음 전체 (맵 먼저, 빈 바다 다음)
         self.run_button = ttk.Button(bar, text='시나리오 실행', command=self.run_default)
         self.run_button.pack(side='left')
-        ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=(6, 0))
-        ttk.Button(bar, text='저장', command=self.save_file).pack(side='left', padx=(6, 0))
+        ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=(8, 0))
+        ttk.Button(bar, text='저장', command=self.save_file).pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
+        self.progress = ttk.Progressbar(bar, style='Run.Horizontal.TProgressbar', length=220, maximum=1.)
 
         # ── 표 (카드) ──
-        card = tk.Frame(root, bg=THEME['card'], highlightthickness=1, highlightbackground=THEME['line'])
-        card.pack(fill='x', padx=18, pady=(6, 0))
+        card = tk.Frame(root, bg=t['card'], highlightthickness=1, highlightbackground=t['line'])
+        card.pack(fill='x', padx=22)
         columns = ('name', 'map') + tuple(key for key, _ in RunResult.SUMMARY)
         self.table = ttk.Treeview(card, columns=columns, show='headings', height=7, selectmode='browse')
-        self.table.heading('name', text='시나리오', anchor='w')
+        self.table.heading('name', text='  시나리오', anchor='w')
         self.table.column('name', width=200, anchor='w')
         self.table.heading('map', text='맵')
         self.table.column('map', width=70, anchor='center')
         for key, label in RunResult.SUMMARY:
             self.table.heading(key, text=label)
             self.table.column(key, width=112, anchor='center')
-        self.table.tag_configure('stripe', background=THEME['stripe'])
+        self.table.tag_configure('stripe', background=t['stripe'])
         for result, (_, ink, _) in STATUS.items():
             self.table.tag_configure(result, foreground=ink)
         scroll = ttk.Scrollbar(card, orient='vertical', command=self.table.yview)
@@ -504,20 +516,22 @@ class Dashboard:
         self.table.pack(fill='x', padx=1, pady=1)
         self.table.bind('<<TreeviewSelect>>', lambda _event: self.draw_selected())
         self.detail = tk.StringVar(value='')
-        self.detail_label = ttk.Label(root, textvariable=self.detail, style='Detail.TLabel', padding=(20, 8, 20, 2))
+        self.detail_label = ttk.Label(root, textvariable=self.detail, style='Detail.TLabel', padding=(24, 8, 24, 4))
         self.detail_label.pack(fill='x')
 
         # ── 상태 줄 (맨 아래) ──
         self.status = tk.StringVar(value='')
-        ttk.Label(root, textvariable=self.status, style='Status.TLabel', padding=(20, 6)).pack(side='bottom', fill='x')
+        ttk.Label(root, textvariable=self.status, style='Status.TLabel', padding=(22, 6)).pack(side='bottom', fill='x')
 
         # ── 그래프 (카드) ──
-        chart = tk.Frame(root, bg=THEME['card'], highlightthickness=1, highlightbackground=THEME['line'])
-        chart.pack(fill='both', expand=True, padx=18, pady=(4, 10))
-        self.figure = Figure(figsize=(12, 5.2), dpi=100, facecolor=THEME['card'])
+        chart = tk.Frame(root, bg=t['card'], highlightthickness=1, highlightbackground=t['line'])
+        chart.pack(fill='both', expand=True, padx=22, pady=(4, 12))
+        self.figure = Figure(figsize=(12, 5.2), dpi=100, facecolor=t['card'])
         self.canvas = FigureCanvasTkAgg(self.figure, master=chart)
-        self.canvas.get_tk_widget().configure(bg=THEME['card'], highlightthickness=0)
-        self.canvas.get_tk_widget().pack(fill='both', expand=True, padx=6, pady=6)
+        self.canvas.get_tk_widget().configure(bg=t['card'], highlightthickness=0)
+        self.canvas.get_tk_widget().pack(fill='both', expand=True, padx=8, pady=8)
+        self.canvas.mpl_connect('motion_notify_event', self._on_hover)
+        self.canvas.mpl_connect('figure_leave_event', lambda _event: self._hide_hover())
         self.refresh()
 
     @staticmethod
@@ -528,36 +542,35 @@ class Dashboard:
         style = ttk.Style(self.root)
         style.theme_use('clam')
         t = THEME
-        base = self._font(family, 10)
-        style.configure('.', background=t['page'], foreground=t['text'], font=base)
+        style.configure('.', background=t['page'], foreground=t['text'], font=self._font(family, 10),
+                        bordercolor=t['line'], troughcolor=t['card'])
         style.configure('Page.TFrame', background=t['page'])
-        style.configure('Muted.TLabel', background=t['page'], foreground=t['text2'])
         style.configure('Detail.TLabel', background=t['page'], foreground=t['text2'])
         style.configure('Failure.TLabel', background=t['page'], foreground=STATUS['FAILED'][1])
         style.configure('Status.TLabel', background=t['card'], foreground=t['text2'], font=self._font(family, 9))
         style.configure('TButton', background=t['card'], foreground=t['text'], bordercolor=t['line'],
-                        lightcolor=t['card'], darkcolor=t['card'], focuscolor=t['card'], padding=(14, 6), relief='flat')
-        style.map('TButton', background=[('disabled', t['page']), ('active', '#eef2f7')],
-                  foreground=[('disabled', '#aab1bc')], bordercolor=[('active', '#c9d1dc')])
+                        lightcolor=t['card'], darkcolor=t['card'], focuscolor=t['card'], padding=(16, 7))
+        style.map('TButton', background=[('disabled', t['page']), ('active', t['stripe'])],
+                  foreground=[('disabled', '#5b667a')], bordercolor=[('active', '#3a4a6b')],
+                  lightcolor=[('active', t['stripe'])], darkcolor=[('active', t['stripe'])])
         style.configure('Accent.TButton', background=t['accent'], foreground='#ffffff', bordercolor=t['accent'],
                         lightcolor=t['accent'], darkcolor=t['accent'], focuscolor=t['accent'],
-                        font=self._font(family, 10, 'bold'), padding=(18, 6))
+                        font=self._font(family, 10, 'bold'), padding=(22, 7))
         style.map('Accent.TButton', background=[('active', t['accent_hover'])],
                   bordercolor=[('active', t['accent_hover'])], lightcolor=[('active', t['accent_hover'])],
                   darkcolor=[('active', t['accent_hover'])], foreground=[('active', '#ffffff')])
-        style.configure('TCombobox', fieldbackground=t['card'], background=t['card'], bordercolor=t['line'],
-                        lightcolor=t['card'], darkcolor=t['card'], arrowcolor=t['text2'], padding=(6, 4))
-        style.map('TCombobox', fieldbackground=[('readonly', t['card'])], selectbackground=[('readonly', t['card'])],
-                  selectforeground=[('readonly', t['text'])])
         style.configure('Treeview', background=t['card'], fieldbackground=t['card'], foreground=t['text'],
                         rowheight=28, bordercolor=t['card'], lightcolor=t['card'], darkcolor=t['card'], borderwidth=0)
-        style.map('Treeview', background=[('selected', t['select'])], foreground=[('selected', t['text'])])
+        style.map('Treeview', background=[('selected', t['select'])])
         style.configure('Treeview.Heading', background=t['card'], foreground=t['text2'], relief='flat',
                         bordercolor=t['line'], lightcolor=t['card'], darkcolor=t['card'],
-                        font=self._font(family, 9, 'bold'), padding=(6, 8))
+                        font=self._font(family, 9, 'bold'), padding=(6, 9))
         style.map('Treeview.Heading', background=[('active', t['stripe'])])
-        style.configure('Vertical.TScrollbar', background=t['card'], troughcolor=t['card'], bordercolor=t['card'],
-                        lightcolor=t['card'], darkcolor=t['card'], arrowcolor=t['text2'])
+        style.configure('Vertical.TScrollbar', background=t['line'], troughcolor=t['card'], bordercolor=t['card'],
+                        lightcolor=t['line'], darkcolor=t['line'], arrowcolor=t['text2'], gripcount=0)
+        style.map('Vertical.TScrollbar', background=[('active', '#3a4a6b')])
+        style.configure('Run.Horizontal.TProgressbar', background=t['accent'], troughcolor=t['card'],
+                        bordercolor=t['line'], lightcolor=t['accent'], darkcolor=t['accent'], thickness=8)
 
     # ── 데이터 ──
     def set_results(self, results, source=''):
@@ -578,8 +591,9 @@ class Dashboard:
             self.table.see(str(first))
         self._update_kpis()
         source = os.path.basename(self.source) if self.source else ''
-        self.status.set(f'{len(self.results)}개 시나리오 · {source}' if self.results
-                        else '결과 없음 — [시나리오 실행] 또는 [결과 열기]')
+        self.source_text.set(f'결과 파일 {source}' if source else '')
+        self.status.set(f'{len(self.results)}개 시나리오 · 표에서 고르면 아래 그래프가 바뀜 · 그래프에 마우스를 올리면 그 시각 값'
+                        if self.results else '결과 없음 — [시나리오 실행] 또는 [결과 열기]')
         self.draw_selected()
 
     def _update_kpis(self):
@@ -588,7 +602,7 @@ class Dashboard:
         speeds = [r.steady_speed for r in runs if r.steady_speed is not None]
         grabs = [r.grab_time for r in runs if r.grab_time is not None]
         self._kpis['count'].set(str(len(runs)) if runs else '-')
-        self._kpis['done'].set(f'{done}/{len(runs)}' if runs else '-')
+        self._kpis['done'].set(f'{done} / {len(runs)}' if runs else '-')
         self._kpis['best'].set(f'{max(speeds):.2f} m/s' if speeds else '-')
         self._kpis['avg_grab'].set(f'{sum(grabs) / len(grabs):.1f} s' if grabs else '-')
 
@@ -599,6 +613,7 @@ class Dashboard:
     # ── 그래프 ──
     def draw_selected(self):
         self.figure.clear()
+        self._hover = None
         grid = self.figure.add_gridspec(4, 2, width_ratios=(1, 1.7), hspace=.35, wspace=.22,
                                         left=.14, right=.985, top=.88, bottom=.1)
         self._draw_bars(self.figure.add_subplot(grid[:, 0]))
@@ -637,28 +652,36 @@ class Dashboard:
 
         self._title(ax, '정속 견인 속도', f'시나리오별 [m/s] · 점선 = 목표 {TOW_SPEED:.1f}')
         if not self.results:
+            ax.set_facecolor(THEME['card'])
             ax.text(.5, .5, '결과 없음', ha='center', va='center', transform=ax.transAxes, color=THEME['text2'])
             ax.set_axis_off()
             return
         self._tidy(ax, grid_axis='x')
         ax.spines['bottom'].set_visible(False)
         runs = self.results[::-1]
+        chosen = self.selected()
         names = [r.spec['name'] for r in runs]
         speeds = [(r.steady_speed or 0.) for r in runs]
         colors = [self.COLORS.get(r.result, '#9c9c9c') for r in runs]
-        ax.barh(range(len(runs)), speeds, color=colors, height=.56, edgecolor=THEME['card'], linewidth=2)
+        alphas = [1. if chosen is None or r is chosen else .55 for r in runs]   # 고른 시나리오를 또렷하게
+        for y, (speed, color, alpha) in enumerate(zip(speeds, colors, alphas)):
+            ax.barh(y, speed, color=color, alpha=alpha, height=.56, edgecolor=THEME['card'], linewidth=2)
         ax.set_yticks(range(len(runs)), names)
-        chosen = self.selected()
         for y, (speed, r) in enumerate(zip(speeds, runs)):
             label = STATUS.get(r.result, ('', '', r.result))[2]
             text = f'  {speed:.2f}  · {label}' if r.steady_speed is not None else f'  {label}'
             ax.text(speed, y, text, va='center', fontsize=8, color=THEME['text2'], zorder=3,
                     bbox=dict(facecolor=THEME['card'], edgecolor='none', pad=1))
-        if chosen is not None and chosen in self.results:
-            ax.get_yticklabels()[len(runs) - 1 - self.results.index(chosen)].set_fontweight('bold')
+        for tick, r in zip(ax.get_yticklabels(), runs):
+            tick.set_color(THEME['text'] if r is chosen else THEME['text2'])
+            if r is chosen:
+                tick.set_fontweight('bold')
         ax.axvline(TOW_SPEED, color=THEME['text2'], linestyle=(0, (4, 3)), linewidth=1, zorder=1)
         ax.set_xlim(0, max(max(speeds), TOW_SPEED) * 1.45 + .05)
-        ax.tick_params(axis='y', labelsize=9, colors=THEME['text'])
+        ax.tick_params(axis='y', labelsize=9)
+
+    SERIES = (('human_speed', '사람', 'm/s'), ('boat_speed', '배', 'm/s'), ('tilt', '기울기', '°'),
+              ('head', '머리', 'm'), ('force', '잡기 힘', 'N'))
 
     def _draw_series(self, result, axes):
         s = result.series
@@ -672,6 +695,8 @@ class Dashboard:
                  (force, s['force'], THEME['series1'], None))
         for ax, values, color, name in lines:
             ax.plot(t, values, color=color, linewidth=1.6, label=name, solid_capstyle='round')
+        for ax, values in ((tilt, s['tilt']), (force, s['force'])):   # 크기 값은 아래를 옅게 채움
+            ax.fill_between(t, values, 0, color=THEME['series1'], alpha=.12, linewidth=0)
         legend = speed.legend(loc='upper right', fontsize=8, ncol=2, frameon=False, handlelength=1.4)
         for text in legend.get_texts():
             text.set_color(THEME['text'])
@@ -688,6 +713,40 @@ class Dashboard:
         for ax in axes[:-1]:
             ax.tick_params(labelbottom=False)
         force.set_xlabel('시간 [s]', fontsize=8, color=THEME['text2'])
+        # 마우스 따라가는 세로선 + 값 상자 (처음엔 숨김)
+        guides = [ax.axvline(t[0], color=THEME['text'], linewidth=.8, alpha=.6, visible=False) for ax in axes]
+        box = speed.text(1., 1.04, '', transform=speed.transAxes, fontsize=8, color=THEME['text'], va='bottom', ha='right',
+                         visible=False, zorder=5,
+                         bbox=dict(boxstyle='round,pad=.5', facecolor=THEME['page'], edgecolor=THEME['line']))
+        self._hover = (result, axes, guides, box)
+
+    def _on_hover(self, event):
+        if self._hover is None:
+            return
+        result, axes, guides, box = self._hover
+        if event.inaxes not in axes or event.xdata is None:
+            self._hide_hover()
+            return
+        import bisect
+
+        s = result.series
+        i = min(bisect.bisect_left(s['time'], event.xdata), len(s['time']) - 1)
+        x = s['time'][i]
+        for guide in guides:
+            guide.set_xdata([x, x])
+            guide.set_visible(True)
+        values = '   '.join(f'{name} {s[key][i]:.2f} {unit}' for key, name, unit in self.SERIES)
+        box.set_text(f'{x:.1f} s   {values}')
+        box.set_visible(True)
+        self.canvas.draw_idle()
+
+    def _hide_hover(self):
+        if self._hover is None or not self._hover[3].get_visible():
+            return
+        for guide in self._hover[2]:
+            guide.set_visible(False)
+        self._hover[3].set_visible(False)
+        self.canvas.draw_idle()
 
     # ── 버튼 ──
     def run_default(self, specs=None):
@@ -699,10 +758,13 @@ class Dashboard:
         specs = DEFAULT_RUNS if specs is None else specs
         self._busy = True
         self.run_button.state(['disabled'])
+        self.progress['value'] = 0.
+        self.progress.pack(side='left', padx=(16, 0))
         box = {}
 
         def progress(index, name, sim_time):
             box['text'] = f'실행 중 {index + 1}/{len(specs)}: {name}  (시뮬 {sim_time:.0f} s)'
+            box['fraction'] = (index + min(sim_time / (TIME_LIMIT if specs[index].map == 'test' else MAP_TIME_LIMIT), .95)) / len(specs)
 
         def work():
             try:
@@ -714,8 +776,10 @@ class Dashboard:
         def poll():
             if 'text' in box:
                 self.status.set(box['text'])
+                self.progress['value'] = box.get('fraction', 0.)
             if 'done' in box or 'error' in box:
                 self._busy = False
+                self.progress.pack_forget()
                 self.run_button.state(['!disabled'])
                 if 'error' in box:
                     self.status.set(f'실행 실패: {box["error"]}')
