@@ -211,7 +211,7 @@ python -m pytest tests/world/test_hold_mission.py tests/world/test_view_hold.py 
 source .venv/bin/activate                              # WSL 을 다시 켰으면 먼저
 python -m sim.world.results_dashboard                  # 가장 최근 결과로 창 열기
 python -m sim.world.results_dashboard --run --group 맵  # 창 없이 묶음을 돌려 results/dashboard/날짜-시각.json 저장
-python -m sim.world.results_dashboard --play 0         # 기본 묶음 0번 시나리오 시연만 바로
+python -m sim.world.results_dashboard --play            # 월미도 만조 시연만 바로 (--play 3 = 하나개)
 python -m pytest tests/world/test_results_dashboard.py -q
 ```
 

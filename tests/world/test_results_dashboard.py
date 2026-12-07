@@ -73,7 +73,8 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['빈 바다'] + rd.GROUPS['맵']
+    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다']
+    assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
 def test_map_demo_opens_the_team_main_viewer_with_the_same_setup():
@@ -111,5 +112,23 @@ def test_map_buttons_open_the_map_regardless_of_the_table(result, monkeypatch):
         dashboard.play_map('hanagae')
         assert [spec.map for spec in opened] == ['wolmido', 'hanagae']
         assert opened[0].tide == 'low' and opened[0].waves == 'calm'
+    finally:
+        root.destroy()
+
+
+def test_dashboard_starts_on_a_map_row(result):
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    try:
+        mapped = rd.RunResult(spec={**result.spec, 'name': '월미도', 'map': 'wolmido'}, result='COMPLETE',
+                              series=result.series)
+        dashboard = rd.Dashboard(root, [result, mapped], source='시험')   # 빈 바다가 먼저 있어도
+        assert dashboard.selected() is mapped
+        assert dashboard.group.get() == '맵'
     finally:
         root.destroy()

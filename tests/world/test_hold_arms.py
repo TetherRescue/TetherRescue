@@ -62,17 +62,26 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
     assert abs(offset[1]) < .15
 
 
-def test_drawn_hands_meet_at_the_handle(held):
+def test_drawn_hands_reach_for_the_handle(held):
+    """화면 두 손은 손 잡기 점으로 뻗는다: 닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
+    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다."""
     mission, struggle = held
     data = mission.world.data
     grip = struggle.hold_grip_point()
     s = struggle.human.length_scale
     for point in struggle.limb_points(data, struggle.intensity(data)):
         hand_tip = point['wrist'] + .06 * s * point['d_fore']
-        assert np.linalg.norm(hand_tip - grip) < .1
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
-        assert upper == pytest.approx(np.linalg.norm(np.asarray(config.Human.ELBOW_L_B)
-                                                     - np.asarray(config.Human.ARM_L_FROMTO_B[0])) * s, rel=1e-6)
+        fore = np.linalg.norm(point['wrist'] - point['elbow'])
+        reach = upper + fore + .06 * s
+        need = np.linalg.norm(grip - point['shoulder'])
+        if need <= reach - .02:
+            assert np.linalg.norm(hand_tip - grip) < .1
+        else:
+            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손 잡기 점 쪽을 가리킨다
+            assert np.linalg.norm(hand_tip - point['shoulder']) == pytest.approx(reach, abs=.03)
+            aim = (grip - point['shoulder']) / need
+            assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
 
 
 def test_release_restores_arm_contacts(held):

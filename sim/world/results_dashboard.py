@@ -8,7 +8,7 @@
   python -m sim.world.results_dashboard --run           # 창 없이 기본 묶음을 돌려 results/dashboard/ 에 저장
   python -m sim.world.results_dashboard --run --group 맵  # 묶음 고르기 (전체·빈 바다·맵)
   python -m sim.world.results_dashboard 결과.json         # 저장한 결과를 창으로 보기
-  python -m sim.world.results_dashboard --play 0        # 기본 묶음 0번 시나리오 시연 (--speed 2)
+  python -m sim.world.results_dashboard --play          # 기본 묶음 0번(월미도 만조) 시연, --play 3 = 하나개
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
 [시연 보기] = 표에서 고른 시나리오를 MuJoCo 화면으로 재생. [월미도 시연]·[하나개 시연] = 표와 상관없이 그 맵 화면을 바로 연다. 빈 바다는 이 파일의 재생 화면(잡은 뒤 머리 위로 모인 팔까지),
@@ -79,9 +79,15 @@ class RunSpec:
         return ' · '.join(parts)
 
 
-# 기본 묶음 (그룹 이름 → 시나리오). 빈 바다: 출발 위치·잡은 뒤 자세 비교(동경 12-07 측정과 같은 조건)·파도.
+# 기본 묶음 (그룹 이름 → 시나리오, 맵이 먼저). 빈 바다: 출발 위치·잡은 뒤 자세 비교(동경 12-07 측정과 같은 조건)·파도.
 #   맵: 팀 메인 실행과 같은 장면. 하나개는 200 m 를 나가서 구조하므로 시나리오 하나에 실제 4분 넘게 걸린다.
 GROUPS = {
+    '맵': (
+        RunSpec('월미도 만조', map='wolmido'),
+        RunSpec('월미도 간조', map='wolmido', tide='low'),
+        RunSpec('월미도 파도', map='wolmido', waves='on'),
+        RunSpec('하나개 잔잔', map='hanagae'),
+    ),
     '빈 바다': (
         RunSpec('빈 바다 기본 (8, 3)'),
         RunSpec('빈 바다 먼 출발 (15, 3)', start=(15., 3.)),
@@ -89,14 +95,8 @@ GROUPS = {
         RunSpec('빈 바다 자세 stand', after_grab='stand'),
         RunSpec('빈 바다 파도', waves='on'),
     ),
-    '맵': (
-        RunSpec('월미도 만조', map='wolmido'),
-        RunSpec('월미도 간조', map='wolmido', tide='low'),
-        RunSpec('월미도 파도', map='wolmido', waves='on'),
-        RunSpec('하나개 잔잔', map='hanagae'),
-    ),
 }
-DEFAULT_RUNS = GROUPS['빈 바다'] + GROUPS['맵']
+DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -432,7 +432,7 @@ class Dashboard:
 
         bar = ttk.Frame(root, padding=6)
         bar.pack(fill='x')
-        self.group = tk.StringVar(value='빈 바다')
+        self.group = tk.StringVar(value='맵')
         ttk.Combobox(bar, textvariable=self.group, values=tuple(GROUPS), width=7, state='readonly').pack(side='left')
         self.run_button = ttk.Button(bar, text='시나리오 실행', command=self.run_default)
         self.run_button.pack(side='left', padx=(2, 0))
@@ -492,7 +492,10 @@ class Dashboard:
                       + tuple(_fmt(getattr(result, key)) for key, _ in RunResult.SUMMARY))
             self.table.insert('', 'end', iid=str(index), values=values, tags=(result.result,))
         if self.results:
-            self.table.selection_set('0')
+            # 처음 고른 줄은 맵 시나리오 (있으면). 시연 기본이 빈 바다가 되지 않게 (2026-12-07 가영)
+            first = next((i for i, r in enumerate(self.results) if r.spec.get('map', 'test') != 'test'), 0)
+            self.table.selection_set(str(first))
+            self.table.see(str(first))
         self.status.set(f'{len(self.results)}개 시나리오  {self.source}' if self.results
                         else '결과 없음 — [시나리오 실행] 또는 [결과 열기]')
         self.draw_selected()
@@ -635,7 +638,8 @@ def main(argv=None):
     parser.add_argument('path', nargs='?', help='열 결과 JSON (생략하면 results/dashboard/ 의 가장 최근 파일)')
     parser.add_argument('--run', action='store_true', help='창 없이 기본 시나리오를 돌려 저장만 한다')
     parser.add_argument('--group', choices=tuple(GROUPS), default='전체', help='--run 으로 돌릴 묶음')
-    parser.add_argument('--play', type=int, metavar='N', help='기본 묶음 N번 시나리오를 MuJoCo 화면으로 시연')
+    parser.add_argument('--play', type=int, nargs='?', const=0, metavar='N',
+                        help='기본 묶음 N번 시나리오 시연 (N 생략 = 0번 월미도 만조, 맵이 먼저)')
     parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
     parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
