@@ -6,6 +6,8 @@
 import numpy as np
 import pytest
 
+from sim.world import mh_body
+
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
@@ -64,7 +66,8 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
 
 def test_drawn_hands_reach_for_the_handle(held):
     """화면 두 손은 손 잡기 점으로 뻗는다: 닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
-    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다."""
+    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다.
+    그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고 팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
     mission, struggle = held
     data = mission.world.data
     grip = struggle.hold_grip_point()
@@ -73,6 +76,9 @@ def test_drawn_hands_reach_for_the_handle(held):
         hand_tip = point['wrist'] + .06 * s * point['d_fore']
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
         fore = np.linalg.norm(point['wrist'] - point['elbow'])
+        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
+        rest = mh_body.skeleton(s).lengths['upper_l']
+        assert rest - 1e-6 <= upper <= rest * struggle.HOLD_STRETCH + 1e-6
         reach = upper + fore + .06 * s
         need = np.linalg.norm(grip - point['shoulder'])
         if need <= reach - .02:
