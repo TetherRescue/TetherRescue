@@ -476,11 +476,9 @@ class Dashboard:
         # ── 도구 줄 ──
         bar = ttk.Frame(root, style='Page.TFrame', padding=(18, 12, 18, 6))
         bar.pack(fill='x')
-        ttk.Label(bar, text='묶음', style='Muted.TLabel').pack(side='left', padx=(0, 6))
-        self.group = tk.StringVar(value='맵')
-        ttk.Combobox(bar, textvariable=self.group, values=tuple(GROUPS), width=7, state='readonly').pack(side='left')
+        # 묶음 고르기는 없앰 (2026-12-07 가영): [시나리오 실행] = 기본 묶음 전체 (맵 먼저, 빈 바다 다음)
         self.run_button = ttk.Button(bar, text='시나리오 실행', command=self.run_default)
-        self.run_button.pack(side='left', padx=(8, 0))
+        self.run_button.pack(side='left')
         ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=(6, 0))
         ttk.Button(bar, text='저장', command=self.save_file).pack(side='left', padx=(6, 0))
         ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
@@ -693,12 +691,12 @@ class Dashboard:
 
     # ── 버튼 ──
     def run_default(self, specs=None):
-        """고른 묶음(전체·빈 바다·맵)을 별도 스레드에서 돌린다 (창은 계속 움직임). 끝나면 저장하고 표를 바꾼다."""
+        """기본 묶음 전체(맵 먼저)를 별도 스레드에서 돌린다 (창은 계속 움직임). 끝나면 저장하고 표를 바꾼다."""
         import threading
 
         if self._busy:
             return
-        specs = GROUPS[self.group.get()] if specs is None else specs
+        specs = DEFAULT_RUNS if specs is None else specs
         self._busy = True
         self.run_button.state(['disabled'])
         box = {}

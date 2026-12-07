@@ -215,7 +215,7 @@ python -m sim.world.results_dashboard --play            # 월미도 만조 시�
 python -m pytest tests/world/test_results_dashboard.py -q
 ```
 
-창 위쪽: [묶음 고르기]·[시나리오 실행]·[결과 열기]·[저장]·[▶ 시연 보기].
+창 위쪽: [시나리오 실행](기본 묶음 전체: 맵 먼저, 빈 바다 다음)·[결과 열기]·[저장]·[▶ 시연 보기]. 묶음 고르기는 창 없이 `--run --group` 으로만.
 [▶ 시연 보기]는 표에서 고른 시나리오의 맵 화면(팀 메인 실행 `python -m sim.run_sim --map ...`)을 같은 맵·파도·물때로
 바로 엽니다. 빈 바다 줄을 고르면 월미도로 엽니다. 창을 열면 첫 맵 줄이 골라져 있습니다.
 표: 맵·결과(COMPLETE·FAILED·TIMEOUT)·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘.

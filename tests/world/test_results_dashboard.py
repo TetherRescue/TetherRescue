@@ -131,6 +131,6 @@ def test_dashboard_starts_on_a_map_row(result):
                               series=result.series)
         dashboard = rd.Dashboard(root, [result, mapped], source='시험')   # 빈 바다가 먼저 있어도
         assert dashboard.selected() is mapped
-        assert dashboard.group.get() == '맵'
+        assert not hasattr(dashboard, 'group')   # 묶음 고르기 없음, [시나리오 실행] = 전체 (맵 먼저)
     finally:
         root.destroy()
