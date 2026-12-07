@@ -364,41 +364,18 @@ class ShoreCall:
     # ── MuJoCo ──
 
     def build(self, spec):
-        import mujoco
-        from sim.world.human import add_visual_human
+        from sim.world import mh_body
 
         self.elapsed = 0.0
         (root, *limbs), _hands = solve(self.posture())
-        add_visual_human(spec, _NAME, root[0], root[1], shirt=_SHIRT, limbs=False)
         sk = skeleton()
-        s = sk.s
-        r_arm = config.Human.ARM_RADIUS * sk.g
-        r_leg = config.Human.LEG_RADIUS * sk.g
-        visual = dict(group=config.Groups.VISUAL, contype=0, conaffinity=0, mass=0.0)
+        spec.worldbody.add_body(name=_NAME, pos=root[0], quat=root[1], mocap=True)
         for seg, (pos, quat) in zip(SEGMENTS, limbs):
-            kind, side = seg.split('_')
-            part = sk.sides[side]
-            body = spec.worldbody.add_body(name=f'{_NAME}_{seg}', pos=pos, quat=quat, mocap=True)
-
-            def capsule(tip, radius, rgba, label, body=body, side=side):
-                body.add_geom(name=f'{_NAME}_{label}_{side}', type=mujoco.mjtGeom.mjGEOM_CAPSULE,
-                              fromto=(0, 0, 0, *tip), size=(radius, 0, 0), rgba=rgba, **visual)
-
-            def ellipsoid(pos, size, rgba, label, body=body, side=side):
-                body.add_geom(name=f'{_NAME}_{label}_{side}', type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
-                              pos=pos, size=size, rgba=rgba, **visual)
-
-            if kind == 'upper':
-                capsule(part['upper'], r_arm, _SHIRT, 'arm')
-            elif kind == 'lower':
-                capsule(part['lower'], r_arm * .78, _SKIN, 'forearm')
-                ellipsoid(np.add(part['lower'], sk.hand_offset[side]), (.037 * s, .065 * s, .022 * s), _SKIN, 'hand')
-            elif kind == 'thigh':
-                capsule(part['thigh'], r_leg, _TROUSERS, 'leg')
-            else:
-                capsule(part['shin'], r_leg * .7, _TROUSERS, 'shin')
-                ellipsoid(np.add(part['shin'], (-.04 * s, 0, .035 * s)), (.08 * s, .045 * s, .045 * s),
-                          _SHOES, 'foot')
+            spec.worldbody.add_body(name=f'{_NAME}_{seg}', pos=pos, quat=quat, mocap=True)
+        # MakeHuman 몸 (2026-12-07): 노란 웃옷·긴 바지·신발
+        colors = mh_body.palette(_SHIRT, _TROUSERS, skin=_SKIN, shoes=_SHOES, legs='full')
+        bones = {'torso': _NAME, **{seg: f'{_NAME}_{seg}' for seg in SEGMENTS}}
+        mh_body.add_person(spec, _NAME, bones, colors, variant='male', s=sk.s, g=sk.g, lod='low')
         from sim.world.keypoints import add_segment_sites
         add_segment_sites(spec, _NAME)   # 자세추정 표준 17점 (화면에 안 보이는 표시점)
 

@@ -1102,6 +1102,11 @@ class BowCameraInset:
         human = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, config.Names.HUMAN_BODY)
         self.human_body = human
         self._person = (root == model.body_rootid[human]) if human >= 0 else np.zeros(model.ngeom, bool)
+        # 익수자 MakeHuman 몸 skin (2026-12-07: 물리 형상은 숨기고 skin 으로 그린다)
+        from sim.robot.person_camera import _person_skins
+        self._person_skin = np.zeros(model.nskin, bool)
+        for ids in _person_skins(model).values():
+            self._person_skin[ids] = True
 
     def update(self, data, mesh_id=None, hfield_id=None, render=True):
         """수면 형상이 바뀌었으면 이 렌더러에도 올리고, HZ 마다 다시 그린다 (render=False 면 올리기만).
@@ -1155,6 +1160,8 @@ class BowCameraInset:
         camera = data.cam_xpos[self.camera_id]
         found = []
         person = geom & self._person[safe]
+        skin = (kinds == mujoco.mjtObj.mjOBJ_SKIN) & (ids >= 0) & (ids < self.model.nskin)
+        person |= skin & self._person_skin[np.where(skin, ids, 0)]
         if person.sum() >= self.MIN_PIXELS:
             found.append(('PERSON', _bounds(person),
                           float(np.linalg.norm(data.xpos[self.human_body] - camera))))

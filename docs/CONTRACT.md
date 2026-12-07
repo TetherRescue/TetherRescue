@@ -154,6 +154,25 @@
 - 물리 관절이 아니다. 질량·접촉이 없어 사람 질량·부력·잡기에 영향이 없다. humanoid 형상에만 있고 box 형상에는 없다.
 - 발버둥(`Struggle`) 중 팔다리 12점은 `Struggle.sync_keypoints`가 그려지는 팔다리 관절 자리로 `model.site_pos`를 옮긴다.
   그래서 월드 좌표는 `data.site_xpos` 대신 `keypoints.all_world_points(world)`로 읽는다 (옮긴 값을 바로 반영).
+- 2026-12-07부터 점은 **보이는 몸(MakeHuman)** 자리다 (아래 절). 발버둥 없는 `Human`만 예전 형상(`keypoints.rest_points_b`) 자리.
+
+## 사람 겉모습: MakeHuman 몸 (2026-12-07, 태수)
+
+모든 사람(익수자·물놀이 사람·항로 수영자·해변 발견자)을 MakeHuman 몸 메시(MuJoCo skin)로 그린다. 코드는 `sim/world/mh_body.py`.
+
+- 자료: `sim/world/assets/makehuman_bodies.npz` (MakeHuman 1.x 기본 몸·뼈 가중치·성별/체형 모양, 자산 라이선스 CC0).
+  `tools/makehuman/convert.py`가 만든다 (만드는 법은 그 파일 맨 위). 몸 6종(남·여 × 보통·통통·마름), 해상도 2종
+  (`high` 약 2,800 꼭짓점 = 익수자, `low` 약 1,400 = 나머지).
+- 화면 전용이다. 질량·접촉이 없고, 익수자 물리 형상(부력·접촉·손 잡기 점)은 `config.Human` 그대로다.
+  익수자는 물리 형상을 화면에서 숨기고(`geom_rgba` 알파 0) skin 만 보인다. 부력은 PHYSICS 그룹만 보므로 영향 없다.
+- 뼈대: 몸통 + 팔다리 8토막(`bathers.SEGMENTS`). 몸통 뼈 = 몸 원점, 팔다리 뼈 원점 = 어깨·팔꿈치·엉덩이·무릎.
+  관절 자리는 MakeHuman 비율이고, 키와 머리끝 높이는 예전 형상과 같다. 쉬는 자세의 팔다리 방향도 예전과 같다.
+  익수자 팔다리 뼈는 사람 몸체에 관절 없이 붙인 화면 전용 몸체 `human_skin_{토막}`(geom·질량·자유도 없음)이고
+  `Struggle.sync_skin`이 `model.body_pos·body_quat`를 옮긴다 (1/30초마다, 화면 그릴 때도).
+- skin 이름 `{사람}_skin_{부위}_{번호}`, 부위 = head·torso·arm_l·arm_r·hand_l·hand_r·leg_l·leg_r.
+  구분 영상에서 skin 화소는 (skin 번호, `mjOBJ_SKIN`)이다. 사람 카메라 정답 검출(`TruthPersonDetector`)과
+  앞 카메라 박스는 익수자 skin 을 이 이름으로 찾는다.
+- 하나개 사람 약 25명 skin 을 그리는 데 걸리는 시간은 CPU 렌더링(llvmpipe)에서 화면 한 번에 수 ms~십수 ms 늘어난다.
 
 ## 튜브 없는 배 구조: 사람이 배를 직접 잡음 (2026-12-04 태수 · 2026-12-07 동경 손잡이 작업)
 
