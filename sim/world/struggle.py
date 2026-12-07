@@ -105,12 +105,18 @@ class Struggle:
     #   'stand'    선 자세 유지 토크·선헤엄 받침 그대로 끌려간다 (2026-12-04 태수 no_tube 구조)
     #   'lay_back' LAY_SECONDS 동안 뒤로 눕히고 누운 자세를 붙잡는다 (구명환 견인 때 쓰던 것)
     #   'free'     잡은 뒤 자세를 붙잡지 않는다: 자세 유지·선헤엄이 빠지고 머리 받침(_hold_head_up)만 남는다
-    #   'supine'   잡기를 기다리는 동안(set_waiting) 등을 배 쪽으로 돌리고(선 자세 그대로), 잡은 뒤엔 free 처럼 풀어
-    #              배에 끌리며 뒤로 넘어가 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘). 잡은 뒤에 돌리거나 눕히면
-    #              70 kg 사람이 돌며 머리 위 잡는 점이 1 m 휘둘러 13.7 kg 배가 1초에 180° 돌았다 (2026-12-07 동경 측정)
+    #   'supine'   잡기 전에는 배(손잡이)를 보며 헤엄쳐 와 머리 위로 잡고, 잡은 뒤엔 free 처럼 자세를 풀되 몸 긴 축으로만
+    #              굴러(ROLL_*) 등을 대고 눕는다 (머리가 배 쪽, 얼굴이 하늘). 잡는 점이 머리 위 몸 축 가까이(z −0.15)라
+    #              굴러도 잡는 점이 조금만 움직여 배가 덜 휘둘린다. (2026-12-07 가영: 예전엔 기다리는 동안 등을 배 쪽으로
+    #              돌렸다. 잡은 뒤 몸 전체를 돌리면 잡는 점이 1 m 휘둘러 배가 1초에 180° 돌았다 — 동경 측정)
+    #              스크래치 측정 (빈 바다 (8, 3), 잔잔): 등 돌림 41.2 s·배 기울기 32° → 배 보며 잡기 40.0 s·29°,
+    #              얼굴 위 0.91, 잡고 6초 뒤 머리 수면 위 0.065 m (z 값별 측정은 hold_mission.HOLD_GRIP_B 주석) [시험값]
     #   동경 측정(홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s): stand 0 m/s(배를 41° 들어 올림) · free 1.04 m/s(엎드려
     #   얼굴이 물속) · supine 1.02 m/s(얼굴 위, 머리 수면 위 0.14 m). 어느 것을 쓸지는 HoldSettings.after_grab 이 정한다.
     AFTER_GRAB = ('stand', 'lay_back', 'free', 'supine')
+    ROLL_STIFFNESS = 150.0  # supine 잡은 뒤 얼굴을 위로 굴리는 토크 [N·m/rad] (몸 긴 축으로만, 시험값)
+    ROLL_DAMPING = 40.0     # [N·m/(rad/s)]
+    ROLL_MAX = 200.0        # [N·m]
 
     def __init__(self, human, grasp, *, facing=0.0, seed=0, lay_back=True, after_grab=None):
         """facing: 선 자세에서 얼굴이 보는 수평 방향 [rad] (월드).
@@ -152,13 +158,18 @@ class Struggle:
 
     def set_waiting(self, waiting):
         """배가 가까이 와 잡기를 기다리는지 알려 준다 (hold_mission 이 잡기 대기 중 자리를 고정할 때 True).
-        after_grab='supine' 이면 기다리는 동안 등을 배 쪽으로 돌린다. 다른 자세에선 아무것도 바뀌지 않는다."""
+        자세는 바꾸지 않는다 (2026-12-07 가영: supine 도 등을 돌리지 않고 배를 보며 잡음). 기록용으로만 남김."""
         self._waiting = bool(waiting)
 
     def current_facing(self, data):
-        """지금 얼굴이 보는 수평 방향 [rad]. supine 이면 기다리는 동안·잡은 뒤 반대쪽(등이 배 쪽)."""
-        turned = self._after_grab == 'supine' and (self._waiting or self._held(data))
-        return self.facing + (math.pi if turned else 0.)
+        """지금 얼굴이 보는 수평 방향 [rad]. supine 이면 잡기 전엔 배 손잡이(잡는 점) 쪽, 그 밖엔 facing."""
+        if self._after_grab != 'supine' or self.grasp is None or data is None or self._held(data):
+            return self.facing
+        body, target = data.xpos[self.human.body_id], data.site_xpos[self.grasp.target_site]
+        dx, dy = target[0] - body[0], target[1] - body[1]
+        if dx * dx + dy * dy < 1e-6:
+            return self.facing
+        return math.atan2(dy, dx)
 
     # ── 조립 ──────────────────────────────────────────────
     def build(self, spec):
@@ -357,6 +368,8 @@ class Struggle:
         if held:
             self._pull_target_to_hand(model, data)
             self._hold_head_up(model, data, acc)
+            if self._after_grab == 'supine':
+                self._roll_face_up(model, data, acc)
         if k <= 0 and u <= 0:
             return
         w = 2 * math.pi * self.FREQUENCY
@@ -440,6 +453,23 @@ class Struggle:
         anchor = model.eq_data[eq, :3]
         target = model.site_pos[grasp.hand_site] - rotation.reshape(3, 3) @ (model.site_pos[grasp.target_site] - anchor)
         model.eq_data[eq, 3:6] = (1 - u) * self._grip_from + u * target
+
+    def _roll_face_up(self, model, data, acc):
+        """supine 잡은 뒤: 몸 긴 축(머리–발)으로만 굴려 얼굴이 하늘을 보게 한다 (배 보며 잡은 뒤 엎드리지 않게).
+        잡는 점이 이 축 위라 배는 휘둘리지 않는다."""
+        import mujoco
+
+        body = self.human.body_id
+        rotation = data.xmat[body].reshape(3, 3)
+        axis, face = rotation[:, 0], rotation[:, 2]
+        roll = float(np.cross(face, (0., 0., 1.)) @ axis)
+        if face[2] < 0 and abs(roll) < 1e-3:   # 정확히 엎드림: 아무 쪽으로나 굴린다
+            roll = 1.
+        velocity = np.zeros(6)
+        mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_BODY, body, velocity, 0)
+        size = float(np.clip(self.ROLL_STIFFNESS * roll - self.ROLL_DAMPING * float(velocity[:3] @ axis),
+                             -self.ROLL_MAX, self.ROLL_MAX))
+        acc.add(body, np.zeros(3), torque_w=size * axis)
 
     def _hold_head_up(self, model, data, acc):
         """구명환을 잡은 뒤: 머리 중심이 HELD_HEAD_Z 아래로 내려가면 머리 점을 위로 받친다 (위로만, 상한 HELD_MAX)."""

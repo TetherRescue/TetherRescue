@@ -1,6 +1,6 @@
 """배 손잡이를 잡은 뒤 사람 팔 (담당: 가영, 2026-12-07 동경 요청).
 
-잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 위·뒤)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
+잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 바로 위)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
 형상은 배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
 """
 import numpy as np
@@ -118,19 +118,39 @@ def test_after_grab_defaults_follow_lay_back_and_rejects_unknown_modes():
         struggle.after_grab = 'sit'
 
 
-def test_supine_turns_its_back_only_while_waiting():
-    import math
-
+def test_supine_never_turns_its_back():
+    """2026-12-07 가영: 기다리는 동안에도 등을 돌리지 않는다 (배를 보며 헤엄쳐 와 잡음)."""
     struggle = _struggle(after_grab='supine')
-    data = None   # 잡기(grasp) 없음 → 잡지 않은 상태
-    assert struggle.current_facing(data) == pytest.approx(.3)
+    data = None   # 잡기(grasp) 없음 → 배 방향을 모름 → facing 그대로
     struggle.set_waiting(True)
-    assert struggle.current_facing(data) == pytest.approx(.3 + math.pi)
-    struggle.set_waiting(False)
     assert struggle.current_facing(data) == pytest.approx(.3)
     stand = _struggle(after_grab='stand')
     stand.set_waiting(True)
     assert stand.current_facing(data) == pytest.approx(.3)
+
+
+def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
+    import math
+
+    from sim.world.hold_mission import HoldStage, build_hold_mission
+    from sim.world.struggle import Struggle
+
+    mission = build_hold_mission(start=(8., 3.), tow_distance=10.)
+    data = mission.world.data
+    struggle = next(part for part in mission.world.parts if isinstance(part, Struggle))
+    body = struggle.human.body_id
+    while data.time < 60 and mission.stage != HoldStage.TOW and not mission.failed:
+        mission.step()
+        handle = data.site_xpos[mission.grasp.target_site] - data.xpos[body]
+        if not struggle._held(data) and np.linalg.norm(handle[:2]) > .3:
+            want = math.atan2(handle[1], handle[0])
+            assert abs(math.remainder(struggle.current_facing(data) - want, 2 * math.pi)) < 1e-6
+    assert mission.stage == HoldStage.TOW, mission.readings()
+    grabbed = float(data.time)
+    while data.time < grabbed + 6.:
+        mission.step()
+    face = data.xmat[body].reshape(3, 3)[:, 2]
+    assert face[2] > .8   # 굴러서 얼굴이 하늘
 
 
 def test_hold_mission_hands_its_after_grab_to_the_struggle(held):
