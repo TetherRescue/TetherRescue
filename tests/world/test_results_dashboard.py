@@ -23,7 +23,7 @@ def test_run_spec_rejects_unknown_waves_and_pose():
 def test_default_scenario_completes_with_a_steady_tow(result):
     assert result.result == 'COMPLETE', result.failure
     assert 0 < result.grab_time < result.total_time
-    # 동경 12-07 측정: supine 정속 견인 1.02 m/s (목표 1.2)
+    # 동경 12-07 측정: prone(홈 안까지 헤엄쳐 와 잡기) 정속 견인 1.00 m/s (목표 1.2)
     assert result.steady_speed > .8
     assert 0 < result.tow_speed <= result.steady_speed
     assert result.min_head > -.05

@@ -131,14 +131,16 @@ class RescueApproach:
         return min(mujoco.mj_geomDistance(self.world.model, self.world.data, boat, geom, 10., None)
                    for boat in self.robot.collision_geom_ids for geom in self.victim_geoms)
 
-    def check_clearance(self):
-        """현재 파생 위치에서 간격을 제어 주기로 검사한다. 견인 단계에서도 재사용한다."""
+    def check_clearance(self, minimum=None):
+        """현재 파생 위치에서 간격을 제어 주기로 검사한다. 견인 단계에서도 재사용한다.
+        minimum: 이번 검사 하한 [m] (생략하면 settings.minimum_clearance). 잡기 대기처럼 사람이 일부러 선체로
+        다가오는 동안 더 낮게 준다 (hold_mission)."""
         world = self.world
         if world.data.time + 1e-12 >= self._next_clearance_time:
             self._clearance = self.clearance()
             self.minimum_observed_clearance = min(self.minimum_observed_clearance, self._clearance)
             self._next_clearance_time = float(world.data.time) + self.controller.control_period
-            if self._clearance < self.settings.minimum_clearance:
+            if self._clearance < (self.settings.minimum_clearance if minimum is None else minimum):
                 self.robot.set_command(0, 0)
                 raise RuntimeError('선체와 사람의 간격이 너무 작아 접근 시험을 중단했습니다.')
 

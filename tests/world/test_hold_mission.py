@@ -13,8 +13,7 @@ import pytest
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
-from sim.world.hold_mission import (BOAT_GRIP_SITE, HOLD_GRIP_B, BoatHandle, HoldGrip, HoldSettings, entrance_point_b,
-                                    hold_grasp)
+from sim.world.hold_mission import BOAT_GRIP_SITE, HOLD_GRIP_B, BoatHandle, HoldGrip, HoldSettings, hold_grasp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -50,8 +49,8 @@ def test_boat_handle_sits_at_the_slot_front_centre():
     assert site.pos.tolist() == pytest.approx([-hull.LENGTH / 2 + hull.SLOT_DEPTH - .07, 0., 0.])
 
 
-def test_hold_grip_moves_catch_points_to_slot_mouth_and_over_the_head():
-    """HoldGrip: 기다릴 때 배 잡는 점은 홈 입구 가운데, 사람 잡는 점은 머리 위 (HOLD_GRIP_B)."""
+def test_hold_grip_moves_only_the_person_catch_point():
+    """HoldGrip: 사람 잡는 점은 앞으로 뻗은 두 손 (HOLD_GRIP_B), 배 잡는 점은 손잡이 그대로 (2026-12-07)."""
     from sim.robot.robot import Robot
     from sim.world.human import Human
     from sim.world.world import build_world
@@ -59,15 +58,9 @@ def test_hold_grip_moves_catch_points_to_slot_mouth_and_over_the_head():
     kit_grasp = hold_grasp()
     human = Human(position=(-3., 0., config.WaterParams.SURFACE_Z - .03), grip_sites=True)
     world = build_world(parts=[Robot(), human, BoatHandle(), kit_grasp, HoldGrip(kit_grasp.hand_name)], gravity=0)
-    model, data = world.model, world.data
-    mujoco.mj_forward(model, data)
-    np.testing.assert_allclose(model.site_pos[kit_grasp.target_site], entrance_point_b())
+    model = world.model
+    np.testing.assert_allclose(model.site_pos[kit_grasp.target_site], config.Hull.GRIP_POINT_B)
     np.testing.assert_allclose(model.site_pos[kit_grasp.hand_site], HOLD_GRIP_B)
-    # site_sameframe 을 껐으니 월드 위치도 옮긴 자리를 따른다 (손잡이가 몸체 원점 (0, 0, 0) 이라 꺼야 함)
-    boat = model.body(config.Names.BOAT_BODY).id
-    rotation = data.xmat[boat].reshape(3, 3)
-    np.testing.assert_allclose(rotation.T @ (data.site_xpos[kit_grasp.target_site] - data.xpos[boat]),
-                               entrance_point_b(), atol=1e-9)
 
 
 def test_boat_grasp_pins_only_the_handle_point():
@@ -122,21 +115,21 @@ def test_no_tube_boat_backs_in_person_grabs_and_is_towed(start):
     assert 0 < float(grab) < 60
     assert float(progress) >= 2. and held == 'True' and inverted == 'False'
     assert float(clearance) >= .03
-    # 잡은 뒤 배를 보며 엎드려 기울인 채 끌려온다 (2026-12-07 가영: 기본 after_grab 'prone', 예전 기준은 '얼굴이 위'):
-    #   얼굴이 배 쪽, 머리 중심이 물 밖
-    assert float(face_up) > .3 and float(head) > .05, out
+    # 잡은 뒤 배를 본 채 60° 엎드려 끌려온다 (기본 after_grab 'prone'): 얼굴이 배 쪽, 머리 중심이 물 밖
+    #   (2026-12-07 동경 측정, 홈 안까지 헤엄쳐 와 잡기: 얼굴이 배 쪽인 정도 최저 0.62, 머리 최저 0.28 m)
+    assert float(face_up) > .3 and float(head) > .15, out
 
 
-def test_grab_only_from_behind_the_slot_mouth():
-    """잡는 점이 홈 입구 뒤가 아니면(뱃머리 쪽·옆) 거리가 가까워도 잡지 않는다."""
-    from sim.world.hold_mission import build_hold_mission
+def test_grab_only_inside_the_slot_near_the_handle():
+    """잡는 점이 홈 안 손잡이 가까이일 때만 잡는다. 홈 입구 뒤·옆·뱃머리 앞이면 가까워도 잡지 않는다."""
+    from sim.world.hold_mission import build_hold_mission, entrance_point_b
 
     m = build_hold_mission(start=(8., 3.))
     model, data = m.world.model, m.world.data
     boat = m.robot.body_id
     mujoco.mj_forward(model, data)
     rotation = data.xmat[boat].reshape(3, 3)
-    hand = data.site_xpos[m.grasp.hand_site]
+    hand = data.site_xpos[m.grasp.hand_site].copy()
 
     def place_boat(point_b):
         """배 몸체 좌표 point_b 가 지금 사람 잡는 점에 오도록 배를 옮긴다."""
@@ -144,13 +137,15 @@ def test_grab_only_from_behind_the_slot_mouth():
         data.qpos[adr:adr + 3] += hand - (data.xpos[boat] + rotation @ np.asarray(point_b))
         mujoco.mj_forward(model, data)
 
-    entrance = entrance_point_b()
-    place_boat(entrance + [-.3, 0., 0.])     # 홈 입구 0.3 m 뒤
-    assert m.at_entrance()
-    place_boat(entrance + [-.3, .3, 0.])     # 입구 뒤지만 옆으로 벗어남
-    assert not m.at_entrance()
-    place_boat([config.Hull.LENGTH / 2 + .3, 0., 0.])   # 뱃머리 앞
-    assert not m.at_entrance()
+    handle = np.asarray(config.Hull.GRIP_POINT_B)
+    place_boat(handle + [-.1, 0., 0.])       # 손잡이 바로 뒤 (홈 안)
+    assert m.in_slot()
+    place_boat(entrance_point_b() + [-.3, 0., 0.])   # 홈 입구 0.3 m 뒤: 아직 손이 손잡이에 안 닿음
+    assert not m.in_slot()
+    place_boat(handle + [-.1, .3, 0.])       # 옆으로 벗어남
+    assert not m.in_slot()
+    place_boat(handle + [.3, 0., 0.])        # 손잡이 앞 (선체 너머)
+    assert not m.in_slot()
 
 
 def test_no_tube_maps_build_without_ring_launcher_or_winch():

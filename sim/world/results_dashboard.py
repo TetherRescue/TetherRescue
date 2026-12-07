@@ -44,6 +44,8 @@ class RunSpec:
     빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (AFTER_GRAB, 기본 prone = 배를 보며
     끌려감, hold_mission.HoldSettings 기본과 같음). 맵은 늘 HoldSettings 기본 자세.
     월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만)."""
+    # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
+    #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
     name: str
     start: tuple = (8., 3.)
@@ -93,7 +95,6 @@ GROUPS = {
     '빈 바다': (
         RunSpec('빈 바다 기본 (8, 3)'),
         RunSpec('빈 바다 먼 출발 (15, 3)', start=(15., 3.)),
-        RunSpec('빈 바다 자세 supine', after_grab='supine'),
         RunSpec('빈 바다 자세 free', after_grab='free'),
         RunSpec('빈 바다 자세 stand', after_grab='stand'),
         RunSpec('빈 바다 파도', waves='on'),

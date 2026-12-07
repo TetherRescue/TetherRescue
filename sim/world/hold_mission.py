@@ -3,16 +3,14 @@
 2026-12-07 동경 손잡이 작업 (아래 12-04 설명 중 손잡이 자리·선 자세는 이것으로 바뀜):
 - 손잡이: 홈 앞끝 가운데, 선체 높이 가운데 (config.Hull.GRIP_POINT_B). 배 무게중심 가까이라 사람이 배를 비트는 힘이
   작다. 배는 손잡이가 아니라 홈 입구 가운데(entrance_point_b)를 사람 잡는 점 쪽으로 대고 후진한다.
-- 잡는 점(boat_grip site): 기다릴 때는 홈 입구 가운데에 두고 (HoldGrip), 잡은 뒤 pull_seconds 동안 손잡이 자리로
-  미끄러뜨린다 → 사람이 손잡이를 따라 홈 안으로 끌려 들어간다. 처음부터 손잡이에 두면 발버둥이 홈 깊은 손잡이를 향해
-  옆에서 헤엄쳐 와 홈 다리에 닿았다 (스크래치 측정, CONTROL_ERROR).
-- 잡기: 사람 잡는 점이 홈 입구 뒤(배 좌표 x ≤ 선미 + entrance_margin, |y| ≤ entrance_width)이고 입구에서 reach 안이면
-  잡는다. 거리만 보면 뱃머리 쪽에서 선체 너머로 잡았다 (스크래치 측정).
-- 사람 잡는 점: 두 손을 머리 위로 모아 손잡이를 쥐는 자리 (HOLD_GRIP_B, 몸 좌표). HoldGrip 이 손 잡기 site 를
-  여기로 옮긴다. 옆으로 뻗은 손(0.6 m)으로 잡으면 몸이 홈 다리에 걸린다. 팔 모양(화면)은 가영 님 팔 자세 작업 몫.
-- 끌어 들이기: 위 잡는 점 미끄러뜨리기, pull_seconds(2초). 바로 붙이면 붙는 순간 배가 크게 기울었다
-  (12-04 실험 39° → 2초면 15~19°).
-- 잡은 뒤 자세: HoldSettings.after_grab (stand·free·supine). 측정과 고른 이유는 그 설정 주석과 CONTRACT 참고.
+- 사람은 배를 본 채(뒤로 돌지 않음) 발버둥(Struggle)으로 헤엄쳐 홈 안으로 들어와 손잡이를 잡는다.
+  배 손잡이 site 는 처음부터 손잡이 자리에 있다 (끌어 들이기 없음).
+- 잡기(in_slot): 사람 잡는 점이 홈 안(입구 − entrance_margin ~ 손잡이 + entrance_margin, |y| ≤ entrance_width)이고
+  손잡이에서 grab_reach 안일 때만. 거리만 보면 뱃머리 쪽에서 선체 너머로 잡았다 (스크래치 측정).
+- 사람 잡는 점: 두 손을 앞으로 뻗어 모아 쥐는 자리 (HOLD_GRIP_B, 몸 좌표). HoldGrip 이 손 잡기 site 를 여기로 옮긴다.
+  팔 모양(화면)은 가영 님 팔 자세 작업 몫.
+- 잡은 뒤 자세: HoldSettings.after_grab → Struggle.after_grab. 기본 prone (배를 보며 60° 엎드림, 킥판 잡은 자세).
+  측정은 HOLD_GRIP_B 주석과 CONTRACT.
 - 선미 정렬 중 잡기 대기로 넘어가는 지름길(freeze_range)은 배 방향이 align_heading 안일 때만. 뱃머리가 사람 쪽인 채
   넘어가 그 자리에서 돌다 사람이 선체에 닿아 CONTROL_ERROR 로 끝났다 ((15, 3) 출발).
 
@@ -25,7 +23,7 @@
   0.1 → 0.03 m 로 낮춘다 (후진은 0.3 m/s). 사람은 잡은 뒤 눕지 않는다 (make_victim(lay_back=False))
 - 접근: RescueApproach (바깥 경로 → 선미 정렬 → 저속 후진). 선미 기준점만 줄 묶는 점 대신 손잡이.
   다가갈 기준 = 사람 손 (카메라 추정도 가능)
-- 잡기: HumanGrasp(target_body=배). 손이 손잡이에서 reach 안이고 느리면 잡는다. 발버둥(Struggle)은
+- 잡기: HumanGrasp(target_body=배). 손이 홈 안 손잡이 가까이(in_slot)이고 느리면 잡는다. 발버둥(Struggle)은
   손잡이가 REACH_RANGE 안에 오면 팔을 뻗어 헤엄쳐 오고, 잡은 뒤에는 손잡이를 손으로 끌어온다 (구명환과 같음)
 - 견인·완료 판정 설정값은 RescueMissionSettings (튜브 정리 2026-12-07: 옛 rescue_mission.py 에서 옮김)
 - 실패하면 추진 0·물리 동결, 화면은 마지막 정상 자세 (옛 RescueMission 과 같음). 추론 응답 감시(InferenceWatchdog)도 같다
@@ -42,40 +40,29 @@ from sim import config
 from sim.frames import body_velocity_w
 from sim.robot.phase_manager import ApproachSettings, WindowMean
 from sim.robot.rescue_approach import RescueApproach, RescueApproachSettings
+from sim.world.struggle import Struggle
 from sim.world.watchdog import FailureCode, InferenceWatchdog, MissionWatchdog, WatchdogSettings
 
 BOAT_GRIP_SITE = config.Names.BOAT_GRIP_SITE   # 배 손잡이 site 는 Robot 이 만든다 (config.Hull.GRIP_POINT_B, 2026-12-04)
-# 사람 잡는 점 (몸 좌표 +x 머리 쪽, +z 얼굴 쪽 [m]): 두 손을 머리 바로 위로 뻗어 쥐는 자리. 머리 중심 x 0.63, 어깨 x 0.5,
-#   팔 길이 약 0.55. x 1.2 는 잡기 전 선체에 닿음. 머리가 손잡이에 너무 가까우면(x 0.62~0.95) 홈 안쪽 아치에 끼었다 [시험값]
-#   z: 2026-12-07 동경 −0.3 (등을 배 쪽으로 돌린 채 잡음) → 가영 −0.15 (배를 보며 헤엄쳐 와 머리 위로 잡고, 잡은 뒤
-#   몸 긴 축으로 굴러 등을 댐: Struggle 'supine'. 잡는 점이 굴리는 축 가까이라 배가 덜 휘둘림). 스크래치 측정 (빈 바다
-#   잔잔, 출발 (8, 3)·(15, 3), 잡고 6초 뒤부터 최저 머리): z −0.3 등 돌림 41.2 s·배 기울기 32° /
-#   z 0 배 보며 38.2 s·11°·머리 수면 위 0.025 m (시험 기준 0.05 미달) / −0.1 0.054 m·22° / −0.15 0.065 m·28~29°
-#   (40.0·42.6 s) / −0.2 0.05~0.07 m·34° [시험값]
-#   z +0.3 (기본, 2026-12-07 가영): 'prone' — 배를 보며 잡고 잡은 뒤에도 배를 보며 끌려감. 얼굴 앞·머리 위로 잡아야
-#   엎드려 기울인 몸의 머리가 물 위에 남는다 (z +0.15·기울기 45° 머리 0.049 m / z +0.3·60° 0.104 m, Struggle 주석)
-HOLD_GRIP_B = (1.05, 0., .3)
-HOLD_GRIP_SUPINE_B = (1.05, 0., -.15)
+# 사람 잡는 점 (몸 좌표 +x 머리 쪽, +z 얼굴 쪽 [m]). 머리 중심 x 0.63, 어깨 x 0.5, 팔 길이 약 0.55.
+#   'prone'(기본) 등 배를 보는 자세: 배를 본 채 홈 안까지 헤엄쳐 들어와 두 손을 앞으로 뻗어 모아 쥐는 자리.
+#   2026-12-07 동경 스크래치 측정 (잡은 뒤 배 쪽으로 60° 엎드린 자세, 잔잔한 물, 견인 목표 1.2 m/s, 출발 6곳):
+#     (0.75, 0, 0.45) → 모두 잡고 견인 1.00 m/s, 배 기울기 6° (최대 9°), 머리 수면 위 0.32 m /
+#     (0.55, 0, 0.55) → 잡기 전 CONTROL_ERROR (머리가 선체에 닿음).
+#     비교: 가영 (1.05, 0, 0.3) 입구에서 머리 위로 잡고 끌어 들이기 → 머리 0.104 m·배 12° (Struggle 주석) [시험값]
+#   'supine'(가영: 머리 위 (1.05, 0, −0.15)로 잡고 굴러 눕기)은 홈 입구에서 잡고 끌어 들이던 방식용이라 뺐다:
+#     홈 안까지 헤엄쳐 들어오면 머리가 홈 안쪽 아치에 걸려 잡기 전에 CONTROL_ERROR (2026-12-07 동경 측정) [시험값]
+HOLD_GRIP_B = (.75, 0., .45)
 
 
-def hold_grip_b(after_grab):
-    """잡은 뒤 자세별 사람 잡는 점 [몸 좌표]. supine 은 굴러 눕는 축 가까이, 나머지는 얼굴 앞·머리 위."""
-    return HOLD_GRIP_SUPINE_B if after_grab == 'supine' else HOLD_GRIP_B
-
-
-# 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 등을 대고 누워 끌리면 추진기 둘(156 N)로 1.02 m/s 까지 나와
-#   (스크래치 측정, 잔잔한 물) .7 이면 0.61 m/s 로 묶였다. 하나개 견인 약 185 m: 약 300초 → 약 180초 [시험값]
+# 견인 목표 속도 [m/s]. 2026-12-07 동경: .7 → 1.2. 엎드려(prone) 끌리면 추진기 둘(156 N)로 1.00 m/s 까지 나와
+#   (스크래치 측정, 잔잔한 물) .7 이면 0.6 m/s 대로 묶였다. 하나개 견인 약 185 m: 약 300초 → 약 180초 [시험값]
 TOW_SPEED = 1.2
 
 
 def entrance_point_b():
     """배가 사람 쪽으로 대는 기준점: 선미 홈 입구 가운데, 손잡이 높이 (배 몸체 좌표 [m])."""
     return np.array([-config.Hull.LENGTH / 2, 0., config.Hull.GRIP_POINT_B[2]])
-
-
-def handle_depth():
-    """홈 입구에서 손잡이까지 앞뒤 거리 [m]."""
-    return float(config.Hull.GRIP_POINT_B[0] - entrance_point_b()[0])
 
 
 class HoldStage(str, Enum):
@@ -105,30 +92,36 @@ class RescueMissionSettings:
                 raise ValueError('견인 설정은 유한한 양수여야 합니다.')
 
 
+# 잡은 뒤 자세 선택지 (가영 님 Struggle.AFTER_GRAB). 'lay_back' 은 구명환 견인용, 'supine' 은 홈 입구에서 잡던
+#   방식용이라 뺀다 (HOLD_GRIP_B 주석)
+_AFTER_GRAB = tuple(mode for mode in Struggle.AFTER_GRAB if mode not in ('lay_back', 'supine'))
+
+
 @dataclass(frozen=True)
 class HoldSettings:
     """시연용 가정값. 거리 m, 속도 m/s, 힘 N."""
 
-    # 사람 잡는 점 ↔ 홈 입구 가운데 거리가 이 안이고 상대 속도가 grab_relative_speed 이하면 잡는다 (2026-12-07 동경:
-    #   손잡이가 홈 앞끝으로 들어가 기준을 홈 입구로 바꿈. 값은 발사 구조 reach 와 같음)
+    # 후진해 멈춘 자리(standoff)의 상한 [m]. 잡기는 아래 in_slot 기준 (2026-12-07 동경: 사람이 헤엄쳐 들어와 잡음)
     reach: float = .45
     grab_relative_speed: float = .25
-    # 잡는 점이 홈 입구 뒤에 있어야 잡는다: 배 좌표 x ≤ 선미 + entrance_margin, |y| ≤ entrance_width [m] [시험값]
+    # 잡는 점이 홈 안(입구 − entrance_margin ~ 손잡이 + entrance_margin, |y| ≤ entrance_width)이고 손잡이에서
+    #   grab_reach 안이면 잡는다 (사람이 헤엄쳐 들어와 손이 손잡이에 닿을 때) [m] [시험값]
     entrance_margin: float = .05
     entrance_width: float = .15
-    # 잡은 뒤 손잡이까지 끌어 들이는 시간 [s] (12-04 실험: 바로 붙이면 39°, 2초면 15~19° 기울기) [시험값]
-    pull_seconds: float = 2.
-    # 잡은 뒤 사람 자세 (2026-12-07 동경, 가영 님 팔 자세 작업과 함께 정할 것):
-    #   'stand' 선 자세 그대로 (12-04 태수 구조) / 'free' 자세를 붙잡지 않음 (끌리며 엎드림) /
-    #   'supine' 배를 보며 헤엄쳐 와 머리 위로 잡고, 잡은 뒤 몸 긴 축으로 굴러 등을 대고 눕는다 (2026-12-07 가영:
-    #            예전엔 기다릴 때 등을 배 쪽으로 돌렸음. 아래 측정은 예전 방식 기준)
-    #   2026-12-07 스크래치 측정 (홈 앞끝 손잡이, 잔잔한 물, 견인 목표 1.2 m/s, 출발 3곳):
-    #     stand  → 선 몸이 홈 안에서 배를 41° 들어 견인 0 m/s
-    #     free   → 1.04 m/s, 배 기울기 3° (잡을 때 10°), 그러나 엎드려 얼굴이 물속 (머리 중심 수면 위 0.09 m)
-    #     supine → 1.02 m/s, 배 기울기 4° (뒤로 넘어갈 때 31~33°), 얼굴 위, 머리 수면 위 0.14 m
-    #   'prone' 배를 보며 헤엄쳐 와 잡고, 잡은 뒤에도 배를 보며 엎드려 기울인 채 끌려감 ← 기본 (2026-12-07 가영 결정:
-    #     "앞으로 보고 잡아서 가야". 머리 수면 위 0.10 m·배 기울기 12°, 얼굴은 아래쪽을 봄. Struggle 주석 참고)
+    grab_reach: float = .15
+    # 잡은 뒤 사람 자세 = Struggle.after_grab (선택지 Struggle.AFTER_GRAB, 'lay_back' 제외):
+    #   'stand' 선 자세 그대로 → 선 몸이 홈 안에서 배를 41° 들어 견인 0 m/s
+    #   'free' 자세를 붙잡지 않음 (머리 최저 약 0.1 m, 배 13°)
+    #   'prone' 배를 보며 헤엄쳐 와 잡고, 잡은 뒤에도 배를 보며 60° 엎드려 끌려감 ← 기본 (2026-12-07 동경·가영:
+    #     "앞을 보고 잡아서 가야". 측정은 HOLD_GRIP_B 주석)
     after_grab: str = 'prone'
+    # 잡은 뒤 끌어 들이는 시간 [s]. 2026-12-07 동경: 사람이 홈 안까지 헤엄쳐 들어와 잡으므로 끌어 들이기를 뺐다
+    #   (항상 0). tests/world/test_hold_arms.py 가 이 값을 읽어 남겨 둔다
+    pull_seconds: float = 0.
+    # 잡기 대기 중 자리를 고정한 동안(사람이 홈 안으로 헤엄쳐 들어오는 중)의 선체 ↔ 사람 간격 하한 [m]: 실제로 닿을 때만
+    #   멈춘다. 2026-12-07 동경 측정 (월미도 파도): 잡기 직전 배가 출렁여 간격이 0.005 m 까지 줄었다가 다음 순간 잡고
+    #   끝까지 견인 (0.03 m 하한이면 CONTROL_ERROR). 잔잔하면 최저 0.06~0.09 m [시험값]
+    wait_clearance: float = .001
     # 선미 정렬 중 잡기 대기로 넘어가도 되는 배 방향 오차 [rad] [시험값]
     align_heading: float = math.radians(25)
     # 후진해서 멈출 자리: 잡는 점이 선미 홈 입구에서 이만큼 뒤 [m]. reach 보다 작아야 멈춘 자리에서 잡을 수 있다.
@@ -156,8 +149,12 @@ class HoldSettings:
     def __post_init__(self):
         for name, value in vars(self).items():
             if name == 'after_grab':
-                if value not in ('stand', 'free', 'supine', 'prone'):
-                    raise ValueError("after_grab 은 'stand'·'free'·'supine'·'prone' 중 하나여야 합니다.")
+                if value not in _AFTER_GRAB:
+                    raise ValueError(f"after_grab 은 {_AFTER_GRAB} 중 하나여야 합니다.")
+                continue
+            if name == 'pull_seconds':
+                if value != 0:
+                    raise ValueError('끌어 들이기는 2026-12-07 에 뺐습니다 (pull_seconds 는 0).')
                 continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('잡기 구조 설정은 유한한 양수여야 합니다.')
@@ -168,18 +165,16 @@ class HoldSettings:
 
 
 class HoldGrip:
-    """잡는 점 두 개를 옮기는 부품 (2026-12-07 동경). 질량·접촉 없음.
+    """사람 잡는 점을 옮기는 부품 (2026-12-07 동경). 질량·접촉 없음.
 
-    - 사람 손 잡기 site → 두 손을 머리 위로 모아 쥐는 자리(HOLD_GRIP_B). Struggle.build 가 선 자세 손끝(몸 옆 0.6 m)으로
-      옮긴 뒤에 덮어써야 하므로 build 가 아니라 bind(컴파일 뒤)에서 model.site_pos 를 바꾼다.
-      카메라 몸 모델(PersonCamera)·발버둥 손 뻗기도 이 점을 손으로 본다.
-    - 배 손잡이 site(boat_grip) → 홈 입구 가운데 (기다리는 동안 잡는 자리). 잡은 뒤 HoldMission 이 손잡이 자리
-      (config.Hull.GRIP_POINT_B)로 미끄러뜨린다."""
+    사람 손 잡기 site → 두 손을 앞으로 뻗어 모아 쥐는 자리(HOLD_GRIP_B). Struggle.build 가 선 자세 손끝(몸 옆 0.6 m)으로
+    옮긴 뒤에 덮어써야 하므로 build 가 아니라 bind(컴파일 뒤)에서 model.site_pos 를 바꾼다.
+    카메라 몸 모델(PersonCamera)·발버둥 손 뻗기도 이 점을 손으로 본다. 배 손잡이 site 는 손잡이 자리 그대로 둔다."""
     REQUIRES = {}
 
     def __init__(self, hand_site, grip_b=HOLD_GRIP_B):
         self.hand_site = hand_site
-        self.grip_b = tuple(grip_b)   # 사람 잡는 점 [몸 좌표] (hold_grip_b: 잡은 뒤 자세별)
+        self.grip_b = tuple(grip_b)   # 사람 잡는 점 [몸 좌표]
 
     def build(self, spec):
         if spec.site(self.hand_site) is None:
@@ -190,11 +185,6 @@ class HoldGrip:
         if int(model.site_bodyid[site]) != model.body(config.Names.HUMAN_BODY).id:
             raise ValueError('HoldGrip 은 사람 몸체에 붙은 손 site 에 쓴다 (고정 팔 모델).')
         model.site_pos[site] = np.asarray(self.grip_b) * _length_scale(model)
-        boat_site = model.site(BOAT_GRIP_SITE).id
-        # 손잡이 자리가 배 몸체 원점 (0, 0, 0) 이면 MuJoCo 가 컴파일 때 '몸체와 같은 자리'(site_sameframe)로 표시해
-        #   site_pos 를 바꿔도 무시한다 → 표시를 끄고 옮긴다
-        model.site_sameframe[boat_site] = 0
-        model.site_pos[boat_site] = entrance_point_b()
 
     def add_forces(self, model, data, acc):
         pass
@@ -226,14 +216,14 @@ class BoatHandle:
 
 
 def hold_grasp(*, hand='left', settings=None):
-    """배 손잡이를 잡는 HumanGrasp. settings 는 HoldSettings (reach·상대 속도).
+    """배 손잡이를 잡는 HumanGrasp. settings 는 HoldSettings (grab_reach·상대 속도).
 
-    잡을지는 HoldMission 이 홈 입구 기준(at_entrance)으로 정한다. 잡을 때 배 손잡이 site 는 홈 입구에 있다 (HoldGrip)."""
+    잡을지는 HoldMission 이 홈 안 기준(in_slot)으로 정한다."""
     from sim.world.grasp import GraspSettings, HumanGrasp
 
     settings = HoldSettings() if settings is None else settings
     return HumanGrasp(hand=hand, target_site=BOAT_GRIP_SITE, target_body=config.Names.BOAT_BODY, free_rotation=True,
-                      settings=GraspSettings(max_distance=settings.reach + .05,
+                      settings=GraspSettings(max_distance=settings.grab_reach + .05,
                                              max_relative_speed=settings.grab_relative_speed))
 
 
@@ -241,8 +231,7 @@ def hold_parts(*, hand='left', settings=None):
     """조립 부품 [BoatHandle, HumanGrasp, HoldGrip] (Robot·Human 다음에 넣는다). make_victim(grasp=...) 에 grasp(두 번째)를
     넘긴다. HoldGrip 은 2026-12-07 추가 (목록 끝이라 kit[1] 로 grasp 를 꺼내는 곳은 그대로 된다)."""
     grasp = hold_grasp(hand=hand, settings=settings)
-    after_grab = (HoldSettings() if settings is None else settings).after_grab
-    return [BoatHandle(), grasp, HoldGrip(grasp.hand_name, hold_grip_b(after_grab))]
+    return [BoatHandle(), grasp, HoldGrip(grasp.hand_name)]
 
 
 class HandleApproach(RescueApproach):
@@ -310,7 +299,8 @@ class HoldMission:
         """잡기와 묶인 발버둥(Struggle)의 잡은 뒤 자세를 HoldSettings.after_grab 으로 정한다.
 
         자세별 동작은 Struggle.AFTER_GRAB 주석 참고 (2026-12-07 동경이 정하고 측정, 가영이 Struggle 선택지로 옮김).
-        supine 은 배를 보며 잡고 잡은 뒤 굴러 눕는다 (Struggle). set_waiting 은 잡기 대기 중인지 알리기만 한다."""
+        사람은 배를 보며 헤엄쳐 홈 안으로 들어와 손잡이를 잡는다 (2026-12-07 동경: 뒤로 돌아 잡는 방식은 비현실적).
+        prone(기본)은 잡은 뒤에도 배를 보며 엎드린다. set_waiting 은 잡기 대기 중인지 알리기만 한다."""
         from sim.world.struggle import Struggle
 
         for part in self.world.parts:
@@ -325,12 +315,12 @@ class HoldMission:
         rotation = data.xmat[self.robot.body_id].reshape(3, 3)
         return rotation.T @ (data.site_xpos[self.grasp.hand_site] - data.xpos[self.robot.body_id])
 
-    def at_entrance(self):
-        """사람 잡는 점이 홈 입구 뒤, 입구에서 reach 안인지 (잡아도 되는 자리). 호출 전 mj_forward."""
+    def in_slot(self):
+        """사람 잡는 점(두 손)이 홈 안에 들어와 손잡이에 닿았는지 (잡아도 되는 자리). 호출 전 mj_forward."""
         point, entrance = self.grip_point_b(), entrance_point_b()
-        return bool(point[0] <= entrance[0] + self.hold.entrance_margin
+        return bool(entrance[0] - self.hold.entrance_margin <= point[0] <= self._handle_b[0] + self.hold.entrance_margin
                     and abs(point[1]) <= self.hold.entrance_width
-                    and np.linalg.norm(point[:2] - entrance[:2]) <= self.hold.reach)
+                    and np.linalg.norm(point - self._handle_b) <= self.hold.grab_reach)
 
     def _heading_error(self):
         rotation = self.world.data.xmat[self.robot.body_id].reshape(3, 3)
@@ -373,7 +363,6 @@ class HoldMission:
 
         model, data = self.world.model, self.world.data
         mujoco.mj_copyData(data, model, self._initial)
-        model.site_pos[self.grasp.target_site] = entrance_point_b()   # 잡는 점을 다시 홈 입구로
         self.robot.reset_inversion(model)
         self.grasp.reset(model, data)
         self.robot.set_command(0, 0)
@@ -518,20 +507,6 @@ class HoldMission:
             return camera.initial_guess
         return camera.hand_estimate('hand_l' if self.grasp.hand == 'left' else 'hand_r')
 
-    def _pull_in(self):
-        """잡은 뒤 pull_seconds 동안 배 잡는 점을 홈 입구 → 손잡이로 미끄러뜨린다 (부드러운 시작·끝).
-
-        site 와 함께 잡기 weld 의 배 쪽 고정점(eq_data 0:3, 배 몸체 좌표)도 옮긴다. site 만 옮기면 힘이 여전히 잡은 순간의
-        자리(선미 끝)에 걸려 사람 무게(약 150 N)가 선미를 눌러 뱃머리가 24° 들렸다 (스크래치 측정). 사람 쪽 점은
-        Struggle._pull_target_to_hand 가 손 잡기 점으로 맞춘다 (site 와 고정점이 같으면 손 잡기 점 그대로)."""
-        x = float(np.clip((self.world.data.time - self.grab_time) / self.hold.pull_seconds, 0., 1.))
-        u = x * x * (3 - 2 * x)
-        entrance = entrance_point_b()
-        point = entrance + u * (self._handle_b - entrance)
-        model = self.world.model
-        model.site_pos[self.grasp.target_site] = point
-        model.eq_data[self.grasp.eq_id, :3] = point
-
     def _start_tow(self):
         data = self.world.data
         self.grab_time = float(data.time)
@@ -577,7 +552,7 @@ class HoldMission:
                 return
             self.stage = HoldStage.GRAB
         if self.stage == HoldStage.GRAB:
-            if self.grasp.try_grab(model, data, delivery_ready=self.at_entrance()):
+            if self.grasp.try_grab(model, data, delivery_ready=self.in_slot()):
                 mujoco.mj_forward(model, data)
                 self._start_tow()
             else:
@@ -599,11 +574,10 @@ class HoldMission:
                     self.controller.settings = replace(self._wait_settings, capture_radius=radius,
                                                        position_tolerance=radius, reapproach_radius=radius + .5)
                 self.controller.target_xy[:] = self._wait_xy
-                self.approach.check_clearance()
+                self.approach.check_clearance(None if far else self.hold.wait_clearance)
                 self.controller.step()
                 return
         # 견인 중엔 사람이 배를 잡고 붙어 있으므로 선체 ↔ 사람 간격 검사(approach.check_clearance)는 하지 않는다
-        self._pull_in()
         self.controller.step()
         state = self.readings()
         velocity, _ = body_velocity_w(model, data, self.human_body)

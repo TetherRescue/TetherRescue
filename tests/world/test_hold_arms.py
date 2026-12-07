@@ -159,10 +159,13 @@ def _grab_and_tow(after_grab, seconds=6.):
     return mission, struggle
 
 
-def test_supine_looks_at_the_handle_then_lies_face_up_after_the_grab():
-    mission, struggle = _grab_and_tow('supine')
-    face = mission.world.data.xmat[struggle.human.body_id].reshape(3, 3)[:, 2]
-    assert face[2] > .8   # 굴러서 얼굴이 하늘
+def test_hold_mission_rejects_supine():
+    """2026-12-07 동경: 잡기 구조는 홈 안까지 헤엄쳐 와 앞으로 뻗은 손으로 잡는다. supine(머리 위로 잡고 굴러 눕기)은
+    머리가 홈 안쪽 아치에 걸려 잡기 전에 CONTROL_ERROR 라 잡기 구조 선택지에서 뺐다 (Struggle 자세는 그대로)."""
+    from sim.world.hold_mission import HoldSettings
+
+    with pytest.raises(ValueError):
+        HoldSettings(after_grab='supine')
 
 
 def test_prone_keeps_facing_the_boat_while_towed():
