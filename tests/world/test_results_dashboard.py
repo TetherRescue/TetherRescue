@@ -96,7 +96,8 @@ def test_wolmido_scene_records_a_short_run():
     assert len({len(v) for v in short.series.values()}) == 1
 
 
-def test_demo_button_always_opens_a_map(result, monkeypatch):
+def test_dashboard_has_no_demo_button(result):
+    """[▶ 시연 보기]는 뺐다 (2026-12-08): 대시보드는 맵 창 옆 GUI 창에서 열고 시연은 그 맵 창에서 본다."""
     tk = pytest.importorskip('tkinter')
     if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
         pytest.skip('화면 없음')
@@ -104,17 +105,20 @@ def test_demo_button_always_opens_a_map(result, monkeypatch):
         root = tk.Tk()
     except tk.TclError:
         pytest.skip('창을 열 수 없음')
-    opened = []
-    monkeypatch.setattr(rd, 'spawn_player', lambda spec, speed=2.: opened.append(spec))
     try:
-        hanagae = rd.RunResult(spec={**result.spec, 'name': '하나개', 'map': 'hanagae'}, result='COMPLETE',
-                               series=result.series)
-        dashboard = rd.Dashboard(root, [result, hanagae], source='시험')
-        dashboard.play_selected()                  # 처음 고른 줄 = 하나개
-        dashboard.table.selection_set('0')         # 빈 바다 줄을 골라도
-        root.update()
-        dashboard.play_selected()
-        assert [spec.map for spec in opened] == ['hanagae', 'wolmido']
+        rd.Dashboard(root, [result], source='시험')
+        texts = []
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                try:
+                    texts.append(str(child.cget('text')))
+                except tk.TclError:
+                    pass
+                walk(child)
+        walk(root)
+        assert not any('시연' in text for text in texts)
+        assert not hasattr(rd.Dashboard, 'play_selected')
     finally:
         root.destroy()
 
@@ -373,3 +377,11 @@ def test_head_height_is_measured_from_the_local_wave_surface():
     for x, y, t in [(0., 0., 0.), (3., -1., 2.5), (-4., 2., 7.)]:
         assert surface(x, y, t) == pytest.approx(wave_height(x, y, t, waves))
     assert len({round(surface(x, 0., 1.), 4) for x in range(-5, 6)}) > 1   # 자리마다 다르다
+
+
+def test_step_time_is_recorded_and_lower_is_better(result):
+    assert result.step_ms is not None and 0 < result.step_ms < 100
+    assert ('step_ms', '물리 1단계 [ms]') in rd.RunResult.SUMMARY
+    assert rd.change('step_ms', 1.5, 2.)[1] == 'better'
+    old = rd.RunResult(spec={'name': 'x'}, result='COMPLETE')   # 12/08 전 파일에는 이 칸이 없다
+    assert old.step_ms is None

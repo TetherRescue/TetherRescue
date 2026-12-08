@@ -22,8 +22,8 @@
   python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
-[▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
-  같은 맵·파도·물때로 (빈 바다 줄은 월미도). 빈 바다 재생 화면(play_scenario)은 --play-spec 으로만 남겨 둔다.
+[▶ 시연 보기] 버튼은 2026-12-08 가영 결정으로 뺐다: 대시보드는 맵 창 옆 GUI 창(python -m sim.world.live_panel)에서
+  열고, 시연은 그 맵 창에서 본다. 창 없이 시연만 보려면 --play (빈 바다 재생 화면은 --play-spec).
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
 (사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선). 결과 파일은 results/ (git 에 안 올림).
 """
@@ -218,12 +218,14 @@ class RunResult:
     max_tilt: float = None      # 잡은 뒤 배 최대 기울기 [deg]
     min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 그 자리 수면 위 [m] (2026-12-08 부터 파도 반영)
     max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N]
+    step_ms: float = None       # 물리 한 단계(session.step) 평균 실제 시간 [ms] — 렉 지표 (2026-12-08 가영).
+                                # 화면 그리기는 빼고 잰 값. 동시 실행이면 CPU 를 나눠 써서 조금 크게 나온다 (비교는 같은 방식끼리)
     wall_seconds: float = 0.
     series: dict = field(default_factory=dict)   # 이름 → 값 목록 (time 과 길이 같음)
 
     SUMMARY = (('result', '결과'), ('total_time', '전체 [s]'), ('grab_time', '잡은 시각 [s]'),
                ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'),
-               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'))
+               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'), ('step_ms', '물리 1단계 [ms]'))
 
     @property
     def run_spec(self):
@@ -313,8 +315,12 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'progress', 'held')}
     next_sample = next_progress = 0.
     done = False
+    step_seconds, steps = 0., 0
     while data.time < scene.time_limit and not done:
+        tick = time.perf_counter()
         done = scene.step()
+        step_seconds += time.perf_counter() - tick
+        steps += 1
         if data.time >= next_sample:
             next_sample = data.time + SAMPLE_SECONDS
             mission = scene.mission
@@ -335,6 +341,7 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     mission = scene.mission
     out = RunResult(spec=asdict(spec), result=result, failure=failure, total_time=round(float(data.time), 2),
                     wall_seconds=round(time.perf_counter() - started, 1), series=series)
+    out.step_ms = round(step_seconds / steps * 1000, 3) if steps else None
     grab = None if mission is None else mission.grab_time
     out.grab_time = None if grab is None else round(float(grab), 2)
     _summarize(out)
@@ -492,7 +499,7 @@ def latest_results_path():
 # ── 이전 결과와 비교 (2026-12-08 가영) ───────────────────────
 # 요약값마다 어느 쪽이 나은지: +1 = 클수록 좋음, -1 = 작을수록 좋음, 0 = 좋고 나쁨 없음 (변화만 보임)
 BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 'max_tilt': -1, 'min_head': 1,
-          'max_force': 0}
+          'max_force': 0, 'step_ms': -1}
 
 
 def _spec_key(spec):
@@ -670,19 +677,6 @@ def map_player_command(spec, python):
     return command
 
 
-def spawn_player(spec, speed=2.):
-    """시연 화면을 따로 프로세스로 연다 (tkinter 창과 MuJoCo 창이 서로 막지 않게)."""
-    import subprocess
-    import sys
-
-    env = dict(os.environ)
-    env.setdefault('MUJOCO_GL', 'glfw')
-    if spec.map != 'test':
-        return subprocess.Popen(map_player_command(spec, sys.executable), env=env)
-    return subprocess.Popen([sys.executable, '-m', 'sim.world.results_dashboard', '--play-spec',
-                             json.dumps(asdict(spec), ensure_ascii=False), '--speed', str(speed)], env=env)
-
-
 # ── 창 ──────────────────────────────────────────────────────
 
 def _korean_font_path():
@@ -811,7 +805,6 @@ class Dashboard:
         self.compare_button = ttk.Button(bar, textvariable=self.compare_text, command=self.toggle_compare)
         self.compare_button.pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='내보내기', command=self.export_dialog).pack(side='left', padx=(8, 0))
-        ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
         self.progress = ttk.Progressbar(bar, style='Run.Horizontal.TProgressbar', length=220, maximum=1.)
 
         # ── 표 (카드) ──
@@ -926,7 +919,7 @@ class Dashboard:
             tags = (result.result,) + (('stripe',) if index % 2 else ())
             self.table.insert('', 'end', iid=str(index), values=values, tags=tags)
         if self.results:
-            # 처음 고른 줄은 맵 시나리오 (있으면). 시연 기본이 빈 바다가 되지 않게 (2026-12-07 가영)
+            # 처음 고른 줄은 맵 시나리오 (있으면). 그래프가 빈 바다부터 나오지 않게 (2026-12-07 가영)
             first = next((i for i, r in enumerate(self.results) if r.spec.get('map', 'test') != 'test'), 0)
             self.table.selection_set(str(first))
             self.table.see(str(first))
@@ -1175,25 +1168,6 @@ class Dashboard:
         threading.Thread(target=work, daemon=True).start()
         poll()
 
-    def play_selected(self):
-        """[▶ 시연 보기]: 늘 맵 화면(팀 메인 실행, run_sim)을 연다 (2026-12-07 가영: 시연은 맵으로 바로).
-        맵 줄이면 그 맵·파도·물때 그대로, 빈 바다 줄이면 월미도(만조)를 그 줄의 파도 설정으로 연다."""
-        result = self.selected()
-        spec = result.run_spec if result is not None else DEFAULT_RUNS[0]
-        if spec.map == 'test':
-            spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves, wind=spec.wind,
-                           wind_dir=spec.wind_dir, size=spec.size, wave_height=spec.wave_height)
-        spawn_player(spec)
-        wait = '맵을 만드는 데 10초쯤' if spec.map == 'hanagae' else '몇 초'
-        note = ''
-        if spec.wind > 0:   # run_sim 은 바람을 실행 옵션으로 못 받는다 (설정 창 슬라이더로만)
-            note = f' · 바람은 설정 창 슬라이더로 {spec.wind:g} m/s, 방향 {spec.wind_dir % 360:g}° 로 맞추세요'
-        if spec.wave_height > 0:   # run_sim 은 --waves(출렁임 0.2 m)만 받는다
-            note += f' · 파도는 설정 창 파도 높이 슬라이더로 {spec.wave_height:g} m 로 맞추세요'
-        if spec.size != 'medium':   # run_sim 은 몸집을 고를 수 없어 보통 사람으로 열린다
-            note += ' · 시연 화면은 보통 몸집으로 열립니다'
-        self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림){note}")
-
     def open_file(self):
         from tkinter import filedialog
 
@@ -1273,7 +1247,7 @@ def main(argv=None):
                         help='창을 띄우지 않고 결과(생략하면 가장 최근)를 이 폴더에 내보낸다 (요약 CSV·그래프 PNG·시간별 CSV)')
     parser.add_argument('--workers', type=int, metavar='N',
                         help=f'--run 에서 동시에 돌릴 시나리오 수 (생략 = CPU 수 − 1, 최대 {MAX_WORKERS}; 1 = 차례로)')
-    parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
+    parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # RunSpec JSON 으로 빈 바다 재생 화면 열기 (손으로만)
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
     parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
     args = parser.parse_args(argv)
@@ -1303,7 +1277,7 @@ def main(argv=None):
         results = run_batch(specs, progress=progress, on_done=on_done, workers=workers)
         for r in results:
             print(f"{r.spec['name']:18s} {r.result:8s} 전체 {r.total_time:6.1f} s  견인 평균 {_fmt(r.tow_speed)}·정속 {_fmt(r.steady_speed)} m/s  "
-                  f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  {r.failure}")
+                  f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  1단계 {_fmt(r.step_ms)} ms  {r.failure}")
         print(f'저장: {save_results(results)}  (전체 {time.monotonic() - started:.0f} s)')
         return
     import tkinter as tk
