@@ -13,6 +13,8 @@
 
 비교(2026-12-08): 같은 이름(없으면 같은 조건)의 시나리오끼리 맞춰, 표 칸에 변화(▲ 좋아짐 ▼ 나빠짐),
   막대에 이전 정속 견인 눈금, 시간별 그래프에 이전 기록 회색 점선을 겹친다.
+바람(2026-12-08): '바람' 묶음 = 빈 바다 맞바람 5·10·15 m/s, 옆바람·뒷바람 10 m/s, 월미도 맞바람 10 m/s (태수 sim.water.wind).
+  python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
 [▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
@@ -47,7 +49,10 @@ class RunSpec:
     map: MAPS 중 하나. waves: 'calm' 잔잔 / 'on' 출렁임 (빈 바다 WAVES_DEFAULT, 맵은 run_sim '출렁임' 높이).
     빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (AFTER_GRAB, 기본 prone = 배를 보며
     끌려감, hold_mission.HoldSettings 기본과 같음). 맵은 늘 HoldSettings 기본 자세.
-    월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만)."""
+    월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만).
+    바람 (2026-12-08): wind = 평균 풍속 [m/s] (0 = 없음, sim.water.wind.SPEED_MAX 까지), wind_dir = 불어 가는 방향
+    [°, 월드 x 축에서 반시계]. 모든 장면이 +x(해안 쪽)로 견인하므로 180° = 맞바람, 0° = 뒷바람, 90° = 옆바람.
+    태수 sim.water.wind.Wind 를 그대로 붙인다 (돌풍 켬, 맵 설정 창 바람 슬라이더와 같은 힘)."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -58,8 +63,14 @@ class RunSpec:
     map: str = 'test'
     tide: str = 'high'
     weather: str = 'clear'
+    wind: float = 0.
+    wind_dir: float = 180.
 
     def __post_init__(self):
+        from sim.water.wind import SPEED_MAX
+
+        if not (math.isfinite(self.wind) and 0. <= self.wind <= SPEED_MAX and math.isfinite(self.wind_dir)):
+            raise ValueError(f'wind 는 0~{SPEED_MAX:g} m/s, wind_dir 는 유한한 각도 [°]')
         if self.map not in MAPS:
             raise ValueError(f'map 은 {tuple(MAPS)} 중 하나 (지금 {self.map!r})')
         if self.waves not in WAVES:
@@ -84,7 +95,18 @@ class RunSpec:
             parts += [f'출발 ({self.start[0]:g}, {self.start[1]:g})', self.after_grab]
         if self.map == 'wolmido':
             parts.append('간조' if self.tide == 'low' else '만조')
+        if self.wind > 0:
+            parts.append(f'바람 {self.wind:g} m/s {wind_name(self.wind_dir)}')
         return ' · '.join(parts)
+
+
+def wind_name(direction_deg):
+    """불어 가는 방향 [°] → 견인(+x) 기준 이름. 맞바람 = 견인을 거슬러 붊."""
+    angle = direction_deg % 360
+    for name, center in (('뒷바람', 0.), ('옆바람', 90.), ('맞바람', 180.), ('옆바람', 270.), ('뒷바람', 360.)):
+        if abs(angle - center) <= 22.5:
+            return name
+    return f'{angle:g}°'
 
 
 # 기본 묶음 (그룹 이름 → 시나리오, 맵이 먼저). 빈 바다: 출발 위치·잡은 뒤 자세 비교(동경 12-07 측정과 같은 조건)·파도.
@@ -103,8 +125,18 @@ GROUPS = {
         RunSpec('빈 바다 자세 stand', after_grab='stand'),
         RunSpec('빈 바다 파도', waves='on'),
     ),
+    # 바람 (2026-12-08 가영): 풍속별 맞바람 + 같은 10 m/s 의 방향 비교 + 월미도 맞바람. 바람 없는 비교 기준은
+    #   '빈 바다 기본 (8, 3)'·'월미도 만조'. 10 m/s ≈ 보퍼트 5 (흔들바람), 15 m/s ≈ 7 (센바람)
+    '바람': (
+        RunSpec('바람 맞바람 5', wind=5.),
+        RunSpec('바람 맞바람 10', wind=10.),
+        RunSpec('바람 맞바람 15', wind=15.),
+        RunSpec('바람 옆바람 10', wind=10., wind_dir=90.),
+        RunSpec('바람 뒷바람 10', wind=10., wind_dir=0.),
+        RunSpec('월미도 맞바람 10', map='wolmido', wind=10.),
+    ),
 }
-DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
+DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -151,6 +183,13 @@ class _Scene:
             self.world, self._mission = self.session.world, None
         self.struggle = next(part for part in self.world.parts if isinstance(part, Struggle))
         self.time_limit = TIME_LIMIT if spec.map == 'test' else MAP_TIME_LIMIT
+        self.wind = None
+        if spec.wind > 0:
+            from sim.water.wind import Wind
+
+            self.wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(self.world)
+            if self.session is not None:
+                self.session.wind = self.wind   # run_sim 화면·글자가 찾는 자리와 같게
 
     @property
     def mission(self):
@@ -303,8 +342,13 @@ BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 
 
 
 def _spec_key(spec):
-    """이름 말고 조건만으로 시나리오를 맞출 때 쓰는 열쇠 (이름이 바뀐 예전 파일용)."""
-    return tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
+    """이름 말고 조건만으로 시나리오를 맞출 때 쓰는 열쇠 (이름이 바뀐 예전 파일용).
+    RunSpec 을 거쳐 기본값을 채운다: 바람 항목이 없는 12/07 파일 = 바람 없음."""
+    try:
+        spec = asdict(RunSpec.from_dict(spec))
+    except (TypeError, ValueError):   # 모르는 항목이 있는 파일은 있는 그대로 비교
+        pass
+    return tuple(sorted((key, tuple(value) if isinstance(value, (list, tuple)) else value)
                         for key, value in spec.items() if key != 'name'))
 
 
@@ -372,6 +416,11 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
     if no_shadow:
         world.model.light_castshadow[:] = 0
+    wind = None
+    if spec.wind > 0:
+        from sim.water.wind import Wind
+
+        wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(world)
     label = f'empty sea  start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}'
 
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
@@ -388,6 +437,8 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
                     mujoco.mj_copyData(world.data, world.model, mission.display_data)
                 decorate_goal(mission, viewer.user_scn)
                 struggle.draw(viewer.user_scn, world.model, world.data)   # 발버둥·잡은 뒤 팔
+                if wind is not None:
+                    wind.draw(viewer.user_scn, world.model, world.data, viewer.cam.lookat)   # 깃발·바람 줄
                 boat, person = world.data.xpos[mission.robot.body_id], world.data.xpos[mission.human_body]
                 viewer.cam.lookat[:] = (boat + person) / 2
                 viewer.cam.distance = max(6., .9 * float(np.linalg.norm(boat[:2] - person[:2])) + 4.)
@@ -911,10 +962,14 @@ class Dashboard:
         result = self.selected()
         spec = result.run_spec if result is not None else DEFAULT_RUNS[0]
         if spec.map == 'test':
-            spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves)
+            spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves, wind=spec.wind,
+                           wind_dir=spec.wind_dir)
         spawn_player(spec)
         wait = '맵을 만드는 데 10초쯤' if spec.map == 'hanagae' else '몇 초'
-        self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림)")
+        note = ''
+        if spec.wind > 0:   # run_sim 은 바람을 실행 옵션으로 못 받는다 (설정 창 슬라이더로만)
+            note = f' · 바람은 설정 창 슬라이더로 {spec.wind:g} m/s, 방향 {spec.wind_dir % 360:g}° 로 맞추세요'
+        self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림){note}")
 
     def open_file(self):
         from tkinter import filedialog

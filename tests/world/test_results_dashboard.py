@@ -1,4 +1,5 @@
 """잡기 구조 결과 대시보드 (담당: 가영, 2026-12-07)."""
+import math
 import os
 
 import pytest
@@ -73,7 +74,7 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다']
+    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람']
     assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
@@ -192,3 +193,39 @@ def test_dashboard_shows_changes_against_a_baseline():
         assert dashboard.compare_text.get() == '이전 결과와 비교'
     finally:
         root.destroy()
+
+
+def test_wind_spec_names_direction_against_the_tow():
+    assert rd.wind_name(180.) == '맞바람' and rd.wind_name(0.) == '뒷바람'
+    assert rd.wind_name(90.) == rd.wind_name(-90.) == '옆바람'
+    assert rd.wind_name(45.) == '45°'
+    assert '바람 10 m/s 맞바람' in rd.RunSpec('w', wind=10.).describe()
+    assert '바람' not in rd.RunSpec('calm').describe()
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', wind=-1.)
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', wind=999.)
+    # 바람 항목이 없는 12/07 파일 = 바람 없음 → 지금 '바람 없음' 시나리오와 조건으로 짝이 맞는다
+    old = {'name': '예전', 'start': [8, 3], 'after_grab': 'prone', 'waves': 'calm', 'map': 'test',
+           'tide': 'high', 'weather': 'clear'}
+    assert rd._spec_key(old) == rd._spec_key(rd.asdict(rd.RunSpec('지금')))
+    assert rd._spec_key(old) != rd._spec_key(rd.asdict(rd.RunSpec('바람', wind=5.)))
+
+
+def test_wind_scenario_attaches_the_team_wind_and_pushes_the_boat():
+    from sim.water.wind import Wind
+
+    calm = rd._Scene(rd.RunSpec('calm'))
+    assert calm.wind is None and not any(isinstance(p, Wind) for p in calm.world.parts)
+    windy = rd._Scene(rd.RunSpec('w', wind=10., wind_dir=90.))
+    assert isinstance(windy.wind, Wind) and windy.wind in windy.world.parts
+    assert windy.wind.speed == 10. and windy.wind.direction == pytest.approx(math.pi / 2)
+    assert windy.wind.bodies   # 배·사람 몸체를 찾았다
+
+
+def test_wind_group_has_head_side_tail_and_a_map():
+    group = rd.GROUPS['바람']
+    names = {rd.wind_name(s.wind_dir) for s in group}
+    assert names == {'맞바람', '옆바람', '뒷바람'}
+    assert any(s.map == 'wolmido' for s in group)
+    assert all(s.wind > 0 for s in group)
