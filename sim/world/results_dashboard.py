@@ -16,6 +16,9 @@
 바람(2026-12-08): '바람' 묶음 = 빈 바다 맞바람 5·10·15 m/s, 옆바람·뒷바람 10 m/s, 월미도 맞바람 10 m/s (태수 sim.water.wind).
   python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
 몸집(2026-12-08): '몸집' 묶음 = 빈 바다·월미도의 작은 사람(152.5 cm)·큰 사람(187 cm). --run --group 몸집
+내보내기(2026-12-08): 창의 [내보내기] 또는 --export 폴더 → 대시보드-날짜-시각/ 에 요약.csv (엑셀용, 비교 중이면 이전 값 칸),
+  시나리오별 그래프 PNG (화면과 같은 모습), 시간별/ 시나리오별 CSV.
+  python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
 [▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
@@ -484,6 +487,56 @@ def compare_summary(current, baseline):
             'result_changed': [r.spec['name'] for r, old in pairs if r.result != old.result]}
 
 
+# ── 내보내기 (2026-12-08 가영: 발표·보고서용) ───────────────────
+
+SERIES_CSV = (('time', '시간 [s]'), ('human_speed', '사람 속도 [m/s]'), ('boat_speed', '배 속도 [m/s]'),
+              ('tilt', '배 기울기 [°]'), ('head', '머리 높이 [m]'), ('force', '잡기 힘 [N]'),
+              ('progress', '견인 진행 [m]'), ('held', '잡음'))
+
+
+def safe_filename(text):
+    """파일 이름에 못 쓰는 글자(Windows 포함)를 '_' 로."""
+    cleaned = ''.join('_' if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in text).strip(' .')
+    return cleaned or '이름없음'
+
+
+def export_summary_csv(results, path, baseline=()):
+    """요약 표를 CSV 로 (엑셀에서 한글이 깨지지 않게 BOM 붙은 UTF-8). 비교 중이면 이전 값 칸도 붙인다."""
+    import csv
+
+    labels = [(key, label) for key, label in RunResult.SUMMARY if key != 'result']
+    header = ['시나리오', '맵', '조건', '결과', '실패 이유'] + [label for _, label in labels]
+    matched = match_baseline(results, baseline) if baseline else [None] * len(results)
+    if baseline:
+        header += ['이전 결과'] + [f'이전 {label}' for _, label in labels]
+    with open(path, 'w', newline='', encoding='utf-8-sig') as file:
+        writer = csv.writer(file)
+        writer.writerow(header)
+        for result, old in zip(results, matched):
+            row = [result.spec['name'], MAPS.get(result.spec.get('map', 'test'), '-'), result.run_spec.describe(),
+                   result.result, result.failure] + ['' if getattr(result, key) is None else getattr(result, key)
+                                                     for key, _ in labels]
+            if baseline:
+                row += ([''] * (1 + len(labels)) if old is None else
+                        [old.result] + ['' if getattr(old, key) is None else getattr(old, key) for key, _ in labels])
+            writer.writerow(row)
+    return path
+
+
+def export_series_csv(result, path):
+    """한 시나리오의 시간별 기록을 CSV 로."""
+    import csv
+
+    s = result.series
+    keys = [(key, label) for key, label in SERIES_CSV if key in s]
+    with open(path, 'w', newline='', encoding='utf-8-sig') as file:
+        writer = csv.writer(file)
+        writer.writerow([label for _, label in keys])
+        for i in range(len(s.get('time', ()))):
+            writer.writerow([int(s[key][i]) if key == 'held' else round(float(s[key][i]), 4) for key, _ in keys])
+    return path
+
+
 def _fmt_change(key, new, old):
     """표 칸: 값 뒤에 이전 대비 변화 (▲ 좋아짐 / ▼ 나빠짐, 좋고 나쁨 없는 값은 ±만)."""
     text = _fmt(new)
@@ -711,6 +764,7 @@ class Dashboard:
         self.compare_text = tk.StringVar(value='')
         self.compare_button = ttk.Button(bar, textvariable=self.compare_text, command=self.toggle_compare)
         self.compare_button.pack(side='left', padx=(8, 0))
+        ttk.Button(bar, text='내보내기', command=self.export_dialog).pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
         self.progress = ttk.Progressbar(bar, style='Run.Horizontal.TProgressbar', length=220, maximum=1.)
 
@@ -921,17 +975,18 @@ class Dashboard:
         for y, (speed, color, alpha) in enumerate(zip(speeds, colors, alphas)):
             ax.barh(y, speed, color=color, alpha=alpha, height=.56, edgecolor=THEME['card'], linewidth=2)
         ax.set_yticks(range(len(runs)), names)
-        for y, (speed, r) in enumerate(zip(speeds, runs)):
+        olds = [getattr(self.previous(r), 'steady_speed', None) for r in runs]
+        for y, (speed, old, r) in enumerate(zip(speeds, olds, runs)):
             label = STATUS.get(r.result, ('', '', r.result))[2]
             text = f'  {speed:.2f}  · {label}' if r.steady_speed is not None else f'  {label}'
-            ax.text(speed, y, text, va='center', fontsize=8, color=THEME['text2'], zorder=3,
+            # 글자는 막대 끝과 이전 눈금 중 더 오른쪽 뒤에 (눈금이 숫자를 가리지 않게)
+            ax.text(max(speed, old or 0.), y, text, va='center', fontsize=8, color=THEME['text2'], zorder=3,
                     bbox=dict(facecolor=THEME['card'], edgecolor='none', pad=1))
         for tick, r in zip(ax.get_yticklabels(), runs):
             tick.set_color(THEME['text'] if r is chosen else THEME['text2'])
             if r is chosen:
                 tick.set_fontweight('bold')
         ax.axvline(TOW_SPEED, color=THEME['text2'], linestyle=(0, (4, 3)), linewidth=1, zorder=1)
-        olds = [getattr(self.previous(r), 'steady_speed', None) for r in runs]
         if self.baseline:   # 이전 정속 견인 = 흰 세로 눈금 (막대 끝과 비교)
             marks = [(old, y) for y, old in enumerate(olds) if old is not None]
             if marks:
@@ -1103,6 +1158,45 @@ class Dashboard:
         if self.results:
             self.status.set(f'저장함: {save_results(self.results)}')
 
+    EXPORT_SIZE = (13., 5.6)   # 내보내는 그래프 크기 [inch] (창 크기와 상관없이 같게)
+    EXPORT_DPI = 150
+
+    def export_all(self, folder):
+        """folder 안에 '대시보드-날짜-시각' 폴더를 만들고 요약.csv, 시나리오별 그래프 PNG(화면과 같은 모습),
+        시간별/ 시나리오별 CSV 를 저장한다. 만든 폴더를 돌려준다."""
+        out = os.path.join(folder, '대시보드-' + time.strftime('%Y%m%d-%H%M%S'))
+        os.makedirs(os.path.join(out, '시간별'), exist_ok=True)
+        export_summary_csv(self.results, os.path.join(out, '요약.csv'), self.baseline)
+        chosen = self.table.selection()
+        size = self.figure.get_size_inches().copy()
+        try:
+            self.figure.set_size_inches(*self.EXPORT_SIZE, forward=False)
+            for index, result in enumerate(self.results):
+                name = f'{index + 1:02d} {safe_filename(result.spec["name"])}'
+                self.table.selection_set(str(index))
+                self.draw_selected()
+                self.figure.savefig(os.path.join(out, name + '.png'), dpi=self.EXPORT_DPI,
+                                    facecolor=THEME['card'])
+                export_series_csv(result, os.path.join(out, '시간별', name + '.csv'))
+        finally:
+            self.figure.set_size_inches(*size, forward=False)
+            if chosen:
+                self.table.selection_set(chosen)
+            self.draw_selected()
+        return out
+
+    def export_dialog(self):
+        """[내보내기]: 폴더를 골라 export_all."""
+        if not self.results:
+            self.status.set('내보낼 결과가 없습니다 — [시나리오 실행] 또는 [결과 열기]')
+            return
+        from tkinter import filedialog
+
+        folder = filedialog.askdirectory(title='내보낼 폴더',
+                                         initialdir=RESULTS_DIR if os.path.isdir(RESULTS_DIR) else '.')
+        if folder:
+            self.status.set(f'내보냄: {self.export_all(folder)}  (요약.csv · 그래프 PNG {len(self.results)}개 · 시간별 CSV)')
+
     def toggle_compare(self):
         """[이전 결과와 비교]: 결과 파일을 골라 지금 결과와 비교 / 비교 중이면 [비교 끄기]."""
         if self.baseline:
@@ -1127,6 +1221,8 @@ def main(argv=None):
     parser.add_argument('--play', type=int, nargs='?', const=0, metavar='N',
                         help='기본 묶음 N번 시나리오 시연 (N 생략 = 0번 월미도 만조, 맵이 먼저)')
     parser.add_argument('--compare', metavar='이전.json', help='이 결과 파일과 비교해서 창을 연다')
+    parser.add_argument('--export', metavar='폴더',
+                        help='창을 띄우지 않고 결과(생략하면 가장 최근)를 이 폴더에 내보낸다 (요약 CSV·그래프 PNG·시간별 CSV)')
     parser.add_argument('--workers', type=int, metavar='N',
                         help=f'--run 에서 동시에 돌릴 시나리오 수 (생략 = CPU 수 − 1, 최대 {MAX_WORKERS}; 1 = 차례로)')
     parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
@@ -1168,6 +1264,14 @@ def main(argv=None):
     results = load_results(path) if path else []
     baseline = load_results(args.compare) if args.compare else []
     root = tk.Tk()
+    if args.export:
+        if not results:
+            parser.exit(1, '내보낼 결과가 없습니다 (results/dashboard/ 가 비었거나 파일을 못 찾음)\n')
+        root.withdraw()   # 창은 띄우지 않고 그림만 그린다
+        dashboard = Dashboard(root, results, source=path or '', baseline=baseline, baseline_source=args.compare or '')
+        print('내보냄:', dashboard.export_all(args.export))
+        root.destroy()
+        return
     Dashboard(root, results, source=path or '', baseline=baseline, baseline_source=args.compare or '')
     root.mainloop()
 

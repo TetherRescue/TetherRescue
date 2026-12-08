@@ -278,3 +278,44 @@ def test_default_workers_leaves_a_cpu_and_caps(monkeypatch):
     monkeypatch.setattr(rd.os, 'cpu_count', lambda: 1)
     assert rd.default_workers(19) == 1
     assert rd.expected_seconds(rd.RunSpec('h', map='hanagae')) > rd.expected_seconds(rd.RunSpec('t'))
+
+
+def test_export_csv_files_open_in_excel_with_korean_and_baseline(tmp_path):
+    import csv
+
+    new = [_fake('월미도', steady=1.05, map='wolmido'), _fake('빈 바다', result='TIMEOUT', steady=None)]
+    old = [_fake('월미도', steady=1.0, map='wolmido')]
+    path = rd.export_summary_csv(new, str(tmp_path / '요약.csv'), baseline=old)
+    raw = open(path, 'rb').read()
+    assert raw.startswith(b'\xef\xbb\xbf')   # 엑셀이 한글을 UTF-8 로 읽게 BOM
+    rows = list(csv.DictReader(open(path, encoding='utf-8-sig')))
+    assert rows[0]['시나리오'] == '월미도' and rows[0]['정속 견인 [m/s]'] == '1.05'
+    assert rows[0]['이전 정속 견인 [m/s]'] == '1.0' and rows[0]['이전 결과'] == 'COMPLETE'
+    assert rows[1]['정속 견인 [m/s]'] == '' and rows[1]['이전 결과'] == ''   # 값 없음·짝 없음은 빈칸
+    assert '바람' not in rows[0]['조건'] and '월미도' in rows[0]['조건']
+    series = list(csv.reader(open(rd.export_series_csv(new[0], str(tmp_path / 's.csv')), encoding='utf-8-sig')))
+    assert series[0][0] == '시간 [s]' and len(series) == 1 + len(new[0].series['time'])
+    assert rd.safe_filename('a/b:c*?"<>|') == 'a_b_c______' and rd.safe_filename(' . ') == '이름없음'
+
+
+def test_export_all_writes_one_picture_per_scenario(tmp_path):
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    try:
+        runs = [_fake('월미도', map='wolmido'), _fake('빈/바다')]
+        dashboard = rd.Dashboard(root, runs, source='시험')
+        root.update()
+        size = tuple(dashboard.figure.get_size_inches())
+        out = dashboard.export_all(str(tmp_path))
+        files = sorted(os.listdir(out))
+        assert files == ['01 월미도.png', '02 빈_바다.png', '시간별', '요약.csv']
+        assert sorted(os.listdir(os.path.join(out, '시간별'))) == ['01 월미도.csv', '02 빈_바다.csv']
+        assert tuple(dashboard.figure.get_size_inches()) == size   # 창 그래프 크기는 그대로
+        assert dashboard.selected() is runs[0]                      # 고른 줄도 그대로
+    finally:
+        root.destroy()
