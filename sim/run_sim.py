@@ -178,6 +178,7 @@ class HanagaeSession:
         eye, forward = cam_position(viewer.cam), cam_forward(viewer.cam)
         if impact is not None:
             impact.draw(viewer.user_scn, now, eye, forward)
+        _draw_wake(self, viewer, water, self.sortie.robot)
         beach = getattr(water, 'beach', None)
         if beach is not None and beach.mesh is not None:
             beach.draw(viewer.user_scn, now, eye, forward)
@@ -272,6 +273,10 @@ class WolmidoSession:
             struggle.draw(viewer.user_scn, world.model, world.data)
         if self.shore is not None:
             self.shore.draw(viewer.user_scn)
+        from sim.water.water import Water
+        water = next((part for part in world.parts if isinstance(part, Water)), None)
+        if water is not None:
+            _draw_wake(self, viewer, water, self.mission.robot)
         if self.sky is not None:
             self.sky.draw_fog(viewer.user_scn, viewer.cam, world.data.time)
             self.sky.draw_rain(viewer.user_scn, viewer.cam.lookat, world.data.time)
@@ -393,6 +398,16 @@ def _apply_wind(session, speed, direction_deg):
         wind = session.wind = Wind().attach(session.world)
     wind.speed = float(np.clip(speed, 0.0, SPEED_MAX))
     wind.direction = math.radians(float(direction_deg))
+
+
+def _draw_wake(session, viewer, water, robot):
+    """배 항적 (화면 전용). 세션마다 하나를 만들어 두고 프레임마다 이어 그린다."""
+    from sim.world.wake_fx import WakeFX
+    wake = getattr(session, 'wake', None)
+    if wake is None:
+        wake = session.wake = WakeFX(water, robot)
+    wake.update(session.world.data)
+    wake.draw(viewer.user_scn, session.world.data)
 
 
 def _draw_wind(session, viewer):
