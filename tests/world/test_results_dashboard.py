@@ -256,3 +256,25 @@ def test_size_group_covers_small_and_large_on_both_scenes():
     group = rd.GROUPS['몸집']
     assert {(s.map, s.size) for s in group} == {('test', 'small'), ('test', 'large'),
                                                 ('wolmido', 'small'), ('wolmido', 'large')}
+
+
+def test_parallel_batch_matches_one_by_one_and_keeps_input_order():
+    specs = [rd.RunSpec('빈 바다 짧게'), rd.RunSpec('월미도 짧게', map='wolmido'),
+             rd.RunSpec('바람 짧게', wind=10., wind_dir=90.)]
+    one = rd.run_batch(specs, time_limit=3., workers=1)
+    seen, done = set(), []
+    many = rd.run_batch(specs, time_limit=3., workers=3, progress=lambda i, n, t: seen.add(i),
+                        on_done=lambda i, r: done.append(i))
+    assert [r.spec['name'] for r in many] == [s.name for s in specs]   # 끝난 순서가 아니라 입력 순서
+    for a, b in zip(one, many):
+        assert a.result == b.result and a.series == b.series            # 따로 돌려도 같은 결과
+    assert seen == {0, 1, 2} and sorted(done) == [0, 1, 2]
+
+
+def test_default_workers_leaves_a_cpu_and_caps(monkeypatch):
+    monkeypatch.setattr(rd.os, 'cpu_count', lambda: 12)
+    assert rd.default_workers(19) == rd.MAX_WORKERS
+    assert rd.default_workers(2) == 2
+    monkeypatch.setattr(rd.os, 'cpu_count', lambda: 1)
+    assert rd.default_workers(19) == 1
+    assert rd.expected_seconds(rd.RunSpec('h', map='hanagae')) > rd.expected_seconds(rd.RunSpec('t'))

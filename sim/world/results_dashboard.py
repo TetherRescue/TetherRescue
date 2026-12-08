@@ -333,12 +333,84 @@ def _summarize(result):
     return result
 
 
-def run_batch(specs=DEFAULT_RUNS, *, time_limit=None, progress=None):
-    """여러 시나리오를 차례로 돌린다. progress(번호, 이름, 시뮬 시간) 를 주면 진행을 알린다."""
-    results = []
-    for index, spec in enumerate(specs):
-        callback = None if progress is None else (lambda t, i=index, n=spec.name: progress(i, n, t))
-        results.append(run_scenario(spec, time_limit=time_limit, progress=callback))
+MAX_WORKERS = 6   # 동시에 돌리는 시나리오 수 상한 (하나개 하나 약 530 MB, 나머지 약 100 MB — 2026-12-08 측정)
+
+
+def default_workers(count):
+    """동시에 돌릴 수: CPU 하나는 창·다른 일에 남기고, MAX_WORKERS·시나리오 수를 넘지 않게."""
+    return max(1, min((os.cpu_count() or 2) - 1, MAX_WORKERS, count))
+
+
+def expected_seconds(spec):
+    """대략 걸리는 실제 시간 [s] (긴 것을 먼저 시작해 전체 시간을 줄이려는 순서용, 2026-12-07~08 측정)."""
+    return {'hanagae': 270., 'wolmido': 70.}.get(spec.map, 40.)
+
+
+def run_batch(specs=DEFAULT_RUNS, *, time_limit=None, progress=None, on_done=None, workers=None):
+    """여러 시나리오를 돌려 입력 순서대로 결과 목록을 돌려준다.
+    progress(번호, 이름, 시뮬 시간): 진행 (0.5 시뮬 초마다). on_done(번호, 결과): 하나 끝날 때마다.
+    workers: 동시에 돌릴 수 (생략 = default_workers). 1 이면 지금 프로세스에서 차례로 (예전 방식).
+    2 이상이면 시나리오마다 따로 프로세스를 띄운다 (2026-12-08 가영: 19개를 차례로 돌리면 20분 가까이 걸렸다).
+    시나리오끼리 아무것도 나누지 않으므로 결과는 차례로 돌릴 때와 같다."""
+    specs = list(specs)
+    workers = default_workers(len(specs)) if workers is None else max(1, int(workers))
+    if workers == 1 or len(specs) <= 1:
+        results = []
+        for index, spec in enumerate(specs):
+            callback = None if progress is None else (lambda t, i=index, n=spec.name: progress(i, n, t))
+            results.append(run_scenario(spec, time_limit=time_limit, progress=callback))
+            if on_done is not None:
+                on_done(index, results[-1])
+        return results
+    return _run_parallel(specs, time_limit, progress, on_done, workers)
+
+
+_PROGRESS = None   # 일꾼 프로세스 안: 진행을 알릴 큐 (_init_worker 가 넣음)
+
+
+def _init_worker(queue):
+    global _PROGRESS
+    _PROGRESS = queue
+
+
+def _run_in_worker(index, spec, time_limit):
+    queue = _PROGRESS
+    callback = None if queue is None else (lambda t: queue.put((index, t)))
+    return index, run_scenario(spec, time_limit=time_limit, progress=callback)
+
+
+def _run_parallel(specs, time_limit, progress, on_done, workers):
+    import concurrent.futures as cf
+    import multiprocessing
+    import queue as queue_module
+
+    # spawn: 창(tkinter)·MuJoCo 를 이미 연 프로세스를 fork 로 복사하지 않는다
+    context = multiprocessing.get_context('spawn')
+    updates = context.Queue()
+    results = [None] * len(specs)
+    order = sorted(range(len(specs)), key=lambda i: -expected_seconds(specs[i]))   # 긴 것 먼저
+
+    def drain():
+        while True:
+            try:
+                index, sim_time = updates.get_nowait()
+            except queue_module.Empty:
+                return
+            if progress is not None:
+                progress(index, specs[index].name, sim_time)
+
+    with cf.ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=_init_worker,
+                                initargs=(updates,)) as pool:
+        pending = {pool.submit(_run_in_worker, i, specs[i], time_limit) for i in order}
+        while pending:
+            done, pending = cf.wait(pending, timeout=.3, return_when=cf.FIRST_COMPLETED)
+            drain()
+            for future in done:
+                index, result = future.result()   # 일꾼에서 난 오류는 여기서 그대로 다시 난다
+                results[index] = result
+                if on_done is not None:
+                    on_done(index, result)
+    drain()
     return results
 
 
@@ -958,23 +1030,35 @@ class Dashboard:
         self.run_button.state(['disabled'])
         self.progress['value'] = 0.
         self.progress.pack(side='left', padx=(16, 0))
-        box = {}
+        workers = default_workers(len(specs))
+        box = {'parts': [0.] * len(specs), 'finished': 0, 'running': {}}
+        started = time.monotonic()
 
         def progress(index, name, sim_time):
-            box['text'] = f'실행 중 {index + 1}/{len(specs)}: {name}  (시뮬 {sim_time:.0f} s)'
-            box['fraction'] = (index + min(sim_time / (TIME_LIMIT if specs[index].map == 'test' else MAP_TIME_LIMIT), .95)) / len(specs)
+            # 여러 시나리오가 동시에 돈다: 시나리오마다 진행 비율을 따로 두고 평균을 낸다
+            limit = TIME_LIMIT if specs[index].map == 'test' else MAP_TIME_LIMIT
+            box['parts'][index] = max(box['parts'][index], min(sim_time / limit, .95))
+            box['running'][index] = name
+
+        def on_done(index, _result):
+            box['parts'][index] = 1.
+            box['finished'] += 1
+            box['running'].pop(index, None)
 
         def work():
             try:
-                results = run_batch(specs, progress=progress)
+                results = run_batch(specs, progress=progress, on_done=on_done, workers=workers)
                 box['done'] = (results, save_results(results))
             except Exception as error:   # 창에 알리고 계속
                 box['error'] = repr(error)
 
         def poll():
-            if 'text' in box:
-                self.status.set(box['text'])
-                self.progress['value'] = box.get('fraction', 0.)
+            if box['finished'] or box['running']:
+                running = list(box['running'].values())
+                now = ', '.join(running[:3]) + (f' 외 {len(running) - 3}개' if len(running) > 3 else '')
+                self.status.set(f"실행 중 {box['finished']}/{len(specs)} 완료 · 동시에 {workers}개 · "
+                                f"{time.monotonic() - started:.0f} s 지남" + (f' · 지금: {now}' if now else ''))
+                self.progress['value'] = sum(box['parts']) / len(specs)
             if 'done' in box or 'error' in box:
                 self._busy = False
                 self.progress.pack_forget()
@@ -1043,6 +1127,8 @@ def main(argv=None):
     parser.add_argument('--play', type=int, nargs='?', const=0, metavar='N',
                         help='기본 묶음 N번 시나리오 시연 (N 생략 = 0번 월미도 만조, 맵이 먼저)')
     parser.add_argument('--compare', metavar='이전.json', help='이 결과 파일과 비교해서 창을 연다')
+    parser.add_argument('--workers', type=int, metavar='N',
+                        help=f'--run 에서 동시에 돌릴 시나리오 수 (생략 = CPU 수 − 1, 최대 {MAX_WORKERS}; 1 = 차례로)')
     parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
     parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
@@ -1058,15 +1144,23 @@ def main(argv=None):
     if args.run:
         specs = GROUPS[args.group]
 
+        workers = default_workers(len(specs)) if args.workers is None else max(1, args.workers)
+        started = time.monotonic()
+        print(f'{len(specs)}개 시나리오, 동시에 {workers}개', flush=True)
+
         def progress(index, name, sim_time):
-            if sim_time % 10 < .5:   # 10초마다 한 줄
+            if workers == 1 and sim_time % 10 < .5:   # 차례로 돌 때만 10초마다 한 줄 (동시면 줄이 섞임)
                 print(f'[{index + 1}/{len(specs)}] {name}  시뮬 {sim_time:5.1f} s', flush=True)
 
-        results = run_batch(specs, progress=progress)
+        def on_done(index, result):
+            print(f'  끝 [{index + 1}/{len(specs)}] {result.spec["name"]} {result.result} '
+                  f'({time.monotonic() - started:.0f} s 지남)', flush=True)
+
+        results = run_batch(specs, progress=progress, on_done=on_done, workers=workers)
         for r in results:
             print(f"{r.spec['name']:18s} {r.result:8s} 전체 {r.total_time:6.1f} s  견인 평균 {_fmt(r.tow_speed)}·정속 {_fmt(r.steady_speed)} m/s  "
                   f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  {r.failure}")
-        print('저장:', save_results(results))
+        print(f'저장: {save_results(results)}  (전체 {time.monotonic() - started:.0f} s)')
         return
     import tkinter as tk
 
