@@ -15,6 +15,7 @@
   막대에 이전 정속 견인 눈금, 시간별 그래프에 이전 기록 회색 점선을 겹친다.
 바람(2026-12-08): '바람' 묶음 = 빈 바다 맞바람 5·10·15 m/s, 옆바람·뒷바람 10 m/s, 월미도 맞바람 10 m/s (태수 sim.water.wind).
   python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
+몸집(2026-12-08): '몸집' 묶음 = 빈 바다·월미도의 작은 사람(152.5 cm)·큰 사람(187 cm). --run --group 몸집
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
 [▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
@@ -23,6 +24,7 @@
 (사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선). 결과 파일은 results/ (git 에 안 올림).
 """
 
+import contextlib
 from dataclasses import asdict, dataclass, field
 import json
 import math
@@ -52,7 +54,9 @@ class RunSpec:
     월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만).
     바람 (2026-12-08): wind = 평균 풍속 [m/s] (0 = 없음, sim.water.wind.SPEED_MAX 까지), wind_dir = 불어 가는 방향
     [°, 월드 x 축에서 반시계]. 모든 장면이 +x(해안 쪽)로 견인하므로 180° = 맞바람, 0° = 뒷바람, 90° = 옆바람.
-    태수 sim.water.wind.Wind 를 그대로 붙인다 (돌풍 켬, 맵 설정 창 바람 슬라이더와 같은 힘)."""
+    태수 sim.water.wind.Wind 를 그대로 붙인다 (돌풍 켬, 맵 설정 창 바람 슬라이더와 같은 힘).
+    몸집 (2026-12-08): size = config.Human.SIZES 중 하나 (small 152.5 cm·51.3 kg / medium / large 187 cm·110.7 kg).
+    사람은 victim.make_victim → Human() 이 config.Human.SIZE 를 쓰므로 장면을 짓는 동안만 그 값을 바꾼다 (person_size)."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -65,10 +69,13 @@ class RunSpec:
     weather: str = 'clear'
     wind: float = 0.
     wind_dir: float = 180.
+    size: str = 'medium'
 
     def __post_init__(self):
         from sim.water.wind import SPEED_MAX
 
+        if self.size not in config.Human.SIZES:
+            raise ValueError(f'size 는 {tuple(config.Human.SIZES)} 중 하나 (지금 {self.size!r})')
         if not (math.isfinite(self.wind) and 0. <= self.wind <= SPEED_MAX and math.isfinite(self.wind_dir)):
             raise ValueError(f'wind 는 0~{SPEED_MAX:g} m/s, wind_dir 는 유한한 각도 [°]')
         if self.map not in MAPS:
@@ -97,7 +104,24 @@ class RunSpec:
             parts.append('간조' if self.tide == 'low' else '만조')
         if self.wind > 0:
             parts.append(f'바람 {self.wind:g} m/s {wind_name(self.wind_dir)}')
+        if self.size != 'medium':
+            parts.append(SIZE_NAMES[self.size])
         return ' · '.join(parts)
+
+
+SIZE_NAMES = {'small': '작은 사람 (152.5 cm·51.3 kg)', 'medium': '보통 사람', 'large': '큰 사람 (187 cm·110.7 kg)'}
+
+
+@contextlib.contextmanager
+def person_size(size):
+    """장면을 짓는 동안만 사람 몸집 기본값(config.Human.SIZE)을 바꾼다. 다 지으면 되돌린다.
+    make_victim(태수 victim.py)이 Human() 을 몸집 없이 부르므로, 다른 파일을 고치지 않고 몸집을 고르는 길이다."""
+    before = config.Human.SIZE
+    config.Human.SIZE = size
+    try:
+        yield
+    finally:
+        config.Human.SIZE = before
 
 
 def wind_name(direction_deg):
@@ -135,8 +159,15 @@ GROUPS = {
         RunSpec('바람 뒷바람 10', wind=10., wind_dir=0.),
         RunSpec('월미도 맞바람 10', map='wolmido', wind=10.),
     ),
+    # 몸집 (2026-12-08 가영): 작은·큰 사람. 보통 사람 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
+    '몸집': (
+        RunSpec('빈 바다 작은 사람', size='small'),
+        RunSpec('빈 바다 큰 사람', size='large'),
+        RunSpec('월미도 작은 사람', map='wolmido', size='small'),
+        RunSpec('월미도 큰 사람', map='wolmido', size='large'),
+    ),
 }
-DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
+DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -171,16 +202,17 @@ class _Scene:
         from sim.world.struggle import Struggle
 
         self.spec = spec
-        if spec.map == 'test':
-            from sim.world.hold_mission import HoldSettings, build_hold_mission
+        with person_size(spec.size):
+            if spec.map == 'test':
+                from sim.world.hold_mission import HoldSettings, build_hold_mission
 
-            waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-            self._mission = build_hold_mission(start=tuple(spec.start), waves=waves,
-                                               hold=HoldSettings(after_grab=spec.after_grab))
-            self.world, self.session = self._mission.world, None
-        else:
-            self.session = open_map_session(spec)
-            self.world, self._mission = self.session.world, None
+                waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
+                self._mission = build_hold_mission(start=tuple(spec.start), waves=waves,
+                                                   hold=HoldSettings(after_grab=spec.after_grab))
+                self.world, self.session = self._mission.world, None
+            else:
+                self.session = open_map_session(spec)
+                self.world, self._mission = self.session.world, None
         self.struggle = next(part for part in self.world.parts if isinstance(part, Struggle))
         self.time_limit = TIME_LIMIT if spec.map == 'test' else MAP_TIME_LIMIT
         self.wind = None
@@ -411,7 +443,9 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
 
     waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-    mission = build_hold_mission(start=tuple(spec.start), waves=waves, hold=HoldSettings(after_grab=spec.after_grab))
+    with person_size(spec.size):
+        mission = build_hold_mission(start=tuple(spec.start), waves=waves,
+                                     hold=HoldSettings(after_grab=spec.after_grab))
     world = mission.world
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
     if no_shadow:
@@ -963,12 +997,14 @@ class Dashboard:
         spec = result.run_spec if result is not None else DEFAULT_RUNS[0]
         if spec.map == 'test':
             spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves, wind=spec.wind,
-                           wind_dir=spec.wind_dir)
+                           wind_dir=spec.wind_dir, size=spec.size)
         spawn_player(spec)
         wait = '맵을 만드는 데 10초쯤' if spec.map == 'hanagae' else '몇 초'
         note = ''
         if spec.wind > 0:   # run_sim 은 바람을 실행 옵션으로 못 받는다 (설정 창 슬라이더로만)
             note = f' · 바람은 설정 창 슬라이더로 {spec.wind:g} m/s, 방향 {spec.wind_dir % 360:g}° 로 맞추세요'
+        if spec.size != 'medium':   # run_sim 은 몸집을 고를 수 없어 보통 사람으로 열린다
+            note += ' · 시연 화면은 보통 몸집으로 열립니다'
         self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림){note}")
 
     def open_file(self):

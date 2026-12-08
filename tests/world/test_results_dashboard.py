@@ -74,7 +74,7 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람']
+    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람'] + rd.GROUPS['몸집']
     assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
@@ -229,3 +229,30 @@ def test_wind_group_has_head_side_tail_and_a_map():
     assert names == {'맞바람', '옆바람', '뒷바람'}
     assert any(s.map == 'wolmido' for s in group)
     assert all(s.wind > 0 for s in group)
+
+
+def test_person_size_builds_that_body_and_restores_the_default():
+    from sim import config
+
+    before = config.Human.SIZE
+    scenes = {size: rd._Scene(rd.RunSpec(size, size=size)) for size in ('small', 'large')}
+    assert config.Human.SIZE == before   # 다 지은 뒤 되돌림
+    for size, scene in scenes.items():
+        human = scene.struggle.human
+        assert human.size == size
+        mass = scene.world.model.body_subtreemass[scene.world.model.body(config.Names.HUMAN_BODY).id]
+        assert mass == pytest.approx(config.Human.SIZES[size][1], rel=1e-3)
+    with pytest.raises(RuntimeError):
+        with rd.person_size('large'):
+            raise RuntimeError('장면 짓다 실패')
+    assert config.Human.SIZE == before   # 실패해도 되돌림
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', size='huge')
+    assert '작은 사람' in rd.RunSpec('s', size='small').describe()
+    assert '사람' not in rd.RunSpec('m').describe()
+
+
+def test_size_group_covers_small_and_large_on_both_scenes():
+    group = rd.GROUPS['몸집']
+    assert {(s.map, s.size) for s in group} == {('test', 'small'), ('test', 'large'),
+                                                ('wolmido', 'small'), ('wolmido', 'large')}
