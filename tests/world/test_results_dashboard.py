@@ -74,7 +74,7 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람'] + rd.GROUPS['몸집']
+    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람'] + rd.GROUPS['몸집'] + rd.GROUPS['파도']
     assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
@@ -319,3 +319,57 @@ def test_export_all_writes_one_picture_per_scenario(tmp_path):
         assert dashboard.selected() is runs[0]                      # 고른 줄도 그대로
     finally:
         root.destroy()
+
+
+def test_wave_height_matches_the_map_slider_and_scales_the_three_waves():
+    from sim import config
+    from sim import run_sim
+
+    assert rd.WAVE_HEIGHT_MAX == run_sim.WAVE_HEIGHT_MAX
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', wave_height=-.1)
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', wave_height=rd.WAVE_HEIGHT_MAX + .1)
+    assert '파도 0.5 m' in rd.RunSpec('w', wave_height=.5).describe()
+    waves = rd.empty_sea_waves(rd.RunSpec('w', wave_height=.5))
+    assert max(abs(w[0]) for w in waves) == pytest.approx(.5)
+    assert [w[1:] for w in waves] == [w[1:] for w in config.WaterParams.WAVES_THREE]   # 파장·방향은 그대로
+    assert rd.empty_sea_waves(rd.RunSpec('c')) == ()
+    assert rd.empty_sea_waves(rd.RunSpec('d', waves='on')) == tuple(config.WaterParams.WAVES_DEFAULT)
+
+
+def test_map_wave_height_is_the_same_as_the_panel_waves_button():
+    """월미도 '출렁임'(run_sim --waves = 0.2 m) 과 wave_height 0.2 는 같은 파도다."""
+    button, slider = rd.run_batch([rd.RunSpec('a', map='wolmido', waves='on'),
+                                   rd.RunSpec('b', map='wolmido', wave_height=run_sim_wave_on())],
+                                  time_limit=3., workers=1)
+    assert button.series == slider.series
+
+
+def run_sim_wave_on():
+    from sim import run_sim
+
+    return run_sim.wave_height_on('wolmido')
+
+
+def test_wave_group_brackets_the_failure_edge():
+    heights = sorted(s.wave_height for s in rd.GROUPS['파도'] if s.map == 'test' and s.size == 'medium')
+    assert heights[0] < .2 <= heights[-1]
+    assert any(s.size == 'large' for s in rd.GROUPS['파도'])
+
+
+def test_head_height_is_measured_from_the_local_wave_surface():
+    """파도가 있으면 머리 높이는 평균 수면이 아니라 그 자리 파도 수면 기준이다."""
+    from sim import config
+    from sim.water.water import wave_height
+
+    calm = rd._Scene(rd.RunSpec('calm'))
+    surface = rd.local_surface(calm.world)
+    assert surface(1., 2., 3.) == pytest.approx(config.WaterParams.SURFACE_Z)
+
+    wavy = rd._Scene(rd.RunSpec('wavy', wave_height=.5))
+    surface = rd.local_surface(wavy.world)
+    waves = rd.empty_sea_waves(wavy.spec)
+    for x, y, t in [(0., 0., 0.), (3., -1., 2.5), (-4., 2., 7.)]:
+        assert surface(x, y, t) == pytest.approx(wave_height(x, y, t, waves))
+    assert len({round(surface(x, 0., 1.), 4) for x in range(-5, 6)}) > 1   # 자리마다 다르다

@@ -16,6 +16,7 @@
 바람(2026-12-08): '바람' 묶음 = 빈 바다 맞바람 5·10·15 m/s, 옆바람·뒷바람 10 m/s, 월미도 맞바람 10 m/s (태수 sim.water.wind).
   python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
 몸집(2026-12-08): '몸집' 묶음 = 빈 바다·월미도의 작은 사람(152.5 cm)·큰 사람(187 cm). --run --group 몸집
+파도(2026-12-08): '파도' 묶음 = 빈 바다 0.1·0.15·0.2·0.5 m, 큰 사람 0.15 m, 월미도 0.3·0.5 m (맵 '파도 높이' 슬라이더와 같은 뜻).
 내보내기(2026-12-08): 창의 [내보내기] 또는 --export 폴더 → 대시보드-날짜-시각/ 에 요약.csv (엑셀용, 비교 중이면 이전 값 칸),
   시나리오별 그래프 PNG (화면과 같은 모습), 시간별/ 시나리오별 CSV.
   python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
@@ -46,6 +47,7 @@ MAP_TIME_LIMIT = 400.  # 맵 시나리오 최대 시뮬 시간 [s] (run_sim --he
 MAPS = {'test': '빈 바다', 'wolmido': '월미도', 'hanagae': '하나개'}
 WAVES = {'calm': 'WAVES_CALM', 'on': 'WAVES_DEFAULT'}   # 빈 바다: 이름 → config.WaterParams 값 이름
 HANAGAE_VICTIM_RANGE = 200.   # 하나개 해안–익수자 거리 [m] (run_sim 기본과 같음)
+WAVE_HEIGHT_MAX = 1.5         # 파도 높이 상한 [m] (run_sim.WAVE_HEIGHT_MAX 슬라이더 최대와 같음; 시험이 맞는지 확인)
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,10 @@ class RunSpec:
     [°, 월드 x 축에서 반시계]. 모든 장면이 +x(해안 쪽)로 견인하므로 180° = 맞바람, 0° = 뒷바람, 90° = 옆바람.
     태수 sim.water.wind.Wind 를 그대로 붙인다 (돌풍 켬, 맵 설정 창 바람 슬라이더와 같은 힘).
     몸집 (2026-12-08): size = config.Human.SIZES 중 하나 (small 152.5 cm·51.3 kg / medium / large 187 cm·110.7 kg).
-    사람은 victim.make_victim → Human() 이 config.Human.SIZE 를 쓰므로 장면을 짓는 동안만 그 값을 바꾼다 (person_size)."""
+    사람은 victim.make_victim → Human() 이 config.Human.SIZE 를 쓰므로 장면을 짓는 동안만 그 값을 바꾼다 (person_size).
+    파도 높이 (2026-12-08): wave_height = 가장 큰 물결의 높이 [m] (0 = waves 값을 따름). 맵 설정 창 '파도 높이'
+    슬라이더와 같은 뜻이다. 맵은 run_sim._apply_wave_height 를 그대로 부르고, 빈 바다는 WAVES_THREE(너울·풍랑·잔물결,
+    미현)를 그 높이로 키운다. 하나개는 슬라이더 값이 유의파고라 뜻이 달라 이 묶음에 넣지 않는다."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -73,10 +78,13 @@ class RunSpec:
     wind: float = 0.
     wind_dir: float = 180.
     size: str = 'medium'
+    wave_height: float = 0.
 
     def __post_init__(self):
         from sim.water.wind import SPEED_MAX
 
+        if not (math.isfinite(self.wave_height) and 0. <= self.wave_height <= WAVE_HEIGHT_MAX):
+            raise ValueError(f'wave_height 는 0~{WAVE_HEIGHT_MAX:g} m')
         if self.size not in config.Human.SIZES:
             raise ValueError(f'size 는 {tuple(config.Human.SIZES)} 중 하나 (지금 {self.size!r})')
         if not (math.isfinite(self.wind) and 0. <= self.wind <= SPEED_MAX and math.isfinite(self.wind_dir)):
@@ -100,7 +108,8 @@ class RunSpec:
 
     def describe(self):
         """표·시연 화면에 쓰는 짧은 설명."""
-        parts = [MAPS[self.map], '파도' if self.waves == 'on' else '잔잔']
+        sea = f'파도 {self.wave_height:g} m' if self.wave_height > 0 else ('파도' if self.waves == 'on' else '잔잔')
+        parts = [MAPS[self.map], sea]
         if self.map == 'test':
             parts += [f'출발 ({self.start[0]:g}, {self.start[1]:g})', self.after_grab]
         if self.map == 'wolmido':
@@ -113,6 +122,16 @@ class RunSpec:
 
 
 SIZE_NAMES = {'small': '작은 사람 (152.5 cm·51.3 kg)', 'medium': '보통 사람', 'large': '큰 사람 (187 cm·110.7 kg)'}
+
+
+def empty_sea_waves(spec):
+    """빈 바다 파도 목록. wave_height 를 주면 WAVES_THREE 를 가장 큰 물결이 그 높이가 되게 키운다
+    (run_sim._scale_part_waves 가 슬라이더로 하는 것과 같은 계산)."""
+    if spec.wave_height <= 0:
+        return tuple(getattr(config.WaterParams, WAVES[spec.waves]))
+    base = config.WaterParams.WAVES_THREE
+    scale = spec.wave_height / max(abs(amp) for amp, *_rest in base)
+    return tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in base)
 
 
 @contextlib.contextmanager
@@ -169,8 +188,21 @@ GROUPS = {
         RunSpec('월미도 작은 사람', map='wolmido', size='small'),
         RunSpec('월미도 큰 사람', map='wolmido', size='large'),
     ),
+    # 파도 높이 (2026-12-08 가영): 처음 0.2·0.5·1.0 m 로 돌리니 모두 접근 단계에서 실패해, 실패 경계 근처를 촘촘히 둔다.
+    #   첫 측정: 빈 바다 0.1·0.15 m 완료, 0.2 m 부터 실패 / 월미도 0.2 m('월미도 파도') 완료, 0.3 m 부터 실패
+    #   (CONTROL_ERROR 선체–사람 간격 너무 작음, 또는 APPROACH 150 s 초과). 1.0 m 는 다 실패라 뺐다.
+    #   큰 사람은 머리 높이 여유가 가장 작아 같이 본다. 잔잔한 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
+    '파도': (
+        RunSpec('파도 0.1 m', wave_height=.1),
+        RunSpec('파도 0.15 m', wave_height=.15),
+        RunSpec('파도 0.2 m', wave_height=.2),
+        RunSpec('파도 0.5 m', wave_height=.5),
+        RunSpec('파도 0.15 m 큰 사람', wave_height=.15, size='large'),
+        RunSpec('월미도 파도 0.3 m', map='wolmido', wave_height=.3),
+        RunSpec('월미도 파도 0.5 m', map='wolmido', wave_height=.5),
+    ),
 }
-DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
+DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집'] + GROUPS['파도']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -184,7 +216,7 @@ class RunResult:
     tow_speed: float = None     # 잡은 뒤 견인 방향 이동 거리 / 걸린 시간 [m/s] (출발·멈춤 포함 평균)
     steady_speed: float = None  # 잡은 뒤 사람 속도의 STEADY_SECONDS 이동 평균 최댓값 [m/s] (정속 견인 속도)
     max_tilt: float = None      # 잡은 뒤 배 최대 기울기 [deg]
-    min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 수면 위 [m]
+    min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 그 자리 수면 위 [m] (2026-12-08 부터 파도 반영)
     max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N]
     wall_seconds: float = 0.
     series: dict = field(default_factory=dict)   # 이름 → 값 목록 (time 과 길이 같음)
@@ -209,13 +241,16 @@ class _Scene:
             if spec.map == 'test':
                 from sim.world.hold_mission import HoldSettings, build_hold_mission
 
-                waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-                self._mission = build_hold_mission(start=tuple(spec.start), waves=waves,
+                self._mission = build_hold_mission(start=tuple(spec.start), waves=empty_sea_waves(spec),
                                                    hold=HoldSettings(after_grab=spec.after_grab))
                 self.world, self.session = self._mission.world, None
             else:
                 self.session = open_map_session(spec)
                 self.world, self._mission = self.session.world, None
+                if spec.wave_height > 0:   # 맵 설정 창 '파도 높이' 슬라이더와 같은 함수
+                    from sim.run_sim import _apply_wave_height
+
+                    _apply_wave_height(self.session, spec.wave_height)
         self.struggle = next(part for part in self.world.parts if isinstance(part, Struggle))
         self.time_limit = TIME_LIMIT if spec.map == 'test' else MAP_TIME_LIMIT
         self.wind = None
@@ -274,6 +309,7 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     boat = model.body(config.Names.BOAT_BODY).id
     human = model.body(config.Names.HUMAN_BODY).id
     head_b = np.asarray(config.Human.HEAD_POS_B) * scene.struggle.human.length_scale
+    surface_at = local_surface(scene.world)
     series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'progress', 'held')}
     next_sample = next_progress = 0.
     done = False
@@ -288,7 +324,7 @@ def run_scenario(spec, *, time_limit=None, progress=None):
             series['boat_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, boat)[:2])))
             series['human_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, human)[:2])))
             series['tilt'].append(math.degrees(math.acos(float(np.clip(data.xmat[boat][8], -1., 1.)))))
-            series['head'].append(float(head[2] - config.WaterParams.SURFACE_Z))
+            series['head'].append(float(head[2] - surface_at(head[0], head[1], float(data.time))))
             series['force'].append(float(state.get('tension', 0.)))
             series['progress'].append(float(state.get('tow_progress', 0.)))
             series['held'].append(bool(state.get('held', False)))
@@ -306,6 +342,17 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     if close is not None:
         close()   # 하나개 카메라 렌더러 정리
     return out
+
+
+def local_surface(world):
+    """(x, y, t) → 그 자리 수면 높이 [m]. 파도가 있으면 물 부품의 지금 파도로 (sim.water.water.wave_height).
+    2026-12-08 가영: 예전엔 평균 수면(SURFACE_Z) 기준이라 파도 마루가 머리를 덮어도 머리 높이가 높게 나왔다."""
+    from sim.water.water import Water, wave_height
+
+    water = next((part for part in world.parts if isinstance(part, Water)), None)
+    if water is None:
+        return lambda x, y, t: config.WaterParams.SURFACE_Z
+    return lambda x, y, t: float(wave_height(x, y, t, water.waves))   # 슬라이더처럼 나중에 바뀐 파도도 따라감
 
 
 def _linear_velocity(model, data, body):
@@ -567,9 +614,8 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     from sim.world.view_approach import decorate_goal
     from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
 
-    waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
     with person_size(spec.size):
-        mission = build_hold_mission(start=tuple(spec.start), waves=waves,
+        mission = build_hold_mission(start=tuple(spec.start), waves=empty_sea_waves(spec),
                                      hold=HoldSettings(after_grab=spec.after_grab))
     world = mission.world
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
@@ -1136,12 +1182,14 @@ class Dashboard:
         spec = result.run_spec if result is not None else DEFAULT_RUNS[0]
         if spec.map == 'test':
             spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves, wind=spec.wind,
-                           wind_dir=spec.wind_dir, size=spec.size)
+                           wind_dir=spec.wind_dir, size=spec.size, wave_height=spec.wave_height)
         spawn_player(spec)
         wait = '맵을 만드는 데 10초쯤' if spec.map == 'hanagae' else '몇 초'
         note = ''
         if spec.wind > 0:   # run_sim 은 바람을 실행 옵션으로 못 받는다 (설정 창 슬라이더로만)
             note = f' · 바람은 설정 창 슬라이더로 {spec.wind:g} m/s, 방향 {spec.wind_dir % 360:g}° 로 맞추세요'
+        if spec.wave_height > 0:   # run_sim 은 --waves(출렁임 0.2 m)만 받는다
+            note += f' · 파도는 설정 창 파도 높이 슬라이더로 {spec.wave_height:g} m 로 맞추세요'
         if spec.size != 'medium':   # run_sim 은 몸집을 고를 수 없어 보통 사람으로 열린다
             note += ' · 시연 화면은 보통 몸집으로 열립니다'
         self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림){note}")
