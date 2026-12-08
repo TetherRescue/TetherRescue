@@ -134,3 +134,61 @@ def test_dashboard_starts_on_a_map_row(result):
         assert not hasattr(dashboard, 'group')   # 묶음 고르기 없음, [시나리오 실행] = 전체 (맵 먼저)
     finally:
         root.destroy()
+
+
+def _fake(name, result='COMPLETE', steady=1., grab=10., tilt=5., **spec):
+    return rd.RunResult(spec={**rd.asdict(rd.RunSpec(name, **spec))}, result=result, steady_speed=steady,
+                        grab_time=grab, max_tilt=tilt, series={'time': [0., .1], 'human_speed': [0., steady],
+                                                               'boat_speed': [0., 1.], 'tilt': [0., tilt],
+                                                               'head': [.1, .1], 'force': [0., 50.],
+                                                               'progress': [0., .1], 'held': [False, True]})
+
+
+def test_change_knows_which_direction_is_better():
+    assert rd.change('steady_speed', 1.1, 1.0)[1] == 'better'
+    assert rd.change('grab_time', 12., 10.)[1] == 'worse'        # 늦게 잡으면 나빠짐
+    assert rd.change('max_tilt', 3., 5.)[1] == 'better'
+    assert rd.change('max_force', 80., 50.)[1] == 'same'        # 잡기 힘은 좋고 나쁨 없음
+    assert rd.change('steady_speed', None, 1.0) == (None, None)
+    assert rd.change('steady_speed', 1.0, 1.001)[1] == 'same'
+    assert rd._fmt_change('steady_speed', 1.05, 1.0) == '1.05 (+0.05 ▲)'
+    assert rd._fmt_change('steady_speed', 1.0, None) == '1.00'
+
+
+def test_baseline_matches_by_name_then_by_setup():
+    old = [_fake('예전 이름', steady=.9, map='wolmido'), _fake('빈 바다', steady=1.2)]
+    new = [_fake('월미도 만조', steady=1.0, map='wolmido'), _fake('빈 바다', result='TIMEOUT', steady=None),
+           _fake('하나개', map='hanagae')]
+    matched = rd.match_baseline(new, old)
+    assert matched[0] is old[0]          # 이름은 달라도 조건(월미도·만조·잔잔)이 같음
+    assert matched[1] is old[1]          # 같은 이름
+    assert matched[2] is None            # 예전에 없던 시나리오
+    summary = rd.compare_summary(new, old)
+    assert summary == {'matched': 2, 'faster': 1, 'slower': 0, 'result_changed': ['빈 바다']}
+
+
+def test_dashboard_shows_changes_against_a_baseline():
+    tk = pytest.importorskip('tkinter')
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        pytest.skip('화면 없음')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('창을 열 수 없음')
+    try:
+        new = [_fake('월미도', steady=1.05, map='wolmido'), _fake('빈 바다', result='TIMEOUT', steady=None)]
+        old = [_fake('월미도', steady=1.0, map='wolmido'), _fake('빈 바다')]
+        dashboard = rd.Dashboard(root, new, source='시험', baseline=old, baseline_source='이전.json')
+        root.update()
+        columns = ('name', 'map') + tuple(key for key, _ in rd.RunResult.SUMMARY)
+        first = dict(zip(columns, dashboard.table.item('0')['values']))
+        second = dict(zip(columns, dashboard.table.item('1')['values']))
+        assert first['steady_speed'] == '1.05 (+0.05 ▲)'
+        assert second['result'] == 'TIMEOUT (전 COMPLETE)'
+        assert dashboard.compare_text.get() == '비교 끄기'
+        assert '결과 바뀜: 빈 바다' in dashboard.status.get()
+        dashboard.toggle_compare()          # 비교 끄기
+        assert dashboard.table.item('0')['values'][dashboard.table['columns'].index('steady_speed')] == '1.05'
+        assert dashboard.compare_text.get() == '이전 결과와 비교'
+    finally:
+        root.destroy()

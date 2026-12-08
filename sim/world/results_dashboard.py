@@ -9,6 +9,10 @@
   python -m sim.world.results_dashboard --run --group 맵  # 묶음 고르기 (전체·빈 바다·맵)
   python -m sim.world.results_dashboard 결과.json         # 저장한 결과를 창으로 보기
   python -m sim.world.results_dashboard --play          # 기본 묶음 0번(월미도 만조) 시연, --play 3 = 하나개
+  python -m sim.world.results_dashboard --compare 이전.json  # 가장 최근 결과를 이전 결과와 비교 (창의 [이전 결과와 비교])
+
+비교(2026-12-08): 같은 이름(없으면 같은 조건)의 시나리오끼리 맞춰, 표 칸에 변화(▲ 좋아짐 ▼ 나빠짐),
+  막대에 이전 정속 견인 눈금, 시간별 그래프에 이전 기록 회색 점선을 겹친다.
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
 [▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
@@ -292,6 +296,56 @@ def latest_results_path():
     return os.path.join(RESULTS_DIR, files[-1]) if files else None
 
 
+# ── 이전 결과와 비교 (2026-12-08 가영) ───────────────────────
+# 요약값마다 어느 쪽이 나은지: +1 = 클수록 좋음, -1 = 작을수록 좋음, 0 = 좋고 나쁨 없음 (변화만 보임)
+BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 'max_tilt': -1, 'min_head': 1,
+          'max_force': 0}
+
+
+def _spec_key(spec):
+    """이름 말고 조건만으로 시나리오를 맞출 때 쓰는 열쇠 (이름이 바뀐 예전 파일용)."""
+    return tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
+                        for key, value in spec.items() if key != 'name'))
+
+
+def match_baseline(current, baseline):
+    """current 의 각 결과에 맞는 이전 결과 목록 (같은 이름 먼저, 없으면 같은 조건, 없으면 None)."""
+    by_name = {r.spec['name']: r for r in baseline}
+    by_spec = {}
+    for r in baseline:
+        by_spec.setdefault(_spec_key(r.spec), r)
+    return [by_name.get(r.spec['name']) or by_spec.get(_spec_key(r.spec)) for r in current]
+
+
+def change(key, new, old):
+    """요약값 하나의 변화: (차이, 판정). 판정 = 'better'·'worse'·'same'·None(값이 없어 비교 못 함)."""
+    if new is None or old is None or key not in BETTER:
+        return None, None
+    delta = new - old
+    if abs(delta) < 5e-3 or BETTER[key] == 0:
+        return delta, 'same'
+    return delta, 'better' if delta * BETTER[key] > 0 else 'worse'
+
+
+def compare_summary(current, baseline):
+    """비교 요약: 맞춘 시나리오 수, 정속 견인이 빨라진/느려진 수, 결과(COMPLETE 등)가 바뀐 이름 목록."""
+    matched = match_baseline(current, baseline)
+    pairs = [(r, old) for r, old in zip(current, matched) if old is not None]
+    verdicts = [change('steady_speed', r.steady_speed, old.steady_speed)[1] for r, old in pairs]
+    return {'matched': len(pairs), 'faster': verdicts.count('better'), 'slower': verdicts.count('worse'),
+            'result_changed': [r.spec['name'] for r, old in pairs if r.result != old.result]}
+
+
+def _fmt_change(key, new, old):
+    """표 칸: 값 뒤에 이전 대비 변화 (▲ 좋아짐 / ▼ 나빠짐, 좋고 나쁨 없는 값은 ±만)."""
+    text = _fmt(new)
+    delta, verdict = change(key, new, old)
+    if verdict is None or verdict == 'same' and abs(delta) < 5e-3:
+        return text
+    mark = {'better': ' ▲', 'worse': ' ▼'}.get(verdict, '')
+    return f'{text} ({delta:+.2f}{mark})'
+
+
 # ── 시연 (MuJoCo 화면) ───────────────────────────────────────
 
 def play_scenario(spec, *, speed=2., no_shadow=False):
@@ -426,7 +480,7 @@ class Dashboard:
 
     COLORS = {key: bar for key, (bar, _, _) in STATUS.items()}
 
-    def __init__(self, root, results=(), source=''):
+    def __init__(self, root, results=(), source='', baseline=(), baseline_source=''):
         import tkinter as tk
         from tkinter import ttk
         import matplotlib
@@ -444,6 +498,7 @@ class Dashboard:
         except Exception:   # 글꼴 준비가 안 돼도 창은 연다
             pass
         self.root, self.results, self.source = root, list(results), source
+        self.baseline, self.baseline_source = list(baseline), baseline_source   # 비교할 이전 결과 (없으면 빈 목록)
         self._busy = False
         self._hover = None
         t = THEME
@@ -496,6 +551,9 @@ class Dashboard:
         self.run_button.pack(side='left')
         ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='저장', command=self.save_file).pack(side='left', padx=(8, 0))
+        self.compare_text = tk.StringVar(value='')
+        self.compare_button = ttk.Button(bar, textvariable=self.compare_text, command=self.toggle_compare)
+        self.compare_button.pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
         self.progress = ttk.Progressbar(bar, style='Run.Horizontal.TProgressbar', length=220, maximum=1.)
 
@@ -505,12 +563,12 @@ class Dashboard:
         columns = ('name', 'map') + tuple(key for key, _ in RunResult.SUMMARY)
         self.table = ttk.Treeview(card, columns=columns, show='headings', height=7, selectmode='browse')
         self.table.heading('name', text='  시나리오', anchor='w')
-        self.table.column('name', width=200, anchor='w')
+        self.table.column('name', width=190, anchor='w')
         self.table.heading('map', text='맵')
-        self.table.column('map', width=70, anchor='center')
+        self.table.column('map', width=64, anchor='center')
         for key, label in RunResult.SUMMARY:
             self.table.heading(key, text=label)
-            self.table.column(key, width=112, anchor='center')
+            self.table.column(key, width=124, anchor='center')   # 비교 중 '1.03 (+0.05 ▲)' 가 들어가게
         self.table.tag_configure('stripe', background=t['stripe'])
         for result, (_, ink, _) in STATUS.items():
             self.table.tag_configure(result, foreground=ink)
@@ -581,11 +639,33 @@ class Dashboard:
         self.results, self.source = list(results), source
         self.refresh()
 
+    def set_baseline(self, baseline, source=''):
+        """비교할 이전 결과를 정한다 (빈 목록이면 비교 끔)."""
+        self.baseline, self.baseline_source = list(baseline), source if baseline else ''
+        self.refresh()
+
+    def previous(self, result):
+        """result 와 맞는 이전 결과 (비교 중이 아니거나 없으면 None)."""
+        if not self.baseline or result is None:
+            return None
+        index = next((i for i, r in enumerate(self.results) if r is result), None)
+        return None if index is None else self._matched[index]
+
+    def _cell(self, result, key):
+        old = self.previous(result)
+        if key == 'result':
+            if old is None or old.result == result.result:
+                return result.result
+            return f'{result.result} (전 {old.result})'
+        return _fmt_change(key, getattr(result, key), None if old is None else getattr(old, key))
+
     def refresh(self):
+        self._matched = match_baseline(self.results, self.baseline) if self.baseline else []
+        self.compare_text.set('비교 끄기' if self.baseline else '이전 결과와 비교')
         self.table.delete(*self.table.get_children())
         for index, result in enumerate(self.results):
             values = ((result.spec['name'], MAPS.get(result.spec.get('map', 'test'), '-'))
-                      + tuple(_fmt(getattr(result, key)) for key, _ in RunResult.SUMMARY))
+                      + tuple(self._cell(result, key) for key, _ in RunResult.SUMMARY))
             tags = (result.result,) + (('stripe',) if index % 2 else ())
             self.table.insert('', 'end', iid=str(index), values=values, tags=tags)
         if self.results:
@@ -595,9 +675,22 @@ class Dashboard:
             self.table.see(str(first))
         self._update_kpis()
         source = os.path.basename(self.source) if self.source else ''
-        self.source_text.set(f'결과 파일 {source}' if source else '')
-        self.status.set(f'{len(self.results)}개 시나리오 · 표에서 고르면 아래 그래프가 바뀜 · 그래프에 마우스를 올리면 그 시각 값'
-                        if self.results else '결과 없음 — [시나리오 실행] 또는 [결과 열기]')
+        text = f'결과 파일 {source}' if source else ''
+        if self.baseline:
+            text += f'   ·   비교 {os.path.basename(self.baseline_source) or "이전 결과"}'
+        self.source_text.set(text)
+        if not self.results:
+            self.status.set('결과 없음 — [시나리오 실행] 또는 [결과 열기]')
+        elif self.baseline:
+            summary = compare_summary(self.results, self.baseline)
+            changed = summary['result_changed']
+            self.status.set(f"이전 결과와 비교: {summary['matched']}/{len(self.results)}개 시나리오 맞춤 · "
+                            f"정속 견인 빨라짐 {summary['faster']} · 느려짐 {summary['slower']}"
+                            + (f" · 결과 바뀜: {', '.join(changed)}" if changed else ' · 결과 바뀐 것 없음')
+                            + '   (▲ 좋아짐 ▼ 나빠짐, 그래프 회색 = 이전)')
+        else:
+            self.status.set(f'{len(self.results)}개 시나리오 · 표에서 고르면 아래 그래프가 바뀜 · '
+                            '그래프에 마우스를 올리면 그 시각 값')
         self.draw_selected()
 
     def _update_kpis(self):
@@ -681,7 +774,16 @@ class Dashboard:
             if r is chosen:
                 tick.set_fontweight('bold')
         ax.axvline(TOW_SPEED, color=THEME['text2'], linestyle=(0, (4, 3)), linewidth=1, zorder=1)
-        ax.set_xlim(0, max(max(speeds), TOW_SPEED) * 1.45 + .05)
+        olds = [getattr(self.previous(r), 'steady_speed', None) for r in runs]
+        if self.baseline:   # 이전 정속 견인 = 흰 세로 눈금 (막대 끝과 비교)
+            marks = [(old, y) for y, old in enumerate(olds) if old is not None]
+            if marks:
+                ax.scatter([m[0] for m in marks], [m[1] for m in marks], marker='|', s=260, linewidths=2.2,
+                           color=THEME['text'], zorder=4, label='이전')
+                legend = ax.legend(loc='lower right', fontsize=8, frameon=False, handlelength=1)
+                for text in legend.get_texts():
+                    text.set_color(THEME['text2'])
+        ax.set_xlim(0, max(max(speeds), max((o for o in olds if o is not None), default=0.), TOW_SPEED) * 1.45 + .05)
         ax.tick_params(axis='y', labelsize=9)
 
     SERIES = (('human_speed', '사람', 'm/s'), ('boat_speed', '배', 'm/s'), ('tilt', '기울기', '°'),
@@ -697,11 +799,18 @@ class Dashboard:
         lines = ((speed, s['human_speed'], THEME['series1'], '사람'), (speed, s['boat_speed'], THEME['series2'], '배'),
                  (tilt, s['tilt'], THEME['series1'], None), (head, s['head'], THEME['series1'], None),
                  (force, s['force'], THEME['series1'], None))
+        old = self.previous(result)
+        if old is not None and old.series.get('time'):   # 이전 기록을 회색 선으로 먼저 (아래에 깔림)
+            o = old.series
+            for ax, key, name in ((speed, 'human_speed', '이전 사람'), (tilt, 'tilt', None), (head, 'head', None),
+                                  (force, 'force', None)):
+                ax.plot(o['time'], o[key], color=THEME['text2'], linewidth=1.1, alpha=.7, label=name,
+                        linestyle=(0, (3, 2)))
         for ax, values, color, name in lines:
             ax.plot(t, values, color=color, linewidth=1.6, label=name, solid_capstyle='round')
         for ax, values in ((tilt, s['tilt']), (force, s['force'])):   # 크기 값은 아래를 옅게 채움
             ax.fill_between(t, values, 0, color=THEME['series1'], alpha=.12, linewidth=0)
-        legend = speed.legend(loc='upper right', fontsize=8, ncol=2, frameon=False, handlelength=1.4)
+        legend = speed.legend(loc='upper right', fontsize=8, ncol=3, frameon=False, handlelength=1.4)
         for text in legend.get_texts():
             text.set_color(THEME['text'])
         head.axhline(0, color=THEME['text2'], linewidth=.8, linestyle=(0, (2, 2)))
@@ -819,6 +928,19 @@ class Dashboard:
         if self.results:
             self.status.set(f'저장함: {save_results(self.results)}')
 
+    def toggle_compare(self):
+        """[이전 결과와 비교]: 결과 파일을 골라 지금 결과와 비교 / 비교 중이면 [비교 끄기]."""
+        if self.baseline:
+            self.set_baseline([])
+            return
+        from tkinter import filedialog
+
+        path = filedialog.askopenfilename(title='비교할 이전 결과',
+                                          initialdir=RESULTS_DIR if os.path.isdir(RESULTS_DIR) else '.',
+                                          filetypes=[('결과 JSON', '*.json')])
+        if path:
+            self.set_baseline(load_results(path), source=path)
+
 
 def main(argv=None):
     import argparse
@@ -829,6 +951,7 @@ def main(argv=None):
     parser.add_argument('--group', choices=tuple(GROUPS), default='전체', help='--run 으로 돌릴 묶음')
     parser.add_argument('--play', type=int, nargs='?', const=0, metavar='N',
                         help='기본 묶음 N번 시나리오 시연 (N 생략 = 0번 월미도 만조, 맵이 먼저)')
+    parser.add_argument('--compare', metavar='이전.json', help='이 결과 파일과 비교해서 창을 연다')
     parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
     parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
@@ -858,8 +981,9 @@ def main(argv=None):
 
     path = args.path or latest_results_path()
     results = load_results(path) if path else []
+    baseline = load_results(args.compare) if args.compare else []
     root = tk.Tk()
-    Dashboard(root, results, source=path or '')
+    Dashboard(root, results, source=path or '', baseline=baseline, baseline_source=args.compare or '')
     root.mainloop()
 
 
