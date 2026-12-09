@@ -413,7 +413,8 @@ def _draw_wake(session, viewer, water, robot):
 def _draw_wind(session, viewer):
     wind = getattr(session, 'wind', None)
     if wind is not None:
-        wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat)
+        wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,
+                  float(viewer.cam.distance))
 
 
 def _apply_weather(session, name):

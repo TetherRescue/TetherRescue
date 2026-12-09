@@ -9,7 +9,7 @@
 
 화면 (뷰어 user_scn 에만 — 배 카메라 영상에는 들어가지 않는다):
   배 위 깃발 : 바람 쪽으로 날리고, 약하면 처지며, 셀수록 빨리 펄럭인다.
-  바람 줄    : 화면 가운데 둘레 공중을 바람 속도로 흘러가는 흰 줄. 셀수록 많고 길다.
+  바람 줄    : 맵 전체 공중을 바람 속도로 흘러가는 가는 흰 줄. 셀수록 많고 길다.
   화살표     : 배 위에 바람이 불어 가는 쪽, 길이는 세기에 비례.
 """
 import math
@@ -34,11 +34,16 @@ WINDAGE = {
 GUST = .15
 GUST_TURN = math.radians(6)
 # 바람 줄 (화면)
-STREAK_BOX = 60.0          # 화면 가운데 둘레 이 넓이 [m] 안을 흘러가고, 넘어가면 반대편에서 다시 들어온다
-STREAK_HEIGHT = (.3, 6.0)  # 수면 위 높이 범위 [m]
-STREAK_PER_MS = 12         # 풍속 1 m/s 마다 줄 수
-STREAK_MAX = 240
-STREAK_SECONDS = .25       # 줄 길이 = 풍속 × 이 시간
+# 바람 줄은 맵 전체에 깔린 무늬다: 한 변 STREAK_BOX 인 칸 무늬가 월드에 고정돼 맵 전체에 반복되고, 바람 속도로 흘러간다.
+#   카메라가 멀어지면 칸을 2배씩 키워(줄도 길고 높게) 보이는 화면 전체를 덮는다 (2026-12-08 "맵 전체에 불었으면").
+STREAK_BOX = 64.0          # 가까이서 본 칸 한 변 [m]
+STREAK_BOX_MAX = 1024.0
+STREAK_VIEW = 2.5          # 칸 한 변 ≥ 카메라 거리 × 이 값
+STREAK_HEIGHT = (.3, 6.0)  # 수면 위 높이 범위 [m] (가까이서 본 칸 기준)
+STREAK_PER_MS = 12         # 풍속 1 m/s 마다 줄 수 (가까이서 본 칸 기준, 칸이 커지면 한 변에 비례해 늘린다)
+STREAK_MAX = 900
+STREAK_SECONDS = .25       # 줄 길이 = 풍속 × 이 시간 (가까이서 본 칸 기준)
+STREAK_WIDTH = 1.0         # 줄 굵기 [화소] (2026-12-08: 2 는 너무 굵었다)
 # 깃발 (화면)
 POLE_HEIGHT = 1.2          # 배 위 깃대 높이 [m]
 FLAG_LENGTH = .45
@@ -139,14 +144,15 @@ class Wind:
         speed, angle = self.now(t)
         return f'wind {speed:4.1f}m/s -> {math.degrees(angle) % 360:3.0f}deg'
 
-    def draw(self, scene, model, data, center):
-        """깃발·화살표(배 위)와 바람 줄(center 둘레)을 뷰어 장면에 더한다. 장면이 차면 남는 것은 그리지 않는다."""
+    def draw(self, scene, model, data, center, distance=0.0):
+        """깃발·화살표(배 위)와 바람 줄을 뷰어 장면에 더한다. center·distance = 카메라가 보는 점·거리 (바람 줄이
+        그 둘레 화면을 덮게). 장면이 차면 남는 것은 그리지 않는다."""
         t = float(data.time)
         speed, angle = self.now(t)
         if self.boat_id is not None:
             self._draw_flag(scene, data, t, speed, angle)
         if speed > .3:
-            self._draw_streaks(scene, center, t, speed, angle)
+            self._draw_streaks(scene, center, t, speed, angle, distance)
 
     def _geom(self, scene, kind, rgba):
         import mujoco
@@ -209,31 +215,43 @@ class Wind:
             # 바람 화살표: 깃대 꼭대기 위에서 불어 가는 쪽으로, 길이 = 0.1 m × 풍속
             start = top + np.array([0., 0., .35])
             end = start + np.array([*(min(.1 * speed, 2.) * downwind), 0.])
-            self._connector(scene, mujoco.mjtGeom.mjGEOM_ARROW, .04, start, end, (.3, .75, 1., .9))
+            self._connector(scene, mujoco.mjtGeom.mjGEOM_ARROW, .025, start, end, (.3, .75, 1., .9))
 
-    def streak_segments(self, center, t, speed, angle):
-        """바람 줄 (시작, 끝) 목록 [월드]. 상자 안을 바람 속도로 흘러가며 넘어가면 반대편으로 돌아온다."""
-        count = min(STREAK_MAX, int(STREAK_PER_MS * speed))
+    @staticmethod
+    def streak_box(distance):
+        """카메라 거리에 맞는 칸 한 변 [m] (2배씩만 바뀌어 줌할 때 무늬가 자꾸 바뀌지 않게)."""
+        box = STREAK_BOX
+        while box < STREAK_VIEW * distance and box < STREAK_BOX_MAX:
+            box *= 2
+        return box
+
+    def streak_segments(self, center, t, speed, angle, distance=0.0):
+        """바람 줄 (시작, 끝) 목록 [월드]. 월드에 고정된 칸 무늬가 바람 속도로 흘러가고, center 둘레 한 칸만 그린다."""
+        box = self.streak_box(distance)
+        grow = box / STREAK_BOX
+        count = min(STREAK_MAX, int(STREAK_PER_MS * speed * grow))
         if count <= 0:
             return []
         downwind = direction_vector(angle)
-        travel = speed * t * downwind / STREAK_BOX
-        low, high = STREAK_HEIGHT
+        travel = speed * t * downwind
+        low, high = STREAK_HEIGHT[0], STREAK_HEIGHT[1] * math.sqrt(grow)
+        length = speed * STREAK_SECONDS * math.sqrt(grow)
         out = []
         for (fx, fy, fz), scale in zip(self._streaks[:count], self._streak_scale[:count]):
-            x = ((fx + travel[0]) % 1.0 - .5) * STREAK_BOX + center[0]
-            y = ((fy + travel[1]) % 1.0 - .5) * STREAK_BOX + center[1]
+            # 월드 자리 = 무늬 자리 + 흘러간 거리를 center 에서 반 칸 안으로 접는다 (카메라를 옮겨도 줄은 제자리)
+            x = (fx * box + travel[0] - center[0] + box / 2) % box - box / 2 + center[0]
+            y = (fy * box + travel[1] - center[1] + box / 2) % box - box / 2 + center[1]
             z = config.WaterParams.SURFACE_Z + low + fz * (high - low)
-            tail = np.array([*(-speed * STREAK_SECONDS * scale * downwind), 0.0])
+            tail = np.array([*(-length * scale * downwind), 0.0])
             start = np.array([x, y, z])
             out.append((start + tail, start))
         return out
 
-    def _draw_streaks(self, scene, center, t, speed, angle):
+    def _draw_streaks(self, scene, center, t, speed, angle, distance):
         import mujoco
 
-        alpha = min(.25 + .03 * speed, .7)
-        for start, end in self.streak_segments(center, t, speed, angle):
+        alpha = min(.25 + .03 * speed, .6)
+        for start, end in self.streak_segments(center, t, speed, angle, distance):
             if scene.ngeom >= scene.maxgeom:
                 return
-            self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, 2.0, start, end, (1., 1., 1., alpha))
+            self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, STREAK_WIDTH, start, end, (1., 1., 1., alpha))

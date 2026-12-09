@@ -89,3 +89,12 @@ def test_streaks_grow_with_speed_and_respect_scene_size():
     scene = mujoco.MjvScene(world.model, 50)
     wind.draw(scene, world.model, world.data, np.zeros(3))
     assert scene.ngeom == 50
+
+
+def test_streaks_cover_the_view_and_stay_put_when_the_camera_moves():
+    """2026-12-08: 바람 줄은 맵 전체 무늬 — 멀리서 보면 칸이 커지고, 카메라를 옮겨도 같은 줄은 제자리."""
+    assert Wind.streak_box(0.) == 64. and Wind.streak_box(150.) >= 2.5 * 150.
+    wind = Wind()
+    here = {tuple(np.round(end, 6)) for _, end in wind.streak_segments(np.zeros(3), 3., 10., .4)}
+    moved = {tuple(np.round(end, 6)) for _, end in wind.streak_segments(np.array([10., 5., 0.]), 3., 10., .4)}
+    assert len(here & moved) > .5 * len(here)
