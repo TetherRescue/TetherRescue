@@ -137,9 +137,10 @@ class Human:
             raise ValueError("Human.MASS_FRACTIONS는 합이 1인 양수 6개여야 합니다.")
         arm_split = self._segment_fractions("ARM_SEGMENT_FRACTIONS")
         leg_split = self._segment_fractions("LEG_SEGMENT_FRACTIONS")
-        skin = [0.72, 0.48, 0.32, 1]
-        shirt = [0.12, 0.39, 0.52, 1]
-        trousers = [0.10, 0.14, 0.20, 1]
+        # 2026-12-05 색: 윗옷이 바닷물과 같은 청록색이라 영상에서 안 보였다 → 노란 윗옷, 피부는 조금 밝게 (표시 전용, 물리 그대로)
+        skin = [0.78, 0.55, 0.40, 1]
+        shirt = [0.95, 0.74, 0.12, 1]
+        trousers = [0.10, 0.14, 0.26, 1]
         shoes = [0.055, 0.065, 0.075, 1]
         prefix = names.HUMAN_DETAIL_PREFIX
         # s: 길이 비율(위치·머리·손발·얼굴), g: 몸통·팔다리 굵기 비율. medium은 둘 다 1.
@@ -256,7 +257,7 @@ class Human:
                                              forcerange=[-22., 22.] if label == 'wrist' else [-40., 40.])
                 actuator.gainprm[0] = 110.
                 actuator.biasprm[:3] = [0., -110., -20.]
-        skin, shirt = [.72, .48, .32, 1], [.12, .39, .52, 1]
+        skin, shirt = [.78, .55, .40, 1], [.95, .74, .12, 1]
         prefix = names.HUMAN_DETAIL_PREFIX
         s, g = self.length_scale, self.girth_scale
         upper.add_geom(name=arm_name, type=mujoco.mjtGeom.mjGEOM_CAPSULE,

@@ -101,7 +101,7 @@ class Struggle:
     ARM_REST = dict(lift=.05, swing=.35, bend=.35)
     LIMBS = ('arm_l', 'arm_r', 'forearm_l', 'forearm_r', 'hand_l', 'hand_r',
              'leg_l', 'leg_r', 'shin_l', 'shin_r', 'foot_l', 'foot_r')
-    SKIN, SHIRT, TROUSERS, SHOES = (.72, .48, .32, 1), (.12, .39, .52, 1), (.10, .14, .20, 1), (.055, .065, .075, 1)
+    SKIN, SHIRT, TROUSERS, SHOES = (.78, .55, .40, 1), (.95, .74, .12, 1), (.10, .14, .26, 1), (.055, .065, .075, 1)   # human.py 와 같은 색
 
     # 잡은 뒤 자세 (2026-12-07 가영: 동경 hold_mission 이 pose_schedule 을 덮어쓰던 것을 여기 선택지로 옮김)
     #   'stand'    선 자세 유지 토크·선헤엄 받침 그대로 끌려간다 (2026-12-04 태수 no_tube 구조)
@@ -735,6 +735,18 @@ class Struggle:
         k = self.intensity(data)
         self.sync_keypoints(model, data)   # 뷰어에서 사이트 그룹 5를 켜면 17점이 팔다리를 따라 보인다
         self.sync_skin(data)               # 팔다리는 MakeHuman skin 이 그린다 (2026-12-07)
+        if k > 0:   # 몸 둘레에 퍼지는 물결 (표시만): 허우적댈 때 수면에 번지는 하얀 원 두 개
+            surface = config.WaterParams.SURFACE_Z
+            center = data.xpos[self.human.body_id]
+            for offset in (0., .5):
+                phase = (data.time * .9 + offset) % 1.
+                if scene.ngeom >= scene.maxgeom:
+                    return
+                geom = scene.geoms[scene.ngeom]
+                mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([.3 + .65 * phase, .004, 0.]),
+                                    np.array([center[0], center[1], surface + .006]), np.eye(3).ravel(),
+                                    np.array([.92, .96, 1., .32 * (1. - phase) * min(k, 1.)], dtype=np.float32))
+                scene.ngeom += 1
         for center, radius in self.splash_drops(data, k):
             if scene.ngeom >= scene.maxgeom:
                 return
