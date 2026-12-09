@@ -468,6 +468,47 @@ class Thruster:
     #   로봇은 수면 함수가 있을 때(build_world 가 Water 와 자동 연결) "흡입구가 수면 위면 추력 0" (켜고 끄기만) 으로 처리.
     #   이유: 물 밖에서도 추력이 걸리면 짧은 파도에서 공중에서 밀리다 뒤집히는 가짜 결과가 나옴 (2026-11-13 검증)
     FULL_THRUST_DEPTH = None
+    # 무엇: 워터젯 추력이 바뀌는 시간 [s] (2026-12-09 동경, 계산값). 실제 추력은 바로 바뀌지 않고 1차 지연으로 따라간다.
+    #   JET_SPOOL_TIME  명령이 바뀔 때 = 임펠러·모터 회전 관성 + 관 속 물기둥을 가속하는 시간
+    #   JET_DRAIN_TIME  흡입구가 수면 위로 나왔을 때 빨려 든 공기가 임펠러에 닿을 때까지의 시간. 공기가 닿으면 펌프 압력이
+    #                   무너져 추력이 빠진다 (관 속 물이 다 빠질 때까지 기다리지 않음)
+    #   JET_PRIME_TIME  다시 잠겼을 때 관 속 공기를 밀어내고(물 다시 채움) 물기둥이 다시 빨라지는 시간
+    # 사용: 로봇 add_forces (Robot.actual_thrusts)
+    # 이유: 전에는 흡입구 한 점이 물 밖이면 그 스텝에 0, 들어가면 바로 100 % (켜고 끄기)였다. _jet_time_constants 주석의 어림.
+    #   임펠러는 공기 중에 헛돌아도 회전이 유지된다고 보고(ESC 가 과회전만 막음) 다시 잠길 때는 공기 빼기 + 물기둥 가속만 센다.
+    #   크기는 U-Safe 급 소형 워터젯 가정 [가정값 — 실제 부품이 정해지면 JET_* 치수를 바꿀 것]
+    JET_NOZZLE_DIAMETER = 0.040   # 노즐 지름 [m]
+    JET_DUCT_DIAMETER = 0.056     # 흡입관·펌프 지름 [m]
+    JET_DUCT_LENGTH = 0.40        # 흡입구 → 노즐 관 길이 [m]
+    # 흡입구 → 임펠러 길이 [m]. 2026-12-09: 처음엔 빠짐 시간을 관 전체(0.40 m) 물이 빠지는 시간(0.10 s)으로 잡았더니
+    #   빈 바다 파도 0.5 m(주기 2.8 s)에서 물 밖 추력이 배를 들어 견인 중 기울기 20~37° → 60~80° (0.04 s 면 20° 대)
+    JET_INTAKE_TO_IMPELLER = 0.15
+    JET_IMPELLER_DIAMETER = 0.052
+    JET_ROTOR_INERTIA = 0.5 * 0.040 * (0.052 / 2) ** 2 + 0.5 * 0.120 * 0.018 ** 2   # 임펠러 40 g + 모터 회전자 120 g [kg·m²]
+    JET_TIP_SPEED_RATIO = 1.8     # 임펠러 날개 끝 속도 ÷ 분사 속도
+    JET_EFFICIENCY = 0.6          # 축 동력 → 분사 동력
+
+
+def _jet_time_constants():
+    """워터젯 추력 시간 상수 (spool, drain, prime) [s]. 최대 전진 추력(제자리, 들어오는 물 속도 0) 기준 어림.
+
+    분사 속도 v_j = √(T / ρA_n), 유량 ṁ = ρA_n·v_j, 관 속 속도 v_d = ṁ / ρA_d.
+    회전: 축 동력 P = T·v_j / 2 / 효율, 회전 속도 ω = 날개 끝 속도 / 반지름, 토크 Q = P / ω → τ_rot = J·ω / Q.
+    물기둥: 질량 m = ρA_d·L 을 v_d 까지 추력 크기의 힘으로 민다고 보면 τ_col = m·v_d / T.
+    빠짐: 공기가 흡입구에서 임펠러까지 v_d 로 가는 시간. 다시 채움: 관 부피 ÷ 체적 유량 (= L / v_d) + τ_col.
+    기본 치수에서 대략 spool 0.07, drain 0.04, prime 0.15 s.
+    """
+    t = Thruster
+    rho = Physics.RHO_WATER
+    nozzle = math.pi * t.JET_NOZZLE_DIAMETER ** 2 / 4
+    duct = math.pi * t.JET_DUCT_DIAMETER ** 2 / 4
+    v_jet = math.sqrt(t.MAX_FORWARD / (rho * nozzle))
+    v_duct = rho * nozzle * v_jet / (rho * duct)
+    omega = t.JET_TIP_SPEED_RATIO * v_jet / (t.JET_IMPELLER_DIAMETER / 2)
+    torque = t.MAX_FORWARD * v_jet / 2 / t.JET_EFFICIENCY / omega
+    tau_rot = t.JET_ROTOR_INERTIA * omega / torque
+    tau_col = rho * duct * t.JET_DUCT_LENGTH * v_duct / t.MAX_FORWARD
+    return tau_rot + tau_col, t.JET_INTAKE_TO_IMPELLER / v_duct, t.JET_DUCT_LENGTH / v_duct + tau_col
 
 
 # ─────────────────────────────────────────────────────────────

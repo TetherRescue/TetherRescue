@@ -442,3 +442,58 @@ def test_robot_builds_grip_site():
     site = world.model.site(config.Names.BOAT_GRIP_SITE)
     assert world.model.body(int(site.bodyid[0])).name == config.Names.BOAT_BODY
     np.testing.assert_allclose(site.pos, config.Hull.GRIP_POINT_B)
+
+
+# ── 워터젯 추력 지연 (2026-12-09) ─────────────────────────────
+class _Clock:
+    def __init__(self):
+        self.time = 0.0
+
+
+def _run_jets(robot, clock, seconds, thrusts, wet, dt=.002):
+    out = None
+    for _ in range(int(round(seconds / dt))):
+        clock.time += dt
+        out = robot.actual_thrusts(clock, thrusts, wet)
+    return out
+
+
+def test_jet_time_constants_are_short_physical_lags():
+    from sim.robot import robot as robot_mod
+    assert .03 < robot_mod.JET_SPOOL_TIME < .2
+    assert .02 < robot_mod.JET_DRAIN_TIME < .1
+    assert robot_mod.JET_PRIME_TIME > robot_mod.JET_DRAIN_TIME
+
+
+def test_jet_thrust_first_step_has_no_lag():
+    from sim.robot.robot import Robot
+    robot, clock = Robot(), _Clock()
+    assert np.allclose(robot.actual_thrusts(clock, (78., 78.), (True, False)), (78., 0.))
+
+
+def test_jet_thrust_drains_gradually_when_intake_leaves_water():
+    from sim.robot.robot import Robot, JET_DRAIN_TIME, JET_SPOOL_TIME
+    robot, clock = Robot(), _Clock()
+    _run_jets(robot, clock, 1., (78., 78.), (True, True))
+    early = _run_jets(robot, clock, .004, (78., 78.), (False, True))
+    assert early[0] > 60.                      # 물 밖에 나온 순간 바로 0 이 아니다 (공기가 임펠러에 닿기 전)
+    later = _run_jets(robot, clock, 5 * (JET_DRAIN_TIME + JET_SPOOL_TIME), (78., 78.), (False, True))
+    assert later[0] < 5. and abs(later[1] - 78.) < 1e-6
+
+
+def test_jet_thrust_recovers_gradually_when_intake_returns():
+    from sim.robot.robot import Robot, JET_PRIME_TIME
+    robot, clock = Robot(), _Clock()
+    _run_jets(robot, clock, 1., (78., 78.), (False, False))
+    early = _run_jets(robot, clock, .02, (78., 78.), (True, True))
+    assert early[0] < 20.                      # 관에 물이 다시 차는 동안 추력이 늦게 돌아온다
+    later = _run_jets(robot, clock, 8 * JET_PRIME_TIME, (78., 78.), (True, True))
+    assert later[0] > 75.
+
+
+def test_jet_thrust_restarts_without_lag_after_time_jump_back():
+    from sim.robot.robot import Robot
+    robot, clock = Robot(), _Clock()
+    _run_jets(robot, clock, 1., (78., 78.), (False, False))
+    clock.time = 0.0                           # 리셋
+    assert np.allclose(robot.actual_thrusts(clock, (78., -31.2), (True, True)), (78., -31.2))
