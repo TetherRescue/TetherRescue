@@ -9,14 +9,26 @@
   python -m sim.world.results_dashboard --run --group 맵  # 묶음 고르기 (전체·빈 바다·맵)
   python -m sim.world.results_dashboard 결과.json         # 저장한 결과를 창으로 보기
   python -m sim.world.results_dashboard --play          # 기본 묶음 0번(월미도 만조) 시연, --play 3 = 하나개
+  python -m sim.world.results_dashboard --compare 이전.json  # 가장 최근 결과를 이전 결과와 비교 (창의 [이전 결과와 비교])
+
+비교(2026-12-08): 같은 이름(없으면 같은 조건)의 시나리오끼리 맞춰, 표 칸에 변화(▲ 좋아짐 ▼ 나빠짐),
+  막대에 이전 정속 견인 눈금, 시간별 그래프에 이전 기록 회색 점선을 겹친다.
+바람(2026-12-08): '바람' 묶음 = 빈 바다 맞바람 5·10·15 m/s, 옆바람·뒷바람 10 m/s, 월미도 맞바람 10 m/s (태수 sim.water.wind).
+  python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
+몸집(2026-12-08): '몸집' 묶음 = 빈 바다·월미도의 작은 사람(152.5 cm)·큰 사람(187 cm). --run --group 몸집
+파도(2026-12-08): '파도' 묶음 = 빈 바다 0.1·0.15·0.2·0.5 m, 큰 사람 0.15 m, 월미도 0.3·0.5 m (맵 '파도 높이' 슬라이더와 같은 뜻).
+내보내기(2026-12-08): 창의 [내보내기] 또는 --export 폴더 → 대시보드-날짜-시각/ 에 요약.csv (엑셀용, 비교 중이면 이전 값 칸),
+  시나리오별 그래프 PNG (화면과 같은 모습), 시간별/ 시나리오별 CSV.
+  python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
 
 창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
-[▶ 시연 보기] = 표에서 고른 시나리오의 맵 화면을 바로 연다: 팀 메인 실행 화면(python -m sim.run_sim --map ...)을
-  같은 맵·파도·물때로 (빈 바다 줄은 월미도). 빈 바다 재생 화면(play_scenario)은 --play-spec 으로만 남겨 둔다.
+[▶ 시연 보기] 버튼은 2026-12-08 가영 결정으로 뺐다: 대시보드는 맵 창 옆 GUI 창(python -m sim.world.live_panel)에서
+  열고, 시연은 그 맵 창에서 본다. 창 없이 시연만 보려면 --play (빈 바다 재생 화면은 --play-spec).
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
 (사람·배 속도 / 배 기울기 / 머리 높이 / 잡기 힘, 잡은 시각 세로선). 결과 파일은 results/ (git 에 안 올림).
 """
 
+import contextlib
 from dataclasses import asdict, dataclass, field
 import json
 import math
@@ -35,6 +47,7 @@ MAP_TIME_LIMIT = 400.  # 맵 시나리오 최대 시뮬 시간 [s] (run_sim --he
 MAPS = {'test': '빈 바다', 'wolmido': '월미도', 'hanagae': '하나개'}
 WAVES = {'calm': 'WAVES_CALM', 'on': 'WAVES_DEFAULT'}   # 빈 바다: 이름 → config.WaterParams 값 이름
 HANAGAE_VICTIM_RANGE = 200.   # 하나개 해안–익수자 거리 [m] (run_sim 기본과 같음)
+WAVE_HEIGHT_MAX = 1.5         # 파도 높이 상한 [m] (run_sim.WAVE_HEIGHT_MAX 슬라이더 최대와 같음; 시험이 맞는지 확인)
 
 
 @dataclass(frozen=True)
@@ -43,7 +56,15 @@ class RunSpec:
     map: MAPS 중 하나. waves: 'calm' 잔잔 / 'on' 출렁임 (빈 바다 WAVES_DEFAULT, 맵은 run_sim '출렁임' 높이).
     빈 바다만: start = 배 출발 위치 [m] (사람은 원점), after_grab = 잡은 뒤 자세 (AFTER_GRAB, 기본 prone = 배를 보며
     끌려감, hold_mission.HoldSettings 기본과 같음). 맵은 늘 HoldSettings 기본 자세.
-    월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만)."""
+    월미도만: tide = 'high'·'low', weather = 'clear'·'rain'·'fog' (날씨는 화면만).
+    바람 (2026-12-08): wind = 평균 풍속 [m/s] (0 = 없음, sim.water.wind.SPEED_MAX 까지), wind_dir = 불어 가는 방향
+    [°, 월드 x 축에서 반시계]. 모든 장면이 +x(해안 쪽)로 견인하므로 180° = 맞바람, 0° = 뒷바람, 90° = 옆바람.
+    태수 sim.water.wind.Wind 를 그대로 붙인다 (돌풍 켬, 맵 설정 창 바람 슬라이더와 같은 힘).
+    몸집 (2026-12-08): size = config.Human.SIZES 중 하나 (small 152.5 cm·51.3 kg / medium / large 187 cm·110.7 kg).
+    사람은 victim.make_victim → Human() 이 config.Human.SIZE 를 쓰므로 장면을 짓는 동안만 그 값을 바꾼다 (person_size).
+    파도 높이 (2026-12-08): wave_height = 가장 큰 물결의 높이 [m] (0 = waves 값을 따름). 맵 설정 창 '파도 높이'
+    슬라이더와 같은 뜻이다. 맵은 run_sim._apply_wave_height 를 그대로 부르고, 빈 바다는 WAVES_THREE(너울·풍랑·잔물결,
+    미현)를 그 높이로 키운다. 하나개는 슬라이더 값이 유의파고라 뜻이 달라 이 묶음에 넣지 않는다."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -54,8 +75,20 @@ class RunSpec:
     map: str = 'test'
     tide: str = 'high'
     weather: str = 'clear'
+    wind: float = 0.
+    wind_dir: float = 180.
+    size: str = 'medium'
+    wave_height: float = 0.
 
     def __post_init__(self):
+        from sim.water.wind import SPEED_MAX
+
+        if not (math.isfinite(self.wave_height) and 0. <= self.wave_height <= WAVE_HEIGHT_MAX):
+            raise ValueError(f'wave_height 는 0~{WAVE_HEIGHT_MAX:g} m')
+        if self.size not in config.Human.SIZES:
+            raise ValueError(f'size 는 {tuple(config.Human.SIZES)} 중 하나 (지금 {self.size!r})')
+        if not (math.isfinite(self.wind) and 0. <= self.wind <= SPEED_MAX and math.isfinite(self.wind_dir)):
+            raise ValueError(f'wind 는 0~{SPEED_MAX:g} m/s, wind_dir 는 유한한 각도 [°]')
         if self.map not in MAPS:
             raise ValueError(f'map 은 {tuple(MAPS)} 중 하나 (지금 {self.map!r})')
         if self.waves not in WAVES:
@@ -75,12 +108,51 @@ class RunSpec:
 
     def describe(self):
         """표·시연 화면에 쓰는 짧은 설명."""
-        parts = [MAPS[self.map], '파도' if self.waves == 'on' else '잔잔']
+        sea = f'파도 {self.wave_height:g} m' if self.wave_height > 0 else ('파도' if self.waves == 'on' else '잔잔')
+        parts = [MAPS[self.map], sea]
         if self.map == 'test':
             parts += [f'출발 ({self.start[0]:g}, {self.start[1]:g})', self.after_grab]
         if self.map == 'wolmido':
             parts.append('간조' if self.tide == 'low' else '만조')
+        if self.wind > 0:
+            parts.append(f'바람 {self.wind:g} m/s {wind_name(self.wind_dir)}')
+        if self.size != 'medium':
+            parts.append(SIZE_NAMES[self.size])
         return ' · '.join(parts)
+
+
+SIZE_NAMES = {'small': '작은 사람 (152.5 cm·51.3 kg)', 'medium': '보통 사람', 'large': '큰 사람 (187 cm·110.7 kg)'}
+
+
+def empty_sea_waves(spec):
+    """빈 바다 파도 목록. wave_height 를 주면 WAVES_THREE 를 가장 큰 물결이 그 높이가 되게 키운다
+    (run_sim._scale_part_waves 가 슬라이더로 하는 것과 같은 계산)."""
+    if spec.wave_height <= 0:
+        return tuple(getattr(config.WaterParams, WAVES[spec.waves]))
+    base = config.WaterParams.WAVES_THREE
+    scale = spec.wave_height / max(abs(amp) for amp, *_rest in base)
+    return tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in base)
+
+
+@contextlib.contextmanager
+def person_size(size):
+    """장면을 짓는 동안만 사람 몸집 기본값(config.Human.SIZE)을 바꾼다. 다 지으면 되돌린다.
+    make_victim(태수 victim.py)이 Human() 을 몸집 없이 부르므로, 다른 파일을 고치지 않고 몸집을 고르는 길이다."""
+    before = config.Human.SIZE
+    config.Human.SIZE = size
+    try:
+        yield
+    finally:
+        config.Human.SIZE = before
+
+
+def wind_name(direction_deg):
+    """불어 가는 방향 [°] → 견인(+x) 기준 이름. 맞바람 = 견인을 거슬러 붊."""
+    angle = direction_deg % 360
+    for name, center in (('뒷바람', 0.), ('옆바람', 90.), ('맞바람', 180.), ('옆바람', 270.), ('뒷바람', 360.)):
+        if abs(angle - center) <= 22.5:
+            return name
+    return f'{angle:g}°'
 
 
 # 기본 묶음 (그룹 이름 → 시나리오, 맵이 먼저). 빈 바다: 출발 위치·잡은 뒤 자세 비교(동경 12-07 측정과 같은 조건)·파도.
@@ -99,8 +171,38 @@ GROUPS = {
         RunSpec('빈 바다 자세 stand', after_grab='stand'),
         RunSpec('빈 바다 파도', waves='on'),
     ),
+    # 바람 (2026-12-08 가영): 풍속별 맞바람 + 같은 10 m/s 의 방향 비교 + 월미도 맞바람. 바람 없는 비교 기준은
+    #   '빈 바다 기본 (8, 3)'·'월미도 만조'. 10 m/s ≈ 보퍼트 5 (흔들바람), 15 m/s ≈ 7 (센바람)
+    '바람': (
+        RunSpec('바람 맞바람 5', wind=5.),
+        RunSpec('바람 맞바람 10', wind=10.),
+        RunSpec('바람 맞바람 15', wind=15.),
+        RunSpec('바람 옆바람 10', wind=10., wind_dir=90.),
+        RunSpec('바람 뒷바람 10', wind=10., wind_dir=0.),
+        RunSpec('월미도 맞바람 10', map='wolmido', wind=10.),
+    ),
+    # 몸집 (2026-12-08 가영): 작은·큰 사람. 보통 사람 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
+    '몸집': (
+        RunSpec('빈 바다 작은 사람', size='small'),
+        RunSpec('빈 바다 큰 사람', size='large'),
+        RunSpec('월미도 작은 사람', map='wolmido', size='small'),
+        RunSpec('월미도 큰 사람', map='wolmido', size='large'),
+    ),
+    # 파도 높이 (2026-12-08 가영): 처음 0.2·0.5·1.0 m 로 돌리니 모두 접근 단계에서 실패해, 실패 경계 근처를 촘촘히 둔다.
+    #   첫 측정: 빈 바다 0.1·0.15 m 완료, 0.2 m 부터 실패 / 월미도 0.2 m('월미도 파도') 완료, 0.3 m 부터 실패
+    #   (CONTROL_ERROR 선체–사람 간격 너무 작음, 또는 APPROACH 150 s 초과). 1.0 m 는 다 실패라 뺐다.
+    #   큰 사람은 머리 높이 여유가 가장 작아 같이 본다. 잔잔한 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
+    '파도': (
+        RunSpec('파도 0.1 m', wave_height=.1),
+        RunSpec('파도 0.15 m', wave_height=.15),
+        RunSpec('파도 0.2 m', wave_height=.2),
+        RunSpec('파도 0.5 m', wave_height=.5),
+        RunSpec('파도 0.15 m 큰 사람', wave_height=.15, size='large'),
+        RunSpec('월미도 파도 0.3 m', map='wolmido', wave_height=.3),
+        RunSpec('월미도 파도 0.5 m', map='wolmido', wave_height=.5),
+    ),
 }
-DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
+DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집'] + GROUPS['파도']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -114,14 +216,16 @@ class RunResult:
     tow_speed: float = None     # 잡은 뒤 견인 방향 이동 거리 / 걸린 시간 [m/s] (출발·멈춤 포함 평균)
     steady_speed: float = None  # 잡은 뒤 사람 속도의 STEADY_SECONDS 이동 평균 최댓값 [m/s] (정속 견인 속도)
     max_tilt: float = None      # 잡은 뒤 배 최대 기울기 [deg]
-    min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 수면 위 [m]
+    min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 그 자리 수면 위 [m] (2026-12-08 부터 파도 반영)
     max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N]
+    step_ms: float = None       # 물리 한 단계(session.step) 평균 실제 시간 [ms] — 렉 지표 (2026-12-08 가영).
+                                # 화면 그리기는 빼고 잰 값. 동시 실행이면 CPU 를 나눠 써서 조금 크게 나온다 (비교는 같은 방식끼리)
     wall_seconds: float = 0.
     series: dict = field(default_factory=dict)   # 이름 → 값 목록 (time 과 길이 같음)
 
     SUMMARY = (('result', '결과'), ('total_time', '전체 [s]'), ('grab_time', '잡은 시각 [s]'),
                ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'),
-               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'))
+               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'), ('step_ms', '물리 1단계 [ms]'))
 
     @property
     def run_spec(self):
@@ -135,18 +239,29 @@ class _Scene:
         from sim.world.struggle import Struggle
 
         self.spec = spec
-        if spec.map == 'test':
-            from sim.world.hold_mission import HoldSettings, build_hold_mission
+        with person_size(spec.size):
+            if spec.map == 'test':
+                from sim.world.hold_mission import HoldSettings, build_hold_mission
 
-            waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-            self._mission = build_hold_mission(start=tuple(spec.start), waves=waves,
-                                               hold=HoldSettings(after_grab=spec.after_grab))
-            self.world, self.session = self._mission.world, None
-        else:
-            self.session = open_map_session(spec)
-            self.world, self._mission = self.session.world, None
+                self._mission = build_hold_mission(start=tuple(spec.start), waves=empty_sea_waves(spec),
+                                                   hold=HoldSettings(after_grab=spec.after_grab))
+                self.world, self.session = self._mission.world, None
+            else:
+                self.session = open_map_session(spec)
+                self.world, self._mission = self.session.world, None
+                if spec.wave_height > 0:   # 맵 설정 창 '파도 높이' 슬라이더와 같은 함수
+                    from sim.run_sim import _apply_wave_height
+
+                    _apply_wave_height(self.session, spec.wave_height)
         self.struggle = next(part for part in self.world.parts if isinstance(part, Struggle))
         self.time_limit = TIME_LIMIT if spec.map == 'test' else MAP_TIME_LIMIT
+        self.wind = None
+        if spec.wind > 0:
+            from sim.water.wind import Wind
+
+            self.wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(self.world)
+            if self.session is not None:
+                self.session.wind = self.wind   # run_sim 화면·글자가 찾는 자리와 같게
 
     @property
     def mission(self):
@@ -196,11 +311,16 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     boat = model.body(config.Names.BOAT_BODY).id
     human = model.body(config.Names.HUMAN_BODY).id
     head_b = np.asarray(config.Human.HEAD_POS_B) * scene.struggle.human.length_scale
+    surface_at = local_surface(scene.world)
     series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'progress', 'held')}
     next_sample = next_progress = 0.
     done = False
+    step_seconds, steps = 0., 0
     while data.time < scene.time_limit and not done:
+        tick = time.perf_counter()
         done = scene.step()
+        step_seconds += time.perf_counter() - tick
+        steps += 1
         if data.time >= next_sample:
             next_sample = data.time + SAMPLE_SECONDS
             mission = scene.mission
@@ -210,7 +330,7 @@ def run_scenario(spec, *, time_limit=None, progress=None):
             series['boat_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, boat)[:2])))
             series['human_speed'].append(float(np.linalg.norm(_linear_velocity(model, data, human)[:2])))
             series['tilt'].append(math.degrees(math.acos(float(np.clip(data.xmat[boat][8], -1., 1.)))))
-            series['head'].append(float(head[2] - config.WaterParams.SURFACE_Z))
+            series['head'].append(float(head[2] - surface_at(head[0], head[1], float(data.time))))
             series['force'].append(float(state.get('tension', 0.)))
             series['progress'].append(float(state.get('tow_progress', 0.)))
             series['held'].append(bool(state.get('held', False)))
@@ -221,6 +341,7 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     mission = scene.mission
     out = RunResult(spec=asdict(spec), result=result, failure=failure, total_time=round(float(data.time), 2),
                     wall_seconds=round(time.perf_counter() - started, 1), series=series)
+    out.step_ms = round(step_seconds / steps * 1000, 3) if steps else None
     grab = None if mission is None else mission.grab_time
     out.grab_time = None if grab is None else round(float(grab), 2)
     _summarize(out)
@@ -228,6 +349,17 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     if close is not None:
         close()   # 하나개 카메라 렌더러 정리
     return out
+
+
+def local_surface(world):
+    """(x, y, t) → 그 자리 수면 높이 [m]. 파도가 있으면 물 부품의 지금 파도로 (sim.water.water.wave_height).
+    2026-12-08 가영: 예전엔 평균 수면(SURFACE_Z) 기준이라 파도 마루가 머리를 덮어도 머리 높이가 높게 나왔다."""
+    from sim.water.water import Water, wave_height
+
+    water = next((part for part in world.parts if isinstance(part, Water)), None)
+    if water is None:
+        return lambda x, y, t: config.WaterParams.SURFACE_Z
+    return lambda x, y, t: float(wave_height(x, y, t, water.waves))   # 슬라이더처럼 나중에 바뀐 파도도 따라감
 
 
 def _linear_velocity(model, data, body):
@@ -258,12 +390,84 @@ def _summarize(result):
     return result
 
 
-def run_batch(specs=DEFAULT_RUNS, *, time_limit=None, progress=None):
-    """여러 시나리오를 차례로 돌린다. progress(번호, 이름, 시뮬 시간) 를 주면 진행을 알린다."""
-    results = []
-    for index, spec in enumerate(specs):
-        callback = None if progress is None else (lambda t, i=index, n=spec.name: progress(i, n, t))
-        results.append(run_scenario(spec, time_limit=time_limit, progress=callback))
+MAX_WORKERS = 6   # 동시에 돌리는 시나리오 수 상한 (하나개 하나 약 530 MB, 나머지 약 100 MB — 2026-12-08 측정)
+
+
+def default_workers(count):
+    """동시에 돌릴 수: CPU 하나는 창·다른 일에 남기고, MAX_WORKERS·시나리오 수를 넘지 않게."""
+    return max(1, min((os.cpu_count() or 2) - 1, MAX_WORKERS, count))
+
+
+def expected_seconds(spec):
+    """대략 걸리는 실제 시간 [s] (긴 것을 먼저 시작해 전체 시간을 줄이려는 순서용, 2026-12-07~08 측정)."""
+    return {'hanagae': 270., 'wolmido': 70.}.get(spec.map, 40.)
+
+
+def run_batch(specs=DEFAULT_RUNS, *, time_limit=None, progress=None, on_done=None, workers=None):
+    """여러 시나리오를 돌려 입력 순서대로 결과 목록을 돌려준다.
+    progress(번호, 이름, 시뮬 시간): 진행 (0.5 시뮬 초마다). on_done(번호, 결과): 하나 끝날 때마다.
+    workers: 동시에 돌릴 수 (생략 = default_workers). 1 이면 지금 프로세스에서 차례로 (예전 방식).
+    2 이상이면 시나리오마다 따로 프로세스를 띄운다 (2026-12-08 가영: 19개를 차례로 돌리면 20분 가까이 걸렸다).
+    시나리오끼리 아무것도 나누지 않으므로 결과는 차례로 돌릴 때와 같다."""
+    specs = list(specs)
+    workers = default_workers(len(specs)) if workers is None else max(1, int(workers))
+    if workers == 1 or len(specs) <= 1:
+        results = []
+        for index, spec in enumerate(specs):
+            callback = None if progress is None else (lambda t, i=index, n=spec.name: progress(i, n, t))
+            results.append(run_scenario(spec, time_limit=time_limit, progress=callback))
+            if on_done is not None:
+                on_done(index, results[-1])
+        return results
+    return _run_parallel(specs, time_limit, progress, on_done, workers)
+
+
+_PROGRESS = None   # 일꾼 프로세스 안: 진행을 알릴 큐 (_init_worker 가 넣음)
+
+
+def _init_worker(queue):
+    global _PROGRESS
+    _PROGRESS = queue
+
+
+def _run_in_worker(index, spec, time_limit):
+    queue = _PROGRESS
+    callback = None if queue is None else (lambda t: queue.put((index, t)))
+    return index, run_scenario(spec, time_limit=time_limit, progress=callback)
+
+
+def _run_parallel(specs, time_limit, progress, on_done, workers):
+    import concurrent.futures as cf
+    import multiprocessing
+    import queue as queue_module
+
+    # spawn: 창(tkinter)·MuJoCo 를 이미 연 프로세스를 fork 로 복사하지 않는다
+    context = multiprocessing.get_context('spawn')
+    updates = context.Queue()
+    results = [None] * len(specs)
+    order = sorted(range(len(specs)), key=lambda i: -expected_seconds(specs[i]))   # 긴 것 먼저
+
+    def drain():
+        while True:
+            try:
+                index, sim_time = updates.get_nowait()
+            except queue_module.Empty:
+                return
+            if progress is not None:
+                progress(index, specs[index].name, sim_time)
+
+    with cf.ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=_init_worker,
+                                initargs=(updates,)) as pool:
+        pending = {pool.submit(_run_in_worker, i, specs[i], time_limit) for i in order}
+        while pending:
+            done, pending = cf.wait(pending, timeout=.3, return_when=cf.FIRST_COMPLETED)
+            drain()
+            for future in done:
+                index, result = future.result()   # 일꾼에서 난 오류는 여기서 그대로 다시 난다
+                results[index] = result
+                if on_done is not None:
+                    on_done(index, result)
+    drain()
     return results
 
 
@@ -292,6 +496,111 @@ def latest_results_path():
     return os.path.join(RESULTS_DIR, files[-1]) if files else None
 
 
+# ── 이전 결과와 비교 (2026-12-08 가영) ───────────────────────
+# 요약값마다 어느 쪽이 나은지: +1 = 클수록 좋음, -1 = 작을수록 좋음, 0 = 좋고 나쁨 없음 (변화만 보임)
+BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 'max_tilt': -1, 'min_head': 1,
+          'max_force': 0, 'step_ms': -1}
+
+
+def _spec_key(spec):
+    """이름 말고 조건만으로 시나리오를 맞출 때 쓰는 열쇠 (이름이 바뀐 예전 파일용).
+    RunSpec 을 거쳐 기본값을 채운다: 바람 항목이 없는 12/07 파일 = 바람 없음."""
+    try:
+        spec = asdict(RunSpec.from_dict(spec))
+    except (TypeError, ValueError):   # 모르는 항목이 있는 파일은 있는 그대로 비교
+        pass
+    return tuple(sorted((key, tuple(value) if isinstance(value, (list, tuple)) else value)
+                        for key, value in spec.items() if key != 'name'))
+
+
+def match_baseline(current, baseline):
+    """current 의 각 결과에 맞는 이전 결과 목록 (같은 이름 먼저, 없으면 같은 조건, 없으면 None)."""
+    by_name = {r.spec['name']: r for r in baseline}
+    by_spec = {}
+    for r in baseline:
+        by_spec.setdefault(_spec_key(r.spec), r)
+    return [by_name.get(r.spec['name']) or by_spec.get(_spec_key(r.spec)) for r in current]
+
+
+def change(key, new, old):
+    """요약값 하나의 변화: (차이, 판정). 판정 = 'better'·'worse'·'same'·None(값이 없어 비교 못 함)."""
+    if new is None or old is None or key not in BETTER:
+        return None, None
+    delta = new - old
+    if abs(delta) < 5e-3 or BETTER[key] == 0:
+        return delta, 'same'
+    return delta, 'better' if delta * BETTER[key] > 0 else 'worse'
+
+
+def compare_summary(current, baseline):
+    """비교 요약: 맞춘 시나리오 수, 정속 견인이 빨라진/느려진 수, 결과(COMPLETE 등)가 바뀐 이름 목록."""
+    matched = match_baseline(current, baseline)
+    pairs = [(r, old) for r, old in zip(current, matched) if old is not None]
+    verdicts = [change('steady_speed', r.steady_speed, old.steady_speed)[1] for r, old in pairs]
+    return {'matched': len(pairs), 'faster': verdicts.count('better'), 'slower': verdicts.count('worse'),
+            'result_changed': [r.spec['name'] for r, old in pairs if r.result != old.result]}
+
+
+# ── 내보내기 (2026-12-08 가영: 발표·보고서용) ───────────────────
+
+SERIES_CSV = (('time', '시간 [s]'), ('human_speed', '사람 속도 [m/s]'), ('boat_speed', '배 속도 [m/s]'),
+              ('tilt', '배 기울기 [°]'), ('head', '머리 높이 [m]'), ('force', '잡기 힘 [N]'),
+              ('progress', '견인 진행 [m]'), ('held', '잡음'))
+
+
+def safe_filename(text):
+    """파일 이름에 못 쓰는 글자(Windows 포함)를 '_' 로."""
+    cleaned = ''.join('_' if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in text).strip(' .')
+    return cleaned or '이름없음'
+
+
+def export_summary_csv(results, path, baseline=()):
+    """요약 표를 CSV 로 (엑셀에서 한글이 깨지지 않게 BOM 붙은 UTF-8). 비교 중이면 이전 값 칸도 붙인다."""
+    import csv
+
+    labels = [(key, label) for key, label in RunResult.SUMMARY if key != 'result']
+    header = ['시나리오', '맵', '조건', '결과', '실패 이유'] + [label for _, label in labels]
+    matched = match_baseline(results, baseline) if baseline else [None] * len(results)
+    if baseline:
+        header += ['이전 결과'] + [f'이전 {label}' for _, label in labels]
+    with open(path, 'w', newline='', encoding='utf-8-sig') as file:
+        writer = csv.writer(file)
+        writer.writerow(header)
+        for result, old in zip(results, matched):
+            row = [result.spec['name'], MAPS.get(result.spec.get('map', 'test'), '-'), result.run_spec.describe(),
+                   result.result, result.failure] + ['' if getattr(result, key) is None else getattr(result, key)
+                                                     for key, _ in labels]
+            if baseline:
+                row += ([''] * (1 + len(labels)) if old is None else
+                        [old.result] + ['' if getattr(old, key) is None else getattr(old, key) for key, _ in labels])
+            writer.writerow(row)
+    return path
+
+
+def export_series_csv(result, path):
+    """한 시나리오의 시간별 기록을 CSV 로."""
+    import csv
+
+    s = result.series
+    keys = [(key, label) for key, label in SERIES_CSV if key in s]
+    with open(path, 'w', newline='', encoding='utf-8-sig') as file:
+        writer = csv.writer(file)
+        writer.writerow([label for _, label in keys])
+        for i in range(len(s.get('time', ()))):
+            writer.writerow([int(s[key][i]) if key == 'held' else round(float(s[key][i]), 4) for key, _ in keys])
+    return path
+
+
+def _fmt_change(key, new, old):
+    """표 칸: 값 뒤에 이전 대비 변화 (▲ 좋아짐 / ▼ 나빠짐, 좋고 나쁨 없는 값은 ±만)."""
+    text = _fmt(new)
+    delta, verdict = change(key, new, old)
+    if verdict is None or verdict == 'same' and abs(delta) < 5e-3:
+        return text
+    mark = {'better': ' ▲', 'worse': ' ▼'}.get(verdict, '')
+    return f'{text} ({delta:+.2f}{mark})'
+
+
 # ── 시연 (MuJoCo 화면) ───────────────────────────────────────
 
 def play_scenario(spec, *, speed=2., no_shadow=False):
@@ -312,12 +621,18 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     from sim.world.view_approach import decorate_goal
     from sim.world.view_hold import FRAME, TEXT_INTERVAL, Playback
 
-    waves = tuple(getattr(config.WaterParams, WAVES[spec.waves]))
-    mission = build_hold_mission(start=tuple(spec.start), waves=waves, hold=HoldSettings(after_grab=spec.after_grab))
+    with person_size(spec.size):
+        mission = build_hold_mission(start=tuple(spec.start), waves=empty_sea_waves(spec),
+                                     hold=HoldSettings(after_grab=spec.after_grab))
     world = mission.world
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
     if no_shadow:
         world.model.light_castshadow[:] = 0
+    wind = None
+    if spec.wind > 0:
+        from sim.water.wind import Wind
+
+        wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(world)
     label = f'empty sea  start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}'
 
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:
@@ -334,6 +649,8 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
                     mujoco.mj_copyData(world.data, world.model, mission.display_data)
                 decorate_goal(mission, viewer.user_scn)
                 struggle.draw(viewer.user_scn, world.model, world.data)   # 발버둥·잡은 뒤 팔
+                if wind is not None:
+                    wind.draw(viewer.user_scn, world.model, world.data, viewer.cam.lookat)   # 깃발·바람 줄
                 boat, person = world.data.xpos[mission.robot.body_id], world.data.xpos[mission.human_body]
                 viewer.cam.lookat[:] = (boat + person) / 2
                 viewer.cam.distance = max(6., .9 * float(np.linalg.norm(boat[:2] - person[:2])) + 4.)
@@ -358,19 +675,6 @@ def map_player_command(spec, python):
     if spec.map == 'wolmido':
         command += ['--tide', spec.tide, '--weather', spec.weather]
     return command
-
-
-def spawn_player(spec, speed=2.):
-    """시연 화면을 따로 프로세스로 연다 (tkinter 창과 MuJoCo 창이 서로 막지 않게)."""
-    import subprocess
-    import sys
-
-    env = dict(os.environ)
-    env.setdefault('MUJOCO_GL', 'glfw')
-    if spec.map != 'test':
-        return subprocess.Popen(map_player_command(spec, sys.executable), env=env)
-    return subprocess.Popen([sys.executable, '-m', 'sim.world.results_dashboard', '--play-spec',
-                             json.dumps(asdict(spec), ensure_ascii=False), '--speed', str(speed)], env=env)
 
 
 # ── 창 ──────────────────────────────────────────────────────
@@ -426,7 +730,7 @@ class Dashboard:
 
     COLORS = {key: bar for key, (bar, _, _) in STATUS.items()}
 
-    def __init__(self, root, results=(), source=''):
+    def __init__(self, root, results=(), source='', baseline=(), baseline_source=''):
         import tkinter as tk
         from tkinter import ttk
         import matplotlib
@@ -444,6 +748,7 @@ class Dashboard:
         except Exception:   # 글꼴 준비가 안 돼도 창은 연다
             pass
         self.root, self.results, self.source = root, list(results), source
+        self.baseline, self.baseline_source = list(baseline), baseline_source   # 비교할 이전 결과 (없으면 빈 목록)
         self._busy = False
         self._hover = None
         t = THEME
@@ -496,7 +801,10 @@ class Dashboard:
         self.run_button.pack(side='left')
         ttk.Button(bar, text='결과 열기', command=self.open_file).pack(side='left', padx=(8, 0))
         ttk.Button(bar, text='저장', command=self.save_file).pack(side='left', padx=(8, 0))
-        ttk.Button(bar, text='▶  시연 보기', style='Accent.TButton', command=self.play_selected).pack(side='right')
+        self.compare_text = tk.StringVar(value='')
+        self.compare_button = ttk.Button(bar, textvariable=self.compare_text, command=self.toggle_compare)
+        self.compare_button.pack(side='left', padx=(8, 0))
+        ttk.Button(bar, text='내보내기', command=self.export_dialog).pack(side='left', padx=(8, 0))
         self.progress = ttk.Progressbar(bar, style='Run.Horizontal.TProgressbar', length=220, maximum=1.)
 
         # ── 표 (카드) ──
@@ -505,12 +813,12 @@ class Dashboard:
         columns = ('name', 'map') + tuple(key for key, _ in RunResult.SUMMARY)
         self.table = ttk.Treeview(card, columns=columns, show='headings', height=7, selectmode='browse')
         self.table.heading('name', text='  시나리오', anchor='w')
-        self.table.column('name', width=200, anchor='w')
+        self.table.column('name', width=190, anchor='w')
         self.table.heading('map', text='맵')
-        self.table.column('map', width=70, anchor='center')
+        self.table.column('map', width=64, anchor='center')
         for key, label in RunResult.SUMMARY:
             self.table.heading(key, text=label)
-            self.table.column(key, width=112, anchor='center')
+            self.table.column(key, width=124, anchor='center')   # 비교 중 '1.03 (+0.05 ▲)' 가 들어가게
         self.table.tag_configure('stripe', background=t['stripe'])
         for result, (_, ink, _) in STATUS.items():
             self.table.tag_configure(result, foreground=ink)
@@ -581,23 +889,58 @@ class Dashboard:
         self.results, self.source = list(results), source
         self.refresh()
 
+    def set_baseline(self, baseline, source=''):
+        """비교할 이전 결과를 정한다 (빈 목록이면 비교 끔)."""
+        self.baseline, self.baseline_source = list(baseline), source if baseline else ''
+        self.refresh()
+
+    def previous(self, result):
+        """result 와 맞는 이전 결과 (비교 중이 아니거나 없으면 None)."""
+        if not self.baseline or result is None:
+            return None
+        index = next((i for i, r in enumerate(self.results) if r is result), None)
+        return None if index is None else self._matched[index]
+
+    def _cell(self, result, key):
+        old = self.previous(result)
+        if key == 'result':
+            if old is None or old.result == result.result:
+                return result.result
+            return f'{result.result} (전 {old.result})'
+        return _fmt_change(key, getattr(result, key), None if old is None else getattr(old, key))
+
     def refresh(self):
+        self._matched = match_baseline(self.results, self.baseline) if self.baseline else []
+        self.compare_text.set('비교 끄기' if self.baseline else '이전 결과와 비교')
         self.table.delete(*self.table.get_children())
         for index, result in enumerate(self.results):
             values = ((result.spec['name'], MAPS.get(result.spec.get('map', 'test'), '-'))
-                      + tuple(_fmt(getattr(result, key)) for key, _ in RunResult.SUMMARY))
+                      + tuple(self._cell(result, key) for key, _ in RunResult.SUMMARY))
             tags = (result.result,) + (('stripe',) if index % 2 else ())
             self.table.insert('', 'end', iid=str(index), values=values, tags=tags)
         if self.results:
-            # 처음 고른 줄은 맵 시나리오 (있으면). 시연 기본이 빈 바다가 되지 않게 (2026-12-07 가영)
+            # 처음 고른 줄은 맵 시나리오 (있으면). 그래프가 빈 바다부터 나오지 않게 (2026-12-07 가영)
             first = next((i for i, r in enumerate(self.results) if r.spec.get('map', 'test') != 'test'), 0)
             self.table.selection_set(str(first))
             self.table.see(str(first))
         self._update_kpis()
         source = os.path.basename(self.source) if self.source else ''
-        self.source_text.set(f'결과 파일 {source}' if source else '')
-        self.status.set(f'{len(self.results)}개 시나리오 · 표에서 고르면 아래 그래프가 바뀜 · 그래프에 마우스를 올리면 그 시각 값'
-                        if self.results else '결과 없음 — [시나리오 실행] 또는 [결과 열기]')
+        text = f'결과 파일 {source}' if source else ''
+        if self.baseline:
+            text += f'   ·   비교 {os.path.basename(self.baseline_source) or "이전 결과"}'
+        self.source_text.set(text)
+        if not self.results:
+            self.status.set('결과 없음 — [시나리오 실행] 또는 [결과 열기]')
+        elif self.baseline:
+            summary = compare_summary(self.results, self.baseline)
+            changed = summary['result_changed']
+            self.status.set(f"이전 결과와 비교: {summary['matched']}/{len(self.results)}개 시나리오 맞춤 · "
+                            f"정속 견인 빨라짐 {summary['faster']} · 느려짐 {summary['slower']}"
+                            + (f" · 결과 바뀜: {', '.join(changed)}" if changed else ' · 결과 바뀐 것 없음')
+                            + '   (▲ 좋아짐 ▼ 나빠짐, 그래프 회색 = 이전)')
+        else:
+            self.status.set(f'{len(self.results)}개 시나리오 · 표에서 고르면 아래 그래프가 바뀜 · '
+                            '그래프에 마우스를 올리면 그 시각 값')
         self.draw_selected()
 
     def _update_kpis(self):
@@ -671,17 +1014,27 @@ class Dashboard:
         for y, (speed, color, alpha) in enumerate(zip(speeds, colors, alphas)):
             ax.barh(y, speed, color=color, alpha=alpha, height=.56, edgecolor=THEME['card'], linewidth=2)
         ax.set_yticks(range(len(runs)), names)
-        for y, (speed, r) in enumerate(zip(speeds, runs)):
+        olds = [getattr(self.previous(r), 'steady_speed', None) for r in runs]
+        for y, (speed, old, r) in enumerate(zip(speeds, olds, runs)):
             label = STATUS.get(r.result, ('', '', r.result))[2]
             text = f'  {speed:.2f}  · {label}' if r.steady_speed is not None else f'  {label}'
-            ax.text(speed, y, text, va='center', fontsize=8, color=THEME['text2'], zorder=3,
+            # 글자는 막대 끝과 이전 눈금 중 더 오른쪽 뒤에 (눈금이 숫자를 가리지 않게)
+            ax.text(max(speed, old or 0.), y, text, va='center', fontsize=8, color=THEME['text2'], zorder=3,
                     bbox=dict(facecolor=THEME['card'], edgecolor='none', pad=1))
         for tick, r in zip(ax.get_yticklabels(), runs):
             tick.set_color(THEME['text'] if r is chosen else THEME['text2'])
             if r is chosen:
                 tick.set_fontweight('bold')
         ax.axvline(TOW_SPEED, color=THEME['text2'], linestyle=(0, (4, 3)), linewidth=1, zorder=1)
-        ax.set_xlim(0, max(max(speeds), TOW_SPEED) * 1.45 + .05)
+        if self.baseline:   # 이전 정속 견인 = 흰 세로 눈금 (막대 끝과 비교)
+            marks = [(old, y) for y, old in enumerate(olds) if old is not None]
+            if marks:
+                ax.scatter([m[0] for m in marks], [m[1] for m in marks], marker='|', s=260, linewidths=2.2,
+                           color=THEME['text'], zorder=4, label='이전')
+                legend = ax.legend(loc='lower right', fontsize=8, frameon=False, handlelength=1)
+                for text in legend.get_texts():
+                    text.set_color(THEME['text2'])
+        ax.set_xlim(0, max(max(speeds), max((o for o in olds if o is not None), default=0.), TOW_SPEED) * 1.45 + .05)
         ax.tick_params(axis='y', labelsize=9)
 
     SERIES = (('human_speed', '사람', 'm/s'), ('boat_speed', '배', 'm/s'), ('tilt', '기울기', '°'),
@@ -697,11 +1050,18 @@ class Dashboard:
         lines = ((speed, s['human_speed'], THEME['series1'], '사람'), (speed, s['boat_speed'], THEME['series2'], '배'),
                  (tilt, s['tilt'], THEME['series1'], None), (head, s['head'], THEME['series1'], None),
                  (force, s['force'], THEME['series1'], None))
+        old = self.previous(result)
+        if old is not None and old.series.get('time'):   # 이전 기록을 회색 선으로 먼저 (아래에 깔림)
+            o = old.series
+            for ax, key, name in ((speed, 'human_speed', '이전 사람'), (tilt, 'tilt', None), (head, 'head', None),
+                                  (force, 'force', None)):
+                ax.plot(o['time'], o[key], color=THEME['text2'], linewidth=1.1, alpha=.7, label=name,
+                        linestyle=(0, (3, 2)))
         for ax, values, color, name in lines:
             ax.plot(t, values, color=color, linewidth=1.6, label=name, solid_capstyle='round')
         for ax, values in ((tilt, s['tilt']), (force, s['force'])):   # 크기 값은 아래를 옅게 채움
             ax.fill_between(t, values, 0, color=THEME['series1'], alpha=.12, linewidth=0)
-        legend = speed.legend(loc='upper right', fontsize=8, ncol=2, frameon=False, handlelength=1.4)
+        legend = speed.legend(loc='upper right', fontsize=8, ncol=3, frameon=False, handlelength=1.4)
         for text in legend.get_texts():
             text.set_color(THEME['text'])
         head.axhline(0, color=THEME['text2'], linewidth=.8, linestyle=(0, (2, 2)))
@@ -764,23 +1124,35 @@ class Dashboard:
         self.run_button.state(['disabled'])
         self.progress['value'] = 0.
         self.progress.pack(side='left', padx=(16, 0))
-        box = {}
+        workers = default_workers(len(specs))
+        box = {'parts': [0.] * len(specs), 'finished': 0, 'running': {}}
+        started = time.monotonic()
 
         def progress(index, name, sim_time):
-            box['text'] = f'실행 중 {index + 1}/{len(specs)}: {name}  (시뮬 {sim_time:.0f} s)'
-            box['fraction'] = (index + min(sim_time / (TIME_LIMIT if specs[index].map == 'test' else MAP_TIME_LIMIT), .95)) / len(specs)
+            # 여러 시나리오가 동시에 돈다: 시나리오마다 진행 비율을 따로 두고 평균을 낸다
+            limit = TIME_LIMIT if specs[index].map == 'test' else MAP_TIME_LIMIT
+            box['parts'][index] = max(box['parts'][index], min(sim_time / limit, .95))
+            box['running'][index] = name
+
+        def on_done(index, _result):
+            box['parts'][index] = 1.
+            box['finished'] += 1
+            box['running'].pop(index, None)
 
         def work():
             try:
-                results = run_batch(specs, progress=progress)
+                results = run_batch(specs, progress=progress, on_done=on_done, workers=workers)
                 box['done'] = (results, save_results(results))
             except Exception as error:   # 창에 알리고 계속
                 box['error'] = repr(error)
 
         def poll():
-            if 'text' in box:
-                self.status.set(box['text'])
-                self.progress['value'] = box.get('fraction', 0.)
+            if box['finished'] or box['running']:
+                running = list(box['running'].values())
+                now = ', '.join(running[:3]) + (f' 외 {len(running) - 3}개' if len(running) > 3 else '')
+                self.status.set(f"실행 중 {box['finished']}/{len(specs)} 완료 · 동시에 {workers}개 · "
+                                f"{time.monotonic() - started:.0f} s 지남" + (f' · 지금: {now}' if now else ''))
+                self.progress['value'] = sum(box['parts']) / len(specs)
             if 'done' in box or 'error' in box:
                 self._busy = False
                 self.progress.pack_forget()
@@ -796,17 +1168,6 @@ class Dashboard:
         threading.Thread(target=work, daemon=True).start()
         poll()
 
-    def play_selected(self):
-        """[▶ 시연 보기]: 늘 맵 화면(팀 메인 실행, run_sim)을 연다 (2026-12-07 가영: 시연은 맵으로 바로).
-        맵 줄이면 그 맵·파도·물때 그대로, 빈 바다 줄이면 월미도(만조)를 그 줄의 파도 설정으로 연다."""
-        result = self.selected()
-        spec = result.run_spec if result is not None else DEFAULT_RUNS[0]
-        if spec.map == 'test':
-            spec = RunSpec(f'{spec.name} → 월미도', map='wolmido', waves=spec.waves)
-        spawn_player(spec)
-        wait = '맵을 만드는 데 10초쯤' if spec.map == 'hanagae' else '몇 초'
-        self.status.set(f"{spec.describe()} 시연 창 여는 중 ({wait} 걸림)")
-
     def open_file(self):
         from tkinter import filedialog
 
@@ -819,6 +1180,58 @@ class Dashboard:
         if self.results:
             self.status.set(f'저장함: {save_results(self.results)}')
 
+    EXPORT_SIZE = (13., 5.6)   # 내보내는 그래프 크기 [inch] (창 크기와 상관없이 같게)
+    EXPORT_DPI = 150
+
+    def export_all(self, folder):
+        """folder 안에 '대시보드-날짜-시각' 폴더를 만들고 요약.csv, 시나리오별 그래프 PNG(화면과 같은 모습),
+        시간별/ 시나리오별 CSV 를 저장한다. 만든 폴더를 돌려준다."""
+        out = os.path.join(folder, '대시보드-' + time.strftime('%Y%m%d-%H%M%S'))
+        os.makedirs(os.path.join(out, '시간별'), exist_ok=True)
+        export_summary_csv(self.results, os.path.join(out, '요약.csv'), self.baseline)
+        chosen = self.table.selection()
+        size = self.figure.get_size_inches().copy()
+        try:
+            self.figure.set_size_inches(*self.EXPORT_SIZE, forward=False)
+            for index, result in enumerate(self.results):
+                name = f'{index + 1:02d} {safe_filename(result.spec["name"])}'
+                self.table.selection_set(str(index))
+                self.draw_selected()
+                self.figure.savefig(os.path.join(out, name + '.png'), dpi=self.EXPORT_DPI,
+                                    facecolor=THEME['card'])
+                export_series_csv(result, os.path.join(out, '시간별', name + '.csv'))
+        finally:
+            self.figure.set_size_inches(*size, forward=False)
+            if chosen:
+                self.table.selection_set(chosen)
+            self.draw_selected()
+        return out
+
+    def export_dialog(self):
+        """[내보내기]: 폴더를 골라 export_all."""
+        if not self.results:
+            self.status.set('내보낼 결과가 없습니다 — [시나리오 실행] 또는 [결과 열기]')
+            return
+        from tkinter import filedialog
+
+        folder = filedialog.askdirectory(title='내보낼 폴더',
+                                         initialdir=RESULTS_DIR if os.path.isdir(RESULTS_DIR) else '.')
+        if folder:
+            self.status.set(f'내보냄: {self.export_all(folder)}  (요약.csv · 그래프 PNG {len(self.results)}개 · 시간별 CSV)')
+
+    def toggle_compare(self):
+        """[이전 결과와 비교]: 결과 파일을 골라 지금 결과와 비교 / 비교 중이면 [비교 끄기]."""
+        if self.baseline:
+            self.set_baseline([])
+            return
+        from tkinter import filedialog
+
+        path = filedialog.askopenfilename(title='비교할 이전 결과',
+                                          initialdir=RESULTS_DIR if os.path.isdir(RESULTS_DIR) else '.',
+                                          filetypes=[('결과 JSON', '*.json')])
+        if path:
+            self.set_baseline(load_results(path), source=path)
+
 
 def main(argv=None):
     import argparse
@@ -829,7 +1242,12 @@ def main(argv=None):
     parser.add_argument('--group', choices=tuple(GROUPS), default='전체', help='--run 으로 돌릴 묶음')
     parser.add_argument('--play', type=int, nargs='?', const=0, metavar='N',
                         help='기본 묶음 N번 시나리오 시연 (N 생략 = 0번 월미도 만조, 맵이 먼저)')
-    parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # [시연 보기] 버튼이 넘기는 RunSpec JSON
+    parser.add_argument('--compare', metavar='이전.json', help='이 결과 파일과 비교해서 창을 연다')
+    parser.add_argument('--export', metavar='폴더',
+                        help='창을 띄우지 않고 결과(생략하면 가장 최근)를 이 폴더에 내보낸다 (요약 CSV·그래프 PNG·시간별 CSV)')
+    parser.add_argument('--workers', type=int, metavar='N',
+                        help=f'--run 에서 동시에 돌릴 시나리오 수 (생략 = CPU 수 − 1, 최대 {MAX_WORKERS}; 1 = 차례로)')
+    parser.add_argument('--play-spec', help=argparse.SUPPRESS)   # RunSpec JSON 으로 빈 바다 재생 화면 열기 (손으로만)
     parser.add_argument('--speed', type=float, default=2., help='시연 배속')
     parser.add_argument('--no-shadow', action='store_true', help='시연 화면 그림자 끔 (화면이 끊길 때)')
     args = parser.parse_args(argv)
@@ -844,22 +1262,39 @@ def main(argv=None):
     if args.run:
         specs = GROUPS[args.group]
 
+        workers = default_workers(len(specs)) if args.workers is None else max(1, args.workers)
+        started = time.monotonic()
+        print(f'{len(specs)}개 시나리오, 동시에 {workers}개', flush=True)
+
         def progress(index, name, sim_time):
-            if sim_time % 10 < .5:   # 10초마다 한 줄
+            if workers == 1 and sim_time % 10 < .5:   # 차례로 돌 때만 10초마다 한 줄 (동시면 줄이 섞임)
                 print(f'[{index + 1}/{len(specs)}] {name}  시뮬 {sim_time:5.1f} s', flush=True)
 
-        results = run_batch(specs, progress=progress)
+        def on_done(index, result):
+            print(f'  끝 [{index + 1}/{len(specs)}] {result.spec["name"]} {result.result} '
+                  f'({time.monotonic() - started:.0f} s 지남)', flush=True)
+
+        results = run_batch(specs, progress=progress, on_done=on_done, workers=workers)
         for r in results:
             print(f"{r.spec['name']:18s} {r.result:8s} 전체 {r.total_time:6.1f} s  견인 평균 {_fmt(r.tow_speed)}·정속 {_fmt(r.steady_speed)} m/s  "
-                  f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  {r.failure}")
-        print('저장:', save_results(results))
+                  f"기울기 {_fmt(r.max_tilt)}°  머리 {_fmt(r.min_head)} m  1단계 {_fmt(r.step_ms)} ms  {r.failure}")
+        print(f'저장: {save_results(results)}  (전체 {time.monotonic() - started:.0f} s)')
         return
     import tkinter as tk
 
     path = args.path or latest_results_path()
     results = load_results(path) if path else []
+    baseline = load_results(args.compare) if args.compare else []
     root = tk.Tk()
-    Dashboard(root, results, source=path or '')
+    if args.export:
+        if not results:
+            parser.exit(1, '내보낼 결과가 없습니다 (results/dashboard/ 가 비었거나 파일을 못 찾음)\n')
+        root.withdraw()   # 창은 띄우지 않고 그림만 그린다
+        dashboard = Dashboard(root, results, source=path or '', baseline=baseline, baseline_source=args.compare or '')
+        print('내보냄:', dashboard.export_all(args.export))
+        root.destroy()
+        return
+    Dashboard(root, results, source=path or '', baseline=baseline, baseline_source=args.compare or '')
     root.mainloop()
 
 
