@@ -17,6 +17,11 @@ def render_segment_depth(renderer):
     finally:
         renderer.disable_depth_rendering()
     color = np.empty((renderer.height, renderer.width, 3), np.uint8)
+    # 읽기 직전에 이 renderer 의 GL 문맥을 다시 잡는다: render() 와 읽기 사이에 다른 Renderer 가 가비지 수거되면
+    #   close() 가 그 문맥을 current 로 바꿔 놓아, 엉뚱한 버퍼(실제 색)를 읽고 table[ids] 가 터진다
+    #   (2026-12-10: 전체 테스트에서만 IndexError 4278912 = 피부색 0x414A80)
+    if renderer._gl_context:
+        renderer._gl_context.make_current()
     mujoco.mjr_readPixels(color, None, renderer._rect, renderer._mjr_context)   # 방금 그린 구분 색
     color = np.flipud(color)   # OpenGL 은 아래 줄부터 읽는다 (Renderer.render 와 같게 뒤집기)
     ids = color.astype(np.uint32)
