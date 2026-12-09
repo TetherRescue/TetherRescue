@@ -299,11 +299,33 @@ class WolmidoSession:
 
 
 def apply_controls(session, state):
-    """파도 높이·배 속도·날씨를 지금 시뮬레이션에 바로 반영한다. 창을 다시 열지 않는다."""
-    _apply_wave_height(session, state.get('wave_height', 0.0))
+    """파도 높이·배 속도·바람·날씨를 지금 시뮬레이션에 바로 반영한다. 창을 다시 열지 않는다.
+
+    실제 파도 = 슬라이더 파도(너울)에 바람이 키운 풍랑을 더한 것 (_sea_height).
+    """
+    wind = _apply_wind(session, state.get('wind_speed', 0.0), state.get('wind_dir', 0.0))
+    _apply_wave_height(session, _sea_height(session, state.get('wave_height', 0.0), wind))
     _apply_boat_speed(session, state.get('boat_speed', BOAT_SPEED_DEFAULT))
-    _apply_wind(session, state.get('wind_speed', 0.0), state.get('wind_dir', 0.0))
     return _apply_weather(session, state.get('weather', session.setup.weather))
+
+
+def _sea_height(session, swell, wind):
+    """슬라이더 파도(너울) + 바람 풍랑 [슬라이더 단위]. 두 파도는 에너지가 더해진다: √(너울² + 풍랑²).
+
+    풍랑은 유의파고로 계산하므로 슬라이더 단위로 바꾼다 (하나개는 유의파고 그대로, 월미도는 가장 큰 물결 진폭).
+    더한 값은 _apply_wave_height 가 WAVE_HEIGHT_MAX 로 자른다.
+    """
+    windsea = wind.wave_hs(session.world.data.time) / _hs_per_unit(session.setup.map)
+    session.wind_sea = windsea
+    return math.hypot(float(swell), windsea)
+
+
+def _hs_per_unit(map_name):
+    """파도 높이 슬라이더 1 이 유의파고 몇 m 인가. 하나개 1, 월미도는 WAVES_THREE 를 가장 큰 진폭 1 로 맞춘 바다의 Hs."""
+    if map_name == 'hanagae':
+        return 1.0
+    amps = np.array([abs(amp) for amp, *_rest in config.WaterParams.WAVES_THREE])
+    return 4 * math.sqrt(np.sum((amps / amps.max()) ** 2) / 2)
 
 
 def _apply_wave_height(session, meters):
@@ -398,6 +420,7 @@ def _apply_wind(session, speed, direction_deg):
         wind = session.wind = Wind().attach(session.world)
     wind.speed = float(np.clip(speed, 0.0, SPEED_MAX))
     wind.direction = math.radians(float(direction_deg))
+    return wind
 
 
 def _draw_wake(session, viewer, water, robot):
@@ -841,7 +864,7 @@ def _build_panel(root, state):
 
     wave_height = slider(f'파도 높이  0–{WAVE_HEIGHT_MAX:g} m', 'wave_height', 0.0, WAVE_HEIGHT_MAX, 0.05,
                          '하나개는 유의파고(큰 물결 1/3 의 마루~골 높이), 월미도는 수면이 평균보다 올라가는 높이입니다. '
-                         '0이면 잔잔하고, 올릴수록 물결이 커집니다. '
+                         '0이면 잔잔하고, 올릴수록 물결이 커집니다. 바람이 불면 바람 파도(풍랑)가 그 위에 더해집니다. '
                          '모든 맵에 바로 반영되고, 창을 다시 열지 않습니다.')
     slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s (최고 {BOAT_SPEED_MAX * 3.6:.0f} km/h)', 'boat_speed',
            BOAT_SPEED_MIN, BOAT_SPEED_MAX, 0.01,
@@ -860,7 +883,8 @@ def _build_panel(root, state):
             ('wind_speed', 0.0, WIND_MAX, 0.5,
              '바람 세기 [m/s]. 물 위로 나온 배·사람·구명환을 바람이 밉니다 (공기 저항, 돌풍으로 ±15% 흔들림). '
              '바로 반영됩니다. 배 위 깃발과 파란 화살표, 공중을 흘러가는 흰 줄로 세기와 방향이 보입니다. '
-             '아직 바람으로 파도가 커지거나 물이 흘러가지는 않습니다.'),
+             '바다에서 육지로 부는 바람은 20초쯤에 걸쳐 파도를 키웁니다 (20 m/s 면 약 1.4 m, 육지에서 바다로 불면 안 큼). '
+             '아직 바람으로 물이 흘러가지는 않습니다.'),
             ('wind_dir', 0.0, 355.0, 5.0,
              '바람이 불어 가는 쪽 [°]. 0° = 월드 x 축(하나개는 바다 → 육지 쪽), 반시계로 돕니다. '
              '배 위 파란 화살표가 가리키는 쪽입니다.')):
@@ -1483,7 +1507,9 @@ def _drive_loop(viewer, session, root, state, world, inset, calls):
         wall = max(time.monotonic() - started, 1e-6)
         rate = (float(world.data.time) - sim_before) / max(wall, frame)
         state['_rate'] = .9 * state.get('_rate', rate) + .1 * rate
-        waves = (f"wave {state.get('wave_height', 0):.2f}m  boat {boat:.2f}m/s ({boat * 3.6:.0f}km/h)"
+        wind_sea = getattr(session, 'wind_sea', 0.0)
+        waves = (f"wave {getattr(session, '_wave_height', 0.0):.2f}m"
+                 f"{f' (wind sea {wind_sea:.2f}m)' if wind_sea > 0 else ''}  boat {boat:.2f}m/s ({boat * 3.6:.0f}km/h)"
                  f"  x{play:g} (now x{state['_rate']:.1f})  {state.get('weather', 'clear')}"
                  f"  {session.wind.label(float(world.data.time)) if getattr(session, 'wind', None) else ''}")
         sky = '' if session.setup.map == 'hanagae' else f'   {session.setup.tide}   {session.setup.weather}'

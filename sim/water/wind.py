@@ -5,7 +5,9 @@
 힘: 물 위로 나온 면이 받는 공기 저항 F = ½ ρ_air Cd A |u| u, u = 바람 − 몸체 속도 (수평만).
   받는 면적 A 는 몸체 앞뒤 방향과 바람이 이루는 각으로 앞면·옆면 넓이를 섞는다. 무게중심에 건다 (돌림힘은 아직 없음).
   MuJoCo 내장 바람(option.wind)은 쓰지 않는다: 내장 유체 모델은 물 저항과 겹쳐서 꺼 둔다 (config.WaterAPI.BUILTIN_FLUID_OFF).
-아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 바람에 따라 파도가 커지는 것.
+풍랑: 바다 → 육지로 부는 바람이 파도를 키운다 (sea_hs, Wind.wave_hs). 파고만 바뀌고 파도 방향·주기는 그대로다
+  (하나개 바다는 해변 반사·돌섬 그늘을 방향·주기별로 미리 계산해 두어서 실시간으로 못 바꾼다).
+아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 바람이 배를 돌리는 힘.
 
 화면 (뷰어 user_scn 에만 — 배 카메라 영상에는 들어가지 않는다):
   배 위 깃발 : 바람 쪽으로 날리고, 약하면 처지며, 셀수록 빨리 펄럭인다.
@@ -33,6 +35,13 @@ WINDAGE = {
 # 돌풍: 평균 풍속에 느린 사인 둘을 더한 흔들림 (비율). 방향도 조금 흔들린다 [rad]
 GUST = .15
 GUST_TURN = math.radians(6)
+# 풍랑 (바람이 키운 파도). 취송거리 제한 JONSWAP Hs = 0.0016·U·√(F/g),
+#   다 자란 바다 Pierson–Moskowitz Hs = 0.24·U²/g 를 넘지 않는다. U = 수면 10 m 위 평균 풍속.
+#   F = 20 km 이면 5 m/s → 0.36 m, 10 m/s → 0.72 m, 20 m/s → 1.44 m.
+WAVE_FETCH = 20_000.0      # 바람이 바다 위를 불어 온 거리 [m]. 두 맵 모두 서쪽 앞바다 [시험값]
+WAVE_ONSHORE = 0.0         # 육지 쪽 방향 [rad]. 두 맵 모두 바다 −x, 육지 +x
+WAVE_GROW_SECONDS = 20.0   # 파고가 새 값까지 63% 가는 시간 [시뮬 s]. 실제는 몇 시간이라 화면에서 보이게 줄였다
+WAVE_STEP = .02            # 파고를 이 단위로만 바꾼다 [m] (바꿀 때마다 바다 진폭 캐시를 비워 느려진다)
 # 바람 줄 (화면)
 # 바람 줄은 맵 전체에 깔린 무늬다: 한 변 STREAK_BOX 인 칸 무늬가 월드에 고정돼 맵 전체에 반복되고, 바람 속도로 흘러간다.
 #   카메라가 멀어지면 칸을 2배씩 키워(줄도 길고 높게) 보이는 화면 전체를 덮는다 (2026-12-08 "맵 전체에 불었으면").
@@ -57,6 +66,20 @@ def direction_vector(angle):
     return np.array([math.cos(angle), math.sin(angle)])
 
 
+def sea_hs(speed, direction, onshore=WAVE_ONSHORE, fetch=WAVE_FETCH):
+    """바람이 오래 불어 다 키운 풍랑 유의파고 [m]. speed: 평균 풍속 [m/s], direction: 불어 가는 방향 [rad].
+
+    바다 → 육지로 불 때 다 크고, 해안을 따라 불면 절반, 육지 → 바다로 불면 0 이다 ((1 + cos) / 2).
+    육지에서 바다로 부는 바람은 해변 앞 몇백 m 에서 파도를 거의 못 키운다 (불어 온 바다가 짧다).
+    """
+    speed = max(0.0, float(speed))
+    if speed <= 0:
+        return 0.0
+    gravity = config.Physics.GRAVITY
+    hs = min(.0016 * speed * math.sqrt(fetch / gravity), .24 * speed * speed / gravity)
+    return hs * .5 * (1 + math.cos(direction - onshore))
+
+
 class Wind:
     """world.parts 에 붙이는 바람 부품. build 없이 attach(world) 로 지은 세계에 붙인다 (몸체 번호만 찾음)."""
 
@@ -74,6 +97,7 @@ class Wind:
         self._streaks = rng.random((STREAK_MAX, 3))
         self._streak_scale = .6 + .8 * rng.random(STREAK_MAX)
         self._phase = rng.random(2) * 2 * math.pi
+        self._wave = (None, 0.0)  # 풍랑 (마지막 시뮬 시각, 유의파고 [m])
 
     # ── 세계에 붙이기 (World 부품 규칙: build·bind·add_forces) ─────────
     def build(self, spec):
@@ -113,6 +137,20 @@ class Wind:
         """지금 바람 속도 (월드 xyz) [m/s]."""
         speed, angle = self.now(t)
         return np.array([*(speed * direction_vector(angle)), 0.0])
+
+    def wave_hs(self, t):
+        """지금 풍랑 유의파고 [m] (WAVE_STEP 단위). 바람이 바뀌면 WAVE_GROW_SECONDS 에 걸쳐 커지거나 잦아든다.
+        t: 시뮬 시각. 시각이 뒤로 가면 (다시 시작) 처음부터 다시 키운다."""
+        t = float(t)
+        last, hs = self._wave
+        target = sea_hs(self.speed, self.direction)
+        if last is None or t < last:
+            last, hs = t, 0.0
+        hs = target + (hs - target) * math.exp(-(t - last) / WAVE_GROW_SECONDS)
+        if abs(hs - target) < WAVE_STEP / 2:
+            hs = target
+        self._wave = (t, hs)
+        return round(hs / WAVE_STEP) * WAVE_STEP
 
     # ── 힘 ────────────────────────────────────────────────
     def force_w(self, model, data, body, windage, wind_w):

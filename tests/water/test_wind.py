@@ -1,4 +1,4 @@
-"""바람 (sim.water.wind): 힘 크기, 떠 있는 배가 바람 쪽으로 밀림, 화면 그리기."""
+"""바람 (sim.water.wind): 힘 크기, 떠 있는 배가 바람 쪽으로 밀림, 풍랑 파고, 화면 그리기."""
 import math
 
 import numpy as np
@@ -8,7 +8,7 @@ mujoco = pytest.importorskip('mujoco')
 
 from sim import config
 from sim.forces import ForceAccumulator
-from sim.water.wind import RHO_AIR, STREAK_MAX, WINDAGE, Wind
+from sim.water.wind import RHO_AIR, STREAK_MAX, WAVE_GROW_SECONDS, WAVE_STEP, WINDAGE, Wind, sea_hs
 from sim.world.world import advance_world, build_world
 
 
@@ -98,3 +98,30 @@ def test_streaks_cover_the_view_and_stay_put_when_the_camera_moves():
     here = {tuple(np.round(end, 6)) for _, end in wind.streak_segments(np.zeros(3), 3., 10., .4)}
     moved = {tuple(np.round(end, 6)) for _, end in wind.streak_segments(np.array([10., 5., 0.]), 3., 10., .4)}
     assert len(here & moved) > .5 * len(here)
+
+
+def test_wind_sea_grows_with_speed_and_only_from_the_sea():
+    # 바다 → 육지 (0°): 셀수록 크고, 20 m/s 에서 슬라이더 최대(1.5 m) 안쪽
+    heights = [sea_hs(u, 0.) for u in (0., 5., 10., 20.)]
+    assert heights[0] == 0. and heights == sorted(heights)
+    assert heights[1] == pytest.approx(.36, abs=.01) and heights[3] == pytest.approx(1.44, abs=.01)
+    # 약한 바람은 다 자란 바다(Pierson–Moskowitz) 를 넘지 않는다
+    assert sea_hs(2., 0.) <= .24 * 4 / config.Physics.GRAVITY + 1e-12
+    # 해안을 따라 불면 절반, 육지 → 바다면 0
+    assert sea_hs(20., math.pi / 2) == pytest.approx(heights[3] / 2)
+    assert sea_hs(20., math.pi) == pytest.approx(0., abs=1e-12)
+
+
+def test_wind_sea_takes_time_to_grow_and_calm_down():
+    wind = Wind(20., 0.)
+    target = sea_hs(20., 0.)
+    assert wind.wave_hs(0.) == 0.
+    one = wind.wave_hs(WAVE_GROW_SECONDS)
+    assert one == pytest.approx(target * (1 - math.exp(-1)), abs=WAVE_STEP)
+    assert wind.wave_hs(10 * WAVE_GROW_SECONDS) == pytest.approx(target, abs=WAVE_STEP / 2)
+    wind.speed = 0.
+    assert 0 < wind.wave_hs(10.5 * WAVE_GROW_SECONDS) < target
+    assert wind.wave_hs(20 * WAVE_GROW_SECONDS) == 0.
+    # 다시 시작 (시각이 뒤로) 하면 잔잔한 바다부터
+    wind.speed = 20.
+    assert wind.wave_hs(0.) == 0.
