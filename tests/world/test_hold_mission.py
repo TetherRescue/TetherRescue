@@ -146,6 +146,15 @@ def test_grab_only_inside_the_slot_near_the_handle():
     assert not m.in_slot()
     place_boat(handle + [.3, 0., 0.])        # 손잡이 앞 (선체 너머)
     assert not m.in_slot()
+    # 홈 통로 (잡기 대기 중 홈 벽에 닿아도 멈추지 않는 자리, 2026-12-09): 입구 0.3 m 뒤·손잡이 바로 뒤는 안,
+    #   옆으로 0.5 m·입구 1 m 뒤·손잡이 앞은 밖
+    place_boat(entrance_point_b() + [-.3, 0., 0.])
+    assert m.in_slot_corridor()
+    place_boat(handle + [-.1, 0., 0.])
+    assert m.in_slot_corridor()
+    for point in (entrance_point_b() + [-.3, .5, 0.], entrance_point_b() + [-1., 0., 0.], handle + [.3, 0., 0.]):
+        place_boat(point)
+        assert not m.in_slot_corridor()
 
 
 def test_no_tube_maps_build_without_ring_launcher_or_winch():

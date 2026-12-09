@@ -103,7 +103,12 @@ class HoldSettings:
 
     # 후진해 멈춘 자리(standoff)의 상한 [m]. 잡기는 아래 in_slot 기준 (2026-12-07 동경: 사람이 헤엄쳐 들어와 잡음)
     reach: float = .45
-    grab_relative_speed: float = .25
+    # 잡을 때 손 ↔ 손잡이 상대 속도 [m/s]·상대 회전 속도 [rad/s] 상한. 2026-12-09 동경: .25·.5(기본 잡기 설정) →
+    #   .7·1.5. 파도 0.2 m 이상이면 배가 출렁여 손이 손잡이 0.07 m 앞에 와도 상대 속도 0.36~0.63 m/s·회전
+    #   0.25~0.85 rad/s 라 못 잡고 선체에 닿아 멈췄다. 측정 (대시보드 시나리오): 빈 바다 파도 0.2·0.5 m 실패 → 완료,
+    #   잔잔·0.1·0.15 m 결과 같음, 1.0·2.5 로 더 풀어도 같음 [시험값]
+    grab_relative_speed: float = .7
+    grab_relative_angular_speed: float = 1.5
     # 잡는 점이 홈 안(입구 − entrance_margin ~ 손잡이 + entrance_margin, |y| ≤ entrance_width)이고 손잡이에서
     #   grab_reach 안이면 잡는다 (사람이 헤엄쳐 들어와 손이 손잡이에 닿을 때) [m] [시험값]
     entrance_margin: float = .05
@@ -122,6 +127,11 @@ class HoldSettings:
     #   멈춘다. 2026-12-07 동경 측정 (월미도 파도): 잡기 직전 배가 출렁여 간격이 0.005 m 까지 줄었다가 다음 순간 잡고
     #   끝까지 견인 (0.03 m 하한이면 CONTROL_ERROR). 잔잔하면 최저 0.06~0.09 m [시험값]
     wait_clearance: float = .001
+    # 홈 통로: 사람 잡는 점이 배 좌표 x 가 (입구 − slot_corridor_behind) ~ (손잡이 + entrance_margin), |y| ≤ slot_corridor_half
+    #   안이면 잡기 대기 중 선체에 닿아도 멈추지 않는다 (홈 안으로 들어오며 홈 벽에 부딪히는 건 정상). 2026-12-09 동경:
+    #   월미도 파도 0.3 m 에서 상대 속도 최대 1.65 m/s 로 출렁여 손잡이 0.12 m 앞에서 홈에 닿아 CONTROL_ERROR [시험값]
+    slot_corridor_behind: float = .6
+    slot_corridor_half: float = .3
     # 선미 정렬 중 잡기 대기로 넘어가도 되는 배 방향 오차 [rad] [시험값]
     align_heading: float = math.radians(25)
     # 후진해서 멈출 자리: 잡는 점이 선미 홈 입구에서 이만큼 뒤 [m]. reach 보다 작아야 멈춘 자리에서 잡을 수 있다.
@@ -224,7 +234,8 @@ def hold_grasp(*, hand='left', settings=None):
     settings = HoldSettings() if settings is None else settings
     return HumanGrasp(hand=hand, target_site=BOAT_GRIP_SITE, target_body=config.Names.BOAT_BODY, free_rotation=True,
                       settings=GraspSettings(max_distance=settings.grab_reach + .05,
-                                             max_relative_speed=settings.grab_relative_speed))
+                                             max_relative_speed=settings.grab_relative_speed,
+                                             max_relative_angular_speed=settings.grab_relative_angular_speed))
 
 
 def hold_parts(*, hand='left', settings=None):
@@ -321,6 +332,12 @@ class HoldMission:
         return bool(entrance[0] - self.hold.entrance_margin <= point[0] <= self._handle_b[0] + self.hold.entrance_margin
                     and abs(point[1]) <= self.hold.entrance_width
                     and np.linalg.norm(point - self._handle_b) <= self.hold.grab_reach)
+
+    def in_slot_corridor(self):
+        """사람 잡는 점이 홈으로 들어오는 통로(선미 뒤 ~ 손잡이) 안인지. 호출 전 mj_forward."""
+        point, entrance = self.grip_point_b(), entrance_point_b()
+        return bool(entrance[0] - self.hold.slot_corridor_behind <= point[0]
+                    <= self._handle_b[0] + self.hold.entrance_margin and abs(point[1]) <= self.hold.slot_corridor_half)
 
     def _heading_error(self):
         rotation = self.world.data.xmat[self.robot.body_id].reshape(3, 3)
@@ -574,7 +591,8 @@ class HoldMission:
                     self.controller.settings = replace(self._wait_settings, capture_radius=radius,
                                                        position_tolerance=radius, reapproach_radius=radius + .5)
                 self.controller.target_xy[:] = self._wait_xy
-                self.approach.check_clearance(None if far else self.hold.wait_clearance)
+                if far or not self.in_slot_corridor():   # 홈 통로 안에서 홈 벽에 닿는 건 멈추지 않는다
+                    self.approach.check_clearance(None if far else self.hold.wait_clearance)
                 self.controller.step()
                 return
         # 견인 중엔 사람이 배를 잡고 붙어 있으므로 선체 ↔ 사람 간격 검사(approach.check_clearance)는 하지 않는다
