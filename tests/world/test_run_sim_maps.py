@@ -248,3 +248,15 @@ def test_inset_merges_touching_rock_boxes_and_keeps_nearest_distance():
     image = np.zeros((40, 40, 3), np.uint8)
     _draw_box(image, 5, 30, 5, 30, (255, 0, 0))
     assert (image[4, 10] == (255, 0, 0)).all() and (image[15, 15] == 0).all()   # 테두리만 칠한다
+
+
+def test_wave_scaling_keeps_steepness_above_base():
+    """2026-12-09: 높이를 키우면 파장도 같은 배율 → 파고/파장 유지. 줄일 때는 파장 그대로."""
+    from sim.run_sim import scale_wave_components
+    base = ((.2, 12., 0., 0.), (.1, 5., .4, 1.3))
+    big = scale_wave_components(base, 5.)
+    assert [c[0] for c in big] == pytest.approx([1., .5])
+    assert [c[1] for c in big] == pytest.approx([60., 25.])
+    assert big[0][0] / big[0][1] == pytest.approx(base[0][0] / base[0][1])
+    small = scale_wave_components(base, .5)
+    assert [c[1] for c in small] == pytest.approx([12., 5.])

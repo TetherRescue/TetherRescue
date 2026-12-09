@@ -17,6 +17,10 @@ FRAME_MASS, FRAME_COM, FRAME_INERTIA = config._mass_properties(
 A_FRAME_GEOMS = ("hull_leg_l", "hull_leg_r", "hull_bridge", "hull_bow")
 # U-Safe 선체 충돌 형상 이름: 곧은 다리 2개 + 아치 조각(볼록 기둥) config.Hull.U_ARCH_SAMPLES + 1 개
 U_SAFE_GEOMS = ("hull_leg_l", "hull_leg_r") + tuple(f"hull_arch_{k:02d}" for k in range(Hull.U_ARCH_SAMPLES + 1))
+# 워터젯 추력 시간 상수 [s] (명령 변화, 흡입구가 물 밖일 때 빠짐, 다시 잠겼을 때 채움). config.Thruster.JET_* 주석
+JET_SPOOL_TIME, JET_DRAIN_TIME, JET_PRIME_TIME = config._jet_time_constants()
+# 이보다 긴 시간 간격(리셋·되감기·첫 스텝)은 지연 없이 목표 추력으로 맞춘다 [s]
+JET_MAX_GAP = 0.05
 
 class Robot:
     REQUIRES = {}  # 예: {"max_dt": 0.004}
@@ -25,7 +29,8 @@ class Robot:
         """surface_height: 수면 높이 함수 (x, y, t) -> z, 예: Water().wave_height. x, y 는 배열로 받음.
 
         None 이면 build_world 가 세계의 Water 와 자동 연결한다 (Water 가 없거나 둘 이상이면 None 그대로 = 항상 물속).
-        연결되면 흡입구가 수면 위로 나온 스텝에는 그쪽 추력을 0 으로 한다 (Thruster.INTAKE_*_B, FULL_THRUST_DEPTH 주석).
+        연결되면 흡입구가 수면 위로 나와 있는 동안 그쪽 추력이 JET_DRAIN_TIME 에 걸쳐 0 으로 줄고,
+        다시 잠기면 JET_PRIME_TIME 에 걸쳐 돌아온다 (Thruster.INTAKE_*_B, JET_* 주석). 명령 변화도 JET_SPOOL_TIME 만큼 늦게 따라감.
         2026-12-07 튜브 정리: 구명환 줄 윈치(winch)는 뺐다 (튜브 없는 배로만 견인).
         """
         self.inverted = False      # 상하 뒤바뀜 판정 (config.Inversion). 뒤집혀도 멈추지 않고 계속 추진
@@ -38,6 +43,7 @@ class Robot:
             raise ValueError('yaw는 유한한 각도여야 합니다.')
         self.yaw = float(yaw)   # 처음 방향 [rad]. build 때 몸체 자세로 넣음 (배 기준으로 놓는 부품용)
         self.tow_point_b = None if tow_point_b is None else self._vector(tow_point_b, 'tow_point_b')
+        self.reset_jets()
 
     @staticmethod
     def _vector(value, name):
@@ -226,6 +232,7 @@ class Robot:
         self.arm_qpos_adr, self.arm_dof_adr = model.jnt_qposadr[arm_joint], model.jnt_dofadr[arm_joint]
         self._model = model
         self.inverted = False
+        self.reset_jets()
         self.joint_id = free_id
         self.geom_id = self.hull_geom_id
         # 실제로 부딪히는 배 형상 (간격·관통 검사용). A형이면 다리·연결부·뱃머리, 직육면체면 hull 하나
@@ -237,6 +244,34 @@ class Robot:
         # 물은 무게를 모델에서 읽음(body_subtreemass = 배 + 카메라 팔) → config 와 다르면 흘수 정답값이 조용히 틀림
         assert abs(model.body_subtreemass[self.body_id] - Hull.MASS) < 1e-9, (
             f"모델 배 무게 {model.body_subtreemass[self.body_id]} kg ≠ config.Hull.MASS {Hull.MASS} kg")
+
+    # ── 워터젯 추력 지연 ───────────────────────────────────────
+    def reset_jets(self):
+        """추력 지연 상태를 비운다. 다음 add_forces 는 지연 없이 그때 목표로 시작한다."""
+        self.jet_prime = np.ones(2)          # 관에 물이 찬 정도 (1 = 가득, 0 = 공기). 왼쪽·오른쪽 노즐 자리
+        self.jet_thrust = np.zeros(2)        # 지금 실제 추력 [N] (노즐 자리 순서, 뒤집힘 반영 뒤)
+        self._jet_time = None
+
+    def actual_thrusts(self, data, thrusts, wet):
+        """명령 추력·흡입구 잠김 → 이번 스텝 실제 추력 [N] (노즐 자리 순서).
+
+        채움 정도 p: 잠겨 있으면 JET_PRIME_TIME 으로 1 을 향해, 물 밖이면 JET_DRAIN_TIME 으로 0 을 향해 (1차 지연).
+        실제 추력은 (명령 추력 × p) 를 JET_SPOOL_TIME 으로 따라간다. 시간이 거꾸로 가거나 JET_MAX_GAP 보다 많이
+        흘렀으면(리셋·첫 스텝) 지연 없이 바로 맞춘다.
+        """
+        wet = np.asarray(wet, dtype=bool)
+        command = np.asarray(thrusts, dtype=float)
+        dt = None if self._jet_time is None else data.time - self._jet_time
+        self._jet_time = float(data.time)
+        if dt is None or dt <= 0 or dt > JET_MAX_GAP:
+            self.jet_prime = wet.astype(float)
+            self.jet_thrust = command * self.jet_prime
+            return self.jet_thrust.copy()
+        prime_target = wet.astype(float)
+        tau = np.where(wet, JET_PRIME_TIME, JET_DRAIN_TIME)
+        self.jet_prime += (prime_target - self.jet_prime) * (1 - np.exp(-dt / tau))
+        self.jet_thrust += (command * self.jet_prime - self.jet_thrust) * (1 - np.exp(-dt / JET_SPOOL_TIME))
+        return self.jet_thrust.copy()
 
     # ── 상하 뒤바뀜 ───────────────────────────────────────────
     def reset_inversion(self, model=None):
@@ -311,8 +346,9 @@ class Robot:
         thrusts = self.thrusts()
         if self.inverted:
             thrusts = thrusts[::-1]   # 몸체 왼쪽 노즐이 세상 오른쪽에 있음
-        for point, thrust, wet in zip(self.nozzle_points_w(data), thrusts, self.intakes_submerged(data)):
-            if not wet:
-                continue   # 흡입구가 공기 중이면 물을 못 빨아들여 추력 없음
+        actual = self.actual_thrusts(data, thrusts, self.intakes_submerged(data))
+        for point, thrust in zip(self.nozzle_points_w(data), actual):
+            if thrust == 0.0:
+                continue   # 흡입구가 공기 중이라 관이 비었거나 명령 0
             force_w = frames.body_to_world(data, self.body_id, (thrust, 0.0, 0.0))
             acc.add(self.body_id, force_w, point_w=point)

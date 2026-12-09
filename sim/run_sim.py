@@ -371,7 +371,19 @@ def _scale_part_waves(part, meters):
     elif kind == 'sea':
         part.waves = data.scaled(scale)
     else:
-        part.waves = tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in data)
+        part.waves = scale_wave_components(data, scale)
+
+
+def scale_wave_components(base, scale):
+    """사인파 성분 (진폭, 파장, 방향, 위상) 들을 scale 배 높이로. 기준보다 높이면 파장도 같은 배율로 늘린다.
+
+    진폭만 키우면 가파름(파고/파장)이 같이 커져, 가장 큰 물결 1 m 부터 깨지는 한계(약 1/7)를 넘는
+    실제로 없는 벽 같은 파도가 됐다 (2026-12-09 동경: 1·2·3 m 빈 바다 접근 실패의 주원인).
+    실제 높은 파도는 파장(주기)도 길다 → 파장을 같은 배율로 늘려 기준 바다와 가파름을 같게 둔다.
+    기준보다 낮게 줄일 때는 파장을 그대로 둔다 (더 완만해질 뿐).
+    """
+    stretch = max(1.0, float(scale))
+    return tuple((amp * scale, length * stretch, direction, phase) for amp, length, direction, phase in base)
 
 
 def _apply_boat_speed(session, speed):
