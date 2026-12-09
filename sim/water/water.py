@@ -388,8 +388,7 @@ def wetted_drag(coeffs, wet_ratio, damping_scale, flat_axis=2):
       위아래로 물을 미는 면은 바닥(길이 × 폭)이라, 얼마나 잠겼든 넓이가 같기 때문.
       (wet_ratio 를 곱하면 흘수 상태에서 바닥 넓이가 약 1/8 로 줄어든 것처럼 계산됨)
       물 밖으로 나오면 사라지도록 damping_scale 만 곱한다.
-    flat_axis     : 그렇게 다루는 몸체 축 (물에 누웠을 때 위아래가 되는 축). 배·사람 2 (z),
-                    구명환 0 (x, 고리 면에 수직) — config.LifebuoyWater.FLAT_AXIS (2026-12-04)
+    flat_axis     : 그렇게 다루는 몸체 축 (물에 누웠을 때 위아래가 되는 축). 배·사람 2 (z)
     """
     quad_scale = np.full(3, float(wet_ratio))
     quad_scale[flat_axis] = damping_scale
@@ -1006,15 +1005,14 @@ class Water:
             seen.add(extra_id)
             points, half, dimensions = body_voxels(model, extra_id, config.RescueWater.VOXEL_SIZE)
             voxels = (points, 2 * half, float(np.prod(2 * half)))
-            # 구명환은 전용 계수 (2026-12-04). 그 밖의 몸체(사람)는 RescueWater
-            ring = name == config.Names.LIFEBUOY_BODY
-            params = config.LifebuoyWater if ring else config.RescueWater
+            # 2026-12-09 구명환 전용 계수(LifebuoyWater) 삭제 — 구명환이 없어져 사람 값(RescueWater)만 쓴다
+            params = config.RescueWater
             # 2차 저항 면적은 상자 대신 복셀 그림자 넓이 (2026-12-04). DRAG_CD 는 실제 면적 기준 Cd.
             area = projected_areas(points, half)
             coeffs = drag_coefficients(params.DRAG_LINEAR, params.ROT_DRAG_LINEAR,
                                        params.DRAG_CD, params.ROT_DRAG_QUAD, dimensions, area=area)
             target = dict(body_id=extra_id, voxels=voxels, coeffs=coeffs, dimensions=dimensions, area=area,
-                          flat_axis=config.LifebuoyWater.FLAT_AXIS if ring else 2)
+                          flat_axis=2)
             if config.RescueWater.ADDED_MASS_ENABLED:
                 target['added_mass_coef'] = rescue_added_mass_coef(params.ADDED_MASS_COEF)
                 target['added_state'] = None
