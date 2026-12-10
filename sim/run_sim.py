@@ -1,6 +1,8 @@
 """TetherRescue 전체 시나리오 실행: python -m sim.run_sim
 
-기본은 MuJoCo 창과 설정 창을 함께 엽니다. 로그만 보려면 --headless.
+기본은 GUI 창 하나(sim.world.sim_gui)를 엽니다: 설정·3D 화면·카메라·구조 모니터링이 한 창에 있고, MuJoCo 창은
+띄우지 않습니다 (2026-12-10 팀 결정: 전체 시뮬레이션은 GUI 로). 예전처럼 MuJoCo 창 + 설정 창은 --viewer.
+로그만 보려면 --headless.
 설정 창은 맵과 파도만 먼저 보여 준다. 물때·날씨는 월미도를 고른 뒤에 나타난다.
 모든 맵은 출렁이는 수면을 처음부터 만들어 둔다. '잔잔'은 파도 높이 0에서 시작할 뿐이라,
 파도 높이 슬라이더를 올리면 어느 맵에서든 창을 다시 열지 않고 바로 출렁인다.
@@ -77,6 +79,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--map', choices=MAPS, default='hanagae')
     parser.add_argument('--headless', action='store_true', help='창 없이 로그만 출력')
+    parser.add_argument('--viewer', action='store_true',
+                        help='예전 방식: MuJoCo 창 + 설정 창 (기본은 GUI 창 하나, sim.world.sim_gui)')
     parser.add_argument('--timeout', type=float, default=400, help='headless 제한 시간 [초]')
     parser.add_argument('--launch-delay', type=float, default=3.0, help='하나개: 지상 대기 [초]')
     parser.add_argument('--victim-range', type=float, default=200.0, help='하나개: 해안–익수자 거리 [m]')
@@ -98,7 +102,11 @@ def main():
             parser.exit(1, f'{error}\n')
         return
     try:
-        run_with_panel(setup, args)
+        if args.viewer:
+            run_with_panel(setup, args)
+        else:
+            from sim.world.sim_gui import run_gui
+            run_gui(setup, args)
     except Exception as error:
         parser.exit(1, f'화면을 열지 못했습니다: {error}\n'
                        f'DISPLAY={os.environ.get("DISPLAY")!r}, MUJOCO_GL={os.environ.get("MUJOCO_GL")!r}\n')

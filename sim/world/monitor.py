@@ -333,7 +333,9 @@ class WolmidoSource:
     월미도 조립에는 회전대 카메라가 없어서 여기서 따로 만들어 update() 마다 갱신한다 (하나개 RescueSortie 와 같은 방식).
     """
 
-    def __init__(self, mission, *, shore=None, camera_hz=5.0):
+    def __init__(self, mission, *, shore=None, camera_hz=5.0, camera=True):
+        """camera=False: 회전대 카메라를 만들지 않는다 (판정·경보·기록만). 전체 시뮬 GUI(sim_gui)는 자기 카메라 화면이
+        따로 있어 같은 장면을 한 번 더 그리지 않으려고 끈다 (2026-12-10)."""
         from sim.robot.person_camera import PersonCamera, PersonCameraSettings
         from sim.water.water import Water
         from sim.world.human import Human
@@ -350,14 +352,18 @@ class WolmidoSource:
                      for name in (config.Names.HUMAN_GRIP_L_SITE, config.Names.HUMAN_GRIP_R_SITE)]
         victim = lambda _t: human_observation(world.data, human, struggle, water.wave_height, grips)  # noqa: E731
         self.watch = PeopleWatch({'victim': ('익수자', victim, True)})
-        self.camera = PersonCamera(world, mission.robot, settings=PersonCameraSettings(update_hz=camera_hz),
-                                   initial_guess=world.data.xpos[mission.human_body, :2].copy())
+        self.camera = self.feed = None
+        if camera:
+            self.camera = PersonCamera(world, mission.robot, settings=PersonCameraSettings(update_hz=camera_hz),
+                                       initial_guess=world.data.xpos[mission.human_body, :2].copy())
         self._stage = None
         from sim.world.map_wolmido import WolmidoMap
         from sim.world.weather_wolmido import WolmidoWeather
 
-        self.feed = CameraFeed(self.camera.gimbal, self.watch,
-                               next((part for part in world.parts if isinstance(part, WolmidoWeather)), None), struggle)
+        if self.camera is not None:
+            self.feed = CameraFeed(self.camera.gimbal, self.watch,
+                                   next((part for part in world.parts if isinstance(part, WolmidoWeather)), None),
+                                   struggle)
 
         tide = next((part.tide_drop for part in world.parts if isinstance(part, WolmidoMap)), 0.0)
         weather = next((part.name for part in world.parts if isinstance(part, WolmidoWeather)), 'clear')
@@ -416,7 +422,7 @@ class WolmidoSource:
             self.watch.event(now, f'단계: {text}')
             self._stage = text
         self.watch.update(now)
-        if not self.intro_playing():
+        if self.camera is not None and not self.intro_playing():
             self.camera.update(data)
 
     def snapshot(self):
@@ -424,7 +430,9 @@ class WolmidoSource:
         snap = Snapshot(time=float(data.time), map='wolmido', stage=self.stage_text(),
                         boat=boat_state(self.world.model, data, self.mission.robot),
                         people=self.watch.states(), events=list(self.watch.events))
-        if self.intro_playing():
+        if self.camera is None:
+            snap.camera_note = '카메라 없음'
+        elif self.intro_playing():
             snap.camera_note = '카메라는 출동하면 켜집니다'
         else:
             snap.camera, snap.camera_boxes = self.feed.frame(data)
@@ -433,7 +441,8 @@ class WolmidoSource:
         return snap
 
     def close(self):
-        self.camera.close()
+        if self.camera is not None:
+            self.camera.close()
 
 
 # 이보다 멀거나 작게 보이는 사람은 상자를 그리지 않는다 (화면이 점으로 어지러워진다)

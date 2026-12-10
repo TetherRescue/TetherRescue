@@ -351,8 +351,14 @@ def install(recorder=None):
 
 
 def main():
+    import sys
+
     from sim import run_sim
 
+    # 2026-12-10: run_sim 기본이 GUI 창 하나(sim_gui, 그래프·대시보드 버튼 포함)가 됐다. 이 파일은 예전 MuJoCo 창 +
+    #   설정 창 방식에 버튼을 붙이는 것이라 --viewer 로 연다 (GUI 에 install 하면 버튼이 두 번 붙는다).
+    if '--viewer' not in sys.argv[1:]:
+        sys.argv.append('--viewer')
     install()
     run_sim.main()
 
