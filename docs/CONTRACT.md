@@ -317,6 +317,13 @@
 - HoldMission.step은 물리 실행 전후 검사합니다. 실패 시 FAILED로 전환하고 Robot 명령을 0으로,
   ForceAccumulator.reset/apply로 외력을 0으로 만듭니다. 이후 step은 False이며 추가 물리를 진행하지 않습니다.
   잡기를 자동 해제하거나 실제 qpos/qvel을 초기화하지 않습니다. 기존 RuntimeError도 CONTROL_ERROR로 기록합니다.
+- 견인 중 손 놓침(2026-12-10 가영): 견인 중 잡기 힘(`grip_force`, 수평)이 `HoldSettings.grip_break_force`(250 N)를
+  `grip_break_seconds`(0.5초) 넘게 받거나, 시험·시연에서 `request_grip_loss(after)`로 강제하면 사람이 손을 놓습니다.
+  이건 실패가 아니라 복구 동작입니다: 손이 `freeze_range` 안이면 GRAB, 멀면 APPROACH부터 다시 하고,
+  놓친 뒤 `regrab_delay`(3초)가 지나야 다시 잡습니다. 견인 목표·진행 기준점·`grab_time`(처음 잡은 시각)은 그대로입니다.
+  놓친 횟수가 `max_regrabs`(3)를 넘으면 `GRIP_LOST`로 멈추며, 시간 초과처럼 그 시점 자세를 표시합니다.
+  기록: `grip_losses`(시각·이유 force/forced/released·힘·진행 거리), `regrab_times`, readings의 `grip_losses`(횟수).
+  기본값에서는 측정한 견인(잔잔한 물 최대 140 N, 기본 파도 최대 229 N 순간)에서 놓치지 않습니다 [시험값].
 - GUI(`view_hold`)는 `HoldMission.display_data`(별도 MjData)에 정상 상태를 복사해 표시합니다. 수치 실패는 마지막 유효 자세를 표시하고,
   시간 초과처럼 자세가 유효한 실패는 그 시점 자세를 표시합니다. 실패 후 HUD 수치는 마지막 정상 기록이며
   중단 코드·원래 단계·발생 시각을 함께 표시합니다. 실제 오류 상태는 원인 확인을 위해 유지합니다.
@@ -324,6 +331,7 @@
   이때 실패·단계 시계·경로를 함께 복원합니다.
 - `view_hold --headless`는 실패 코드·단계·시각·메시지를 출력하고 종료 코드 1을 반환합니다.
   --failure-demo timeout/nonfinite/warning/inference는 명시적 오류 주입 시험입니다.
+  --failure-demo grip은 견인 5초 뒤 손 놓침 → 다시 잡기 시연입니다 (멈추지 않음).
   접근만 하는 `view_rescue`에는 이 Watchdog를 적용하지 않습니다.
 - `InferenceWatchdog`는 추론 요청 시각과 응답 시각의 실제 시간 차이를 봅니다. 기본 제한은 0.5초인 시연값이며
   대기 중인 요청이 없으면 시계를 읽지 않습니다.
