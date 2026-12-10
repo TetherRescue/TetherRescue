@@ -20,8 +20,9 @@
   `HUMAN_TOW_SITE`·`TEST_TOW_BODY`·`LAUNCHER_MOUNT_EQ`·`HUMAN_RING_WORN_EQ`.
 - 이름 바뀜: `Names.HUMAN_RING_GRASP_EQ`(`human_ring_grasp`) → `Names.HUMAN_GRASP_EQ`(`human_grasp`).
 - 손잡이 자리 변경 (`Hull.GRIP_POINT_B`, 같은 날 손잡이 작업): 아래 튜브 없는 배 구조 절.
-- 아직 남김: `config.LifebuoyWater`·`Names.LIFEBUOY_BODY` — 물(`water.py`)의 구명환 저항 분기가 읽는다. 쓰는 곳은 없고
-  미현 님 확인 후 같이 지운다. `Contacts.LIFEBUOY` 비트도 접촉 표 번호를 바꾸지 않으려고 그대로 둔다.
+- 12/09 지움 (미현, PR #56): `config.LifebuoyWater`와 물(`water.py`)의 구명환 저항 분기. 사람·구조 대상은 `RescueWater` 하나만 쓴다.
+- 아직 남김: `Names.LIFEBUOY_BODY` — `sim/water/wind.py` 바람 계수 표와 world 시험의 "구명환 없음" 확인이 읽는다. 그쪽을 정리한 뒤 지운다.
+  `Contacts.LIFEBUOY` 비트도 접촉 표 번호를 바꾸지 않으려고 그대로 둔다.
 - 지운 코드: `lifebuoy`·`tether`·`rope_visual`·`wear`·`scenarios`·`launch_mission`·`rescue_mission`·`launcher`,
   `view_launch`·`view_tether`·`view_towing`·`view_grasp`·`view_wear`·`view_weather`. `Robot(winch=...)`도 없다.
 - 구조 흐름은 `sim/world/hold_mission.py`의 `HoldMission` 하나 (하나개 `sortie`·월미도 `view_wolmido`·단독 `view_hold`).

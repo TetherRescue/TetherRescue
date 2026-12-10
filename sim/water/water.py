@@ -51,6 +51,39 @@ def wave_height(x, y, t, waves=config.WaterParams.WAVES_DEFAULT):
     return float(z) if z.ndim == 0 else z
 
 
+def wave_orbital_velocity(x, y, z, t, waves=config.WaterParams.WAVES_DEFAULT):
+    """(x, y, z) 위치, t 초에서 파도 때문에 움직이는 물 입자 속도 (u, v, w) [m/s] (월드 좌표). 2026-12-10 미현.
+
+    선형(작은 진폭) 깊은 물 파도의 물 입자 속도. 성분 하나 = 높이 a·cos(θ) 일 때
+      진행 방향 속도 = a·ω·e^(k·d)·cos(θ),  위아래 속도 = a·ω·e^(k·d)·sin(θ)   (θ = k·거리 − ω·t + 위상)
+      d = 그 점이 지금 수면보다 얼마나 아래인가 (≤ 0). 수면 위 점은 수면 값(d = 0)을 쓴다.
+        → 깊이 대신 "수면에서 잰 깊이"를 쓰는 늘이기(Wheeler 식)라, 마루 위로 올라간 점에서 e^(k·z) 가 커지지 않는다.
+      마루 아래에서는 물이 파도 진행 방향으로, 골 아래에서는 반대로 움직이고, 수면 위아래 속도는 수면이 오르내리는 속도와 같다.
+    sim.water.sea.Sea 이면 그 객체의 orbital 을 쓴다 (같은 식, 성분이 많을 뿐). 잔잔한 물(빈 튜플)은 0.
+    출처: Dean & Dalrymple, "Water Wave Mechanics for Engineers and Scientists" (1991) 4장 선형 파 이론.
+    돌려주는 값: 모양 (3,) + x 모양 배열.
+    """
+    sea = _sea(waves)
+    if sea is not None:
+        return np.asarray(sea.orbital(x, y, z, t), dtype=float)
+    x, y, z = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(z, float))
+    velocity = np.zeros((3,) + x.shape)
+    if not waves:
+        return velocity
+    depth = np.minimum(z - np.asarray(wave_height(x, y, t, waves), dtype=float), 0.0)
+    g = config.Physics.GRAVITY
+    for amp, length, direction, phase in waves:
+        k = 2.0 * math.pi / length
+        omega = math.sqrt(g * k)
+        theta = k * (x * math.cos(direction) + y * math.sin(direction)) - omega * t + phase
+        speed = amp * omega * np.exp(k * depth)
+        along = speed * np.cos(theta)
+        velocity[0] += along * math.cos(direction)
+        velocity[1] += along * math.sin(direction)
+        velocity[2] += speed * np.sin(theta)
+    return velocity
+
+
 def wave_slope(x, y, t, waves=config.WaterParams.WAVES_DEFAULT):
     """수면 기울기 (∂z/∂x, ∂z/∂y) [m/m]. wave_height 를 x, y 로 미분한 값 (화면 수면의 법선 계산용)."""
     if _sea(waves) is not None:
@@ -420,7 +453,7 @@ def drag_b(vel_b, omega_b, coeffs):
     return force_b, torque_b
 
 
-def water_drag(model, data, body_id, coeffs, heave_world_only=False):
+def water_drag(model, data, body_id, coeffs, heave_world_only=False, flow_w=None):
     """지금 MuJoCo 상태에서 배가 받는 물 저항 (월드 좌표). 힘은 무게중심에 작용한다.
 
     heave_world_only: True 면 몸체 z 축(heave) 저항을 세상 위아래 속도로만 계산하고, 그 힘도 세상 위아래로만 건다
@@ -439,13 +472,16 @@ def water_drag(model, data, body_id, coeffs, heave_world_only=False):
     돌려주는 값: (force_w, torque_w). acc.add(body_id, force_w, torque_w) 로 넣으면 됨
       (point_w 를 안 주면 ForceAccumulator 가 무게중심에 건다 → body_velocity_w 도 무게중심 기준이라 맞음)
 
-    1주차 단순화: 파도 때문에 물이 위아래로 움직이는 것은 빼고, 해류(WATER_VELOCITY_W)만 반영한다.
+    flow_w: 물 속도 (월드) [m/s]. None 이면 해류(WATER_VELOCITY_W)만.
+      Water.add_forces 는 해류 + 파도 물 입자 속도(wave_orbital_velocity)를 넘긴다 (2026-12-10).
     """
     # 1) 세상 기준 속도. ⚠️ mj_objectVelocity(..., 1) 을 직접 쓰지 않는다 (PoC 발산 원인) → frames 함수만
     vel_w, omega_w = frames.body_velocity_w(model, data, body_id)
 
-    # 2) 물에 대한 속도 = 배 속도 − 물(해류) 속도. 회전은 물이 돌지 않으므로 그대로
-    rel_vel_w = vel_w - np.asarray(config.WaterParams.WATER_VELOCITY_W, dtype=float)
+    # 2) 물에 대한 속도 = 배 속도 − 물 속도 (해류 + 파도 물 입자). 회전은 물이 돌지 않으므로 그대로
+    if flow_w is None:
+        flow_w = config.WaterParams.WATER_VELOCITY_W
+    rel_vel_w = vel_w - np.asarray(flow_w, dtype=float)
 
     # 3) 배 기준으로 돌리기 (방향만 돌림)
     rel_vel_b = frames.world_to_body(data, body_id, rel_vel_w)
@@ -1023,7 +1059,8 @@ class Water:
 
         계산은 모듈 함수(voxel_buoyancy, wetted_drag, water_drag, added_mass_force_w)로 한다
         → 단위 테스트가 실제 경로를 검증.
-        파도는 수면 높이만 바꾸며 물 입자의 파도 속도는 아직 계산하지 않는다.
+        저항·활주 양력·바닥 마찰은 "물에 대한" 속도로 계산한다. 물 속도 = 해류 + 파도 물 입자 속도
+          (WaterParams.WAVE_ORBITAL_FLOW, 2026-12-10). 물 입자 속도는 몸체마다 부력 중심 한 점에서 잰다.
         """
         accel_w = self._boat_accel_w(model, data)
         if model.opt.gravity[0] != 0 or model.opt.gravity[1] != 0 or model.opt.gravity[2] > 0:
@@ -1058,8 +1095,14 @@ class Water:
             wet_ratio = volume / total_voxel_volume(target['voxels'])
             damping_scale = min(1.0, volume * config.Physics.RHO_WATER / model.body_subtreemass[body_id])
             coeffs = wetted_drag(target['coeffs'], wet_ratio, damping_scale, target.get('flat_axis', 2))
+            # 물 속도 = 해류 + 파도 물 입자 속도 (부력 중심에서). 파도가 몸체를 앞뒤·위아래로 밀고 당긴다 (2026-12-10).
+            #   한 점이라 몸체보다 짧은 파도(2 m 성분 등)는 몸 전체 평균보다 조금 세게 잡힌다.
+            flow_w = current
+            if config.WaterParams.WAVE_ORBITAL_FLOW and self.waves and center_w is not None:
+                flow_w = current + wave_orbital_velocity(center_w[0], center_w[1], center_w[2],
+                                                         data.time, self.waves)
             force_w, torque_w = water_drag(model, data, body_id, coeffs,
-                                           heave_world_only=(body_id == self.body_id))
+                                           heave_world_only=(body_id == self.body_id), flow_w=flow_w)
             # 저항은 물에 잠긴 부분이 받으므로 잠긴 부분의 가운데(= 부력 중심)에 건다 (2026-11-20).
             #   무게중심에 걸면, 무게중심보다 아래(선체 바닥)를 미는 추진기가 선수를 드는 돌림힘을
             #   상쇄하는 힘이 없어 고속에서 선수가 계속 들렸다. 중력 0 등으로 부력 중심이 없으면 무게중심.
@@ -1068,7 +1111,7 @@ class Water:
             # 활주 양력은 배에만 (Savitsky 식은 배 바닥 같은 판 모양 기준. 사람·구명환에는 맞지 않음)
             if body_id == self.body_id:
                 vel_w, _ = frames.body_velocity_w(model, data, body_id)
-                vel_b = frames.world_to_body(data, body_id, vel_w - current)
+                vel_b = frames.world_to_body(data, body_id, vel_w - flow_w)
                 lift_w, lift_point_w = planing_lift(data, body_id, target['voxels'], forces_w, gravity, vel_b,
                                                     self.waves)
                 if lift_w is not None:
