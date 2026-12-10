@@ -344,7 +344,8 @@ class SweSea(FastSea):
         e_in = np.asarray(swe.sample(xi, yi), float).reshape(-1)
         r_in = np.asarray(swe.sample_rate(xi, yi), float).reshape(-1)
         weight = swe.sample_weight(xi, yi)
-        need = ~inside
+        # np.array: 점 하나로 물으면 inside 가 numpy.bool_ 이라 칸 지정이 안 된다 (wake_fx, 2026-12-10 미현)
+        need = np.array(~inside)
         need[inside] = weight > 0                        # 해석식이 필요한 점: 상자 밖 + 가장자리 띠
         if need.any():
             e_out, r_out = super()._eta_rise_now(x[need], y[need], t)
