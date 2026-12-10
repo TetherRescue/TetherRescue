@@ -477,7 +477,8 @@ class BodyPrior:
         skins = _person_skins(model)
         split = _face_hair_skins(model, skins["head"]) if "head" in skins else None
         if split is not None:
-            scene = mujoco.MjvScene(model, maxgeom=model.ngeom + 100)   # 모자라면 "buffer is full" 경고
+            # skin 도 장면에서 한 칸씩 차지한다 (geom 만 세면 "buffer is full" 경고)
+            scene = mujoco.MjvScene(model, maxgeom=model.ngeom + model.nskin + 100)
             mujoco.mjv_updateScene(model, data, mujoco.MjvOption(), None, mujoco.MjvCamera(),
                                    mujoco.mjtCatBit.mjCAT_ALL, scene)
             verts = np.asarray(scene.skinvert).reshape(-1, 3)
