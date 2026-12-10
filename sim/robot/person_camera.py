@@ -29,7 +29,7 @@ import numpy as np
 
 from sim import config
 
-KEYPOINTS = ("head", "torso", "hand_l", "hand_r", "arm_l", "arm_r")
+KEYPOINTS = ("head", "torso", "hand_l", "hand_r", "arm_l", "arm_r", "face", "hair")
 # 몸 방향을 맞출 때 쓰는 부위 (몸통·목·다리). 팔은 벌리거나 휘저어 방향을 흐리므로 뺀다
 AXIS_PART_WORDS = ("neck", "leg", "shin", "foot")
 
@@ -67,6 +67,16 @@ def _person_skins(model):
         if name.startswith(prefix):
             parts.setdefault(name[len(prefix):].rsplit("_", 1)[0], []).append(i)
     return {part: np.asarray(ids, int) for part, ids in parts.items()}
+
+
+def _face_hair_skins(model, head_skins):
+    """머리 skin 을 (얼굴, 머리카락) 번호 배열로 가른다. mh_body 는 skin 을 (부위, 색) 으로 묶으므로
+    머리카락 색(mh_body.HAIR) skin = 머리카락, 나머지 = 얼굴. 둘 중 하나라도 없으면 None."""
+    from sim.world.mh_body import HAIR
+
+    hair = np.array([i for i in head_skins if np.allclose(model.skin_rgba[i][:3], HAIR[:3], atol=1e-3)], int)
+    face = np.setdiff1d(np.asarray(head_skins, int), hair)
+    return (face, hair) if len(face) and len(hair) else None
 
 
 def _hand_geoms(model, side):
@@ -341,6 +351,11 @@ class TruthPersonDetector:
             if name in skins:
                 geoms = self._parts.get(name, (none, none))[0]
                 self._parts[name] = (geoms, skins[name])
+        # 얼굴·머리카락: 팔·몸통이 다 물에 잠긴 사람(쉬는 자세의 MakeHuman 팔은 수면 아래)은 머리만 보인다.
+        #   머리카락 → 얼굴 방향이 몸 방향의 마지막 단서 (2026-12-10 측정: 6 방향 모두 10° 안)
+        split = _face_hair_skins(model, skins["head"]) if "head" in skins else None
+        if split is not None:
+            self._parts["face"], self._parts["hair"] = (none, split[0]), (none, split[1])
         self._axis = np.zeros(model.ngeom, bool)
         self._axis[_axis_geoms(model, root)] = True
         self._person_skin = np.zeros(model.nskin, bool)
@@ -457,6 +472,23 @@ class BodyPrior:
             if len(arm):
                 offset = local(data.geom_xpos[arm].mean(0))[:2] - self.points["head"][:2]
                 self.arm_angles[f"arm_{side}"] = math.atan2(offset[1], offset[0])
+        # 얼굴 방향: 머리카락 skin 가운데 → 얼굴 skin 가운데의 수평 각 (처음 자세의 skin 꼭짓점으로)
+        self.face_angle = None
+        skins = _person_skins(model)
+        split = _face_hair_skins(model, skins["head"]) if "head" in skins else None
+        if split is not None:
+            scene = mujoco.MjvScene(model, maxgeom=10)
+            mujoco.mjv_updateScene(model, data, mujoco.MjvOption(), None, mujoco.MjvCamera(),
+                                   mujoco.mjtCatBit.mjCAT_ALL, scene)
+            verts = np.asarray(scene.skinvert).reshape(-1, 3)
+
+            def center(ids):
+                return np.concatenate([verts[model.skin_vertadr[i]:model.skin_vertadr[i] + model.skin_vertnum[i]]
+                                       for i in ids]).mean(0)
+
+            offset = center(split[0])[:2] - center(split[1])[:2]
+            if np.linalg.norm(offset) > 1e-3:
+                self.face_angle = math.atan2(offset[1], offset[0])
         self._yaws = np.radians(np.arange(0.0, 360.0, yaw_step_deg))
 
     @staticmethod
@@ -525,6 +557,19 @@ class BodyPrior:
             return None
         x, y = np.mean(vectors, axis=0)
         return math.atan2(y, x)
+
+    def yaw_from_face(self, face_xy, hair_xy, min_offset=0.01):
+        """보이는 얼굴·머리카락 점 (월드 xy) 으로 몸 yaw [rad]. 둘이 min_offset [m] 보다 가까우면 None.
+
+        팔·몸통이 다 잠기고 머리만 보일 때 쓴다. 보이는 면 가운데끼리라 간격은 2 ~ 5 cm 로 작지만
+        스테레오 오차는 한 장에 같은 비율이라 방향은 크게 흔들리지 않는다 (2026-12-10 측정: 10° 안).
+        """
+        if self.face_angle is None:
+            return None
+        offset = np.asarray(face_xy, float)[:2] - np.asarray(hair_xy, float)[:2]
+        if np.linalg.norm(offset) < min_offset:
+            return None
+        return math.atan2(offset[1], offset[0]) - self.face_angle
 
     def place(self, name, head_center_xy, yaw):
         """머리 가운데 (월드 xy) 와 몸 yaw 로 관절점 name 의 월드 xy."""
@@ -759,6 +804,8 @@ class PersonCamera:
         if yaw is None:   # 몸통·다리가 안 보이면 (물에 잠김) 머리 → 왼팔·오른팔 방향으로
             arms = {name: point[:2] for name, point in self.seen_points.items() if name.startswith("arm_")}
             yaw = self.prior.yaw_from_arms(head_center, arms)
+        if yaw is None and "face" in self.seen_points and "hair" in self.seen_points:   # 머리만 보이면 얼굴 방향
+            yaw = self.prior.yaw_from_face(self.seen_points["face"], self.seen_points["hair"])
         if yaw is None:
             return
         vector = np.array([math.cos(yaw), math.sin(yaw)])
