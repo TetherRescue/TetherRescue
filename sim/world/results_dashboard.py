@@ -17,6 +17,8 @@
   python -m sim.world.results_dashboard --run --group 바람   # 바람 묶음만 (약 5분)
 몸집(2026-12-08): '몸집' 묶음 = 빈 바다·월미도의 작은 사람(152.5 cm)·큰 사람(187 cm). --run --group 몸집
 파도(2026-12-08): '파도' 묶음 = 빈 바다 0.1·0.15·0.2·0.5 m, 큰 사람 0.15 m, 월미도 0.3·0.5 m (맵 '파도 높이' 슬라이더와 같은 뜻).
+손 놓침(2026-12-10): '손 놓침' 묶음 = 견인 5 s 뒤 강제 놓침(빈 바다·월미도), 놓침 힘 한계 120 N, 파도 + 200 N.
+  표에 놓침 횟수·다시 잡기까지 평균 시간, 시간별 그래프에 놓친 시각(빨간 점선). --run --group '손 놓침'
 내보내기(2026-12-08): 창의 [내보내기] 또는 --export 폴더 → 대시보드-날짜-시각/ 에 요약.csv (엑셀용, 비교 중이면 이전 값 칸),
   시나리오별 그래프 PNG (화면과 같은 모습), 시간별/ 시나리오별 CSV.
   python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
@@ -64,7 +66,9 @@ class RunSpec:
     사람은 victim.make_victim → Human() 이 config.Human.SIZE 를 쓰므로 장면을 짓는 동안만 그 값을 바꾼다 (person_size).
     파도 높이 (2026-12-08): wave_height = 가장 큰 물결의 높이 [m] (0 = waves 값을 따름). 맵 설정 창 '파도 높이'
     슬라이더와 같은 뜻이다. 맵은 run_sim._apply_wave_height 를 그대로 부르고, 빈 바다는 WAVES_THREE(너울·풍랑·잔물결,
-    미현)를 그 높이로 키운다. 하나개는 슬라이더 값이 유의파고라 뜻이 달라 이 묶음에 넣지 않는다."""
+    미현)를 그 높이로 키운다. 하나개는 슬라이더 값이 유의파고라 뜻이 달라 이 묶음에 넣지 않는다.
+    손 놓침 (2026-12-10): grip_drop = 견인 시작 뒤 이 시간 [s] 에 강제로 한 번 놓침 (HoldMission.request_grip_loss),
+    grip_limit = 놓치는 잡기 힘 한계 [N] (HoldSettings.grip_break_force, None = 기본 250 N)."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -79,9 +83,16 @@ class RunSpec:
     wind_dir: float = 180.
     size: str = 'medium'
     wave_height: float = 0.
+    grip_drop: float = None
+    grip_limit: float = None
 
     def __post_init__(self):
         from sim.water.wind import SPEED_MAX
+
+        if self.grip_drop is not None and not (math.isfinite(self.grip_drop) and self.grip_drop >= 0):
+            raise ValueError('grip_drop 은 None 또는 0 이상 [s]')
+        if self.grip_limit is not None and not (math.isfinite(self.grip_limit) and self.grip_limit > 0):
+            raise ValueError('grip_limit 은 None 또는 0 보다 큰 힘 [N]')
 
         if not (math.isfinite(self.wave_height) and 0. <= self.wave_height <= WAVE_HEIGHT_MAX):
             raise ValueError(f'wave_height 는 0~{WAVE_HEIGHT_MAX:g} m')
@@ -118,6 +129,10 @@ class RunSpec:
             parts.append(f'바람 {self.wind:g} m/s {wind_name(self.wind_dir)}')
         if self.size != 'medium':
             parts.append(SIZE_NAMES[self.size])
+        if self.grip_drop is not None:
+            parts.append(f'견인 {self.grip_drop:g} s 뒤 놓침')
+        if self.grip_limit is not None:
+            parts.append(f'놓침 힘 {self.grip_limit:g} N')
         return ' · '.join(parts)
 
 
@@ -201,8 +216,17 @@ GROUPS = {
         RunSpec('월미도 파도 0.3 m', map='wolmido', wave_height=.3),
         RunSpec('월미도 파도 0.5 m', map='wolmido', wave_height=.5),
     ),
+    # 손 놓침 (2026-12-10 가영): 놓친 뒤 배가 다시 와서 잡는지, 몇 초 걸리는지. 잡기 힘은 잔잔한 물 최대 약 140 N,
+    #   기본 파도 최대 약 229 N (12-10 측정) 이라 힘 한계는 그 아래로 둔다. 놓치지 않는 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
+    '손 놓침': (
+        RunSpec('빈 바다 강제 놓침', grip_drop=5.),
+        RunSpec('빈 바다 놓침 힘 120 N', grip_limit=120.),
+        RunSpec('빈 바다 파도 놓침 힘 200 N', waves='on', grip_limit=200.),
+        RunSpec('월미도 강제 놓침', map='wolmido', grip_drop=5.),
+    ),
 }
-DEFAULT_RUNS = GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집'] + GROUPS['파도']   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
+DEFAULT_RUNS = (GROUPS['맵'] + GROUPS['빈 바다'] + GROUPS['바람'] + GROUPS['몸집'] + GROUPS['파도']
+                + GROUPS['손 놓침'])   # 맵이 기본 (2026-12-07 가영: 시연은 맵이 먼저)
 GROUPS = {'전체': DEFAULT_RUNS, **GROUPS}
 
 
@@ -220,12 +244,16 @@ class RunResult:
     max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N]
     step_ms: float = None       # 물리 한 단계(session.step) 평균 실제 시간 [ms] — 렉 지표 (2026-12-08 가영).
                                 # 화면 그리기는 빼고 잰 값. 동시 실행이면 CPU 를 나눠 써서 조금 크게 나온다 (비교는 같은 방식끼리)
+    grip_losses: int = None     # 견인 중 손 놓친 횟수 (2026-12-10 가영, 12-10 전 결과 파일은 None)
+    regrab_seconds: float = None   # 놓친 뒤 다시 잡기까지 평균 [s]
+    loss_times: list = field(default_factory=list)   # 놓친 시각들 [s] (그래프 빨간 세로선)
     wall_seconds: float = 0.
     series: dict = field(default_factory=dict)   # 이름 → 값 목록 (time 과 길이 같음)
 
     SUMMARY = (('result', '결과'), ('total_time', '전체 [s]'), ('grab_time', '잡은 시각 [s]'),
                ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'),
-               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'), ('step_ms', '물리 1단계 [ms]'))
+               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'), ('grip_losses', '놓침 [회]'),
+               ('regrab_seconds', '다시 잡기 [s]'), ('step_ms', '물리 1단계 [ms]'))
 
     @property
     def run_spec(self):
@@ -262,6 +290,17 @@ class _Scene:
             self.wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(self.world)
             if self.session is not None:
                 self.session.wind = self.wind   # run_sim 화면·글자가 찾는 자리와 같게
+        self._grip_set = spec.grip_drop is None and spec.grip_limit is None
+        self._set_grip()
+
+    def _set_grip(self):
+        """손 놓침 조건을 임무에 한 번 건다. 맵은 출항 뒤에야 임무가 생겨 스텝마다 확인한다."""
+        mission = self.mission
+        if self._grip_set or mission is None:
+            return
+        apply_grip(self.spec, mission)
+        self._grip_set = True
+
 
     @property
     def mission(self):
@@ -274,7 +313,9 @@ class _Scene:
         if self.session is None:
             self._mission.step()
             return self._mission.arrived or self._mission.failed
-        return bool(self.session.step())
+        done = bool(self.session.step())
+        self._set_grip()
+        return done
 
     def outcome(self):
         """(결과, 실패 이유)."""
@@ -288,6 +329,16 @@ class _Scene:
             return 'FAILED', f"출항·항해 중 실패 ({sortie.readings().get('stage')})"
         phase = mission.stage.value if mission is not None else (sortie.stage.value if sortie else '-')
         return 'TIMEOUT', f'{self.time_limit:.0f} s 안에 끝나지 않음 (단계 {phase})'
+
+
+def apply_grip(spec, mission):
+    """spec 의 손 놓침 조건(grip_limit·grip_drop)을 HoldMission 에 건다."""
+    from dataclasses import replace
+
+    if spec.grip_limit is not None:
+        mission.hold = replace(mission.hold, grip_break_force=spec.grip_limit)
+    if spec.grip_drop is not None:
+        mission.request_grip_loss(after=spec.grip_drop)
 
 
 def open_map_session(spec):
@@ -344,6 +395,12 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     out.step_ms = round(step_seconds / steps * 1000, 3) if steps else None
     grab = None if mission is None else mission.grab_time
     out.grab_time = None if grab is None else round(float(grab), 2)
+    if mission is not None:
+        losses = [loss['time'] for loss in mission.grip_losses]
+        out.grip_losses = len(losses)
+        out.loss_times = [round(t, 2) for t in losses]
+        waits = [after - lost for lost, after in zip(losses, mission.regrab_times)]   # n 번째 놓침 → n 번째 다시 잡기
+        out.regrab_seconds = round(sum(waits) / len(waits), 2) if waits else None
     _summarize(out)
     close = getattr(getattr(scene.session, 'sortie', None), 'close', None)
     if close is not None:
@@ -499,7 +556,7 @@ def latest_results_path():
 # ── 이전 결과와 비교 (2026-12-08 가영) ───────────────────────
 # 요약값마다 어느 쪽이 나은지: +1 = 클수록 좋음, -1 = 작을수록 좋음, 0 = 좋고 나쁨 없음 (변화만 보임)
 BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 'max_tilt': -1, 'min_head': 1,
-          'max_force': 0, 'step_ms': -1}
+          'max_force': 0, 'grip_losses': -1, 'regrab_seconds': -1, 'step_ms': -1}
 
 
 def _spec_key(spec):
@@ -624,6 +681,7 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
     with person_size(spec.size):
         mission = build_hold_mission(start=tuple(spec.start), waves=empty_sea_waves(spec),
                                      hold=HoldSettings(after_grab=spec.after_grab))
+    apply_grip(spec, mission)
     world = mission.world
     struggle = next(part for part in world.parts if isinstance(part, Struggle))
     if no_shadow:
@@ -1074,6 +1132,8 @@ class Dashboard:
             ax.margins(x=0)
             if result.grab_time is not None:
                 ax.axvline(result.grab_time, color=THEME['text2'], linestyle=(0, (1, 2)), linewidth=1)
+            for lost in result.loss_times:   # 손 놓친 시각
+                ax.axvline(lost, color=STATUS['FAILED'][0], linestyle=(0, (1, 2)), linewidth=1)
         for ax in axes[:-1]:
             ax.tick_params(labelbottom=False)
         force.set_xlabel('시간 [s]', fontsize=8, color=THEME['text2'])
