@@ -90,6 +90,10 @@ class Struggle:
     #   잡은 뒤 GRIP_PULL_SECONDS 동안 고정 위치(weld 상대 위치)를 옮겨 구명환 잡는 점을 손 잡기 점으로 끌어온다.
     #   구명환 기울기는 잡은 순간 그대로. grasp.py(공용)는 고치지 않고 여기서 weld 값만 옮긴다.
     GRIP_PULL_SECONDS = .5
+    # 놓친 뒤(견인 중 손 놓침, hold_mission 2026-12-10) 팔 고정 형상 ↔ 배 접촉을 되돌리는 손 ↔ 잡는 점 거리 [m].
+    #   홈 안에서 놓치자마자 옆으로 뻗은 팔이 홈 다리와 겹친 채 접촉이 켜지면 크게 튕겨 나간다 → 홈 밖으로 멀어진 뒤에
+    #   되돌린다. 그 전에 다시 잡으면 그대로 둔다 [시험값]
+    ARM_RESTORE_GAP = 1.0
     # 배 손잡이를 잡은 뒤 팔 (2026-12-07 가영, 동경 요청): 두 손을 손 잡기 점(HoldGrip 이 머리 위로 옮긴 자리)에 모아
     #   손잡이를 쥔 모습으로 그린다. 옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않는다 (Contacts.HELD_ARM,
     #   홈 안으로 끌려 들어갈 때 홈 다리에 걸리던 문제). 손이 모이는 시간은 GRIP_PULL_SECONDS.
@@ -308,6 +312,10 @@ class Struggle:
                 model.geom_contype[gid], model.geom_conaffinity[gid] = contype, conaffinity
         self._arms_free = free
 
+    def _grip_gap(self, data):
+        """손 잡기 점 ↔ 잡는 점 거리 [m]."""
+        return float(np.linalg.norm(data.site_xpos[self.grasp.hand_site] - data.site_xpos[self.grasp.target_site]))
+
     def hold_weight(self, data):
         """잡은 뒤 두 손을 손 잡기 점으로 모은 정도 0~1 (GRIP_PULL_SECONDS 동안 부드럽게 0 → 1). 안 잡았으면 0."""
         if not self._held(data) or self._held_since is None:
@@ -333,9 +341,12 @@ class Struggle:
         """(눕는 정도 0~1, 자세 유지 세기 0~1). 잡기 전 (0, 1). 잡은 뒤 LAY_SECONDS 동안 뒤로 눕고, 그 뒤로도 자세 유지
         토크를 그대로 두어 누운 채 끌려간다 (풀면 다리가 가라앉아 몸이 다시 서고 견인이 느려진다)."""
         if not self._held(data):
+            if self._held_since is not None:   # 막 놓쳤다: 처음 자리로 헤엄쳐 돌아가지 않고 놓친 자리에서 버틴다
+                self._home = None
             self._held_since = None
             self._grip_from = None
-            self._set_arms_free(False)
+            if self._arms_free and self._grip_gap(data) > self.ARM_RESTORE_GAP:
+                self._set_arms_free(False)
             return 0., 1.
         if self._held_since is None:
             self._held_since = data.time

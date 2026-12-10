@@ -90,17 +90,25 @@ def test_drawn_hands_reach_for_the_handle(held):
             assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
 
 
-def test_release_restores_arm_contacts(held):
+def test_release_restores_arm_contacts_once_away_from_the_handle(held):
+    """2026-12-10 견인 중 손 놓침: 홈 안에서 놓치자마자 팔 접촉을 켜면 홈 다리와 겹친 팔이 튕겨 나간다 →
+    손이 손잡이에서 ARM_RESTORE_GAP 넘게 멀어진 뒤에 되돌린다."""
     mission, struggle = held
     model, data = mission.world.model, mission.world.data
     mission.grasp.release(model, data)
-    struggle.pose_schedule(data)
     try:
+        struggle.pose_schedule(data)
+        assert struggle._grip_gap(data) < struggle.ARM_RESTORE_GAP
+        for gid in _arm_geoms(model):
+            assert (model.geom_contype[gid], model.geom_conaffinity[gid]) == config.Contacts.HELD_ARM
+        assert struggle.hold_weight(data) == 0.
+        struggle.ARM_RESTORE_GAP = -1.   # 멀어진 것으로 친다
+        struggle.pose_schedule(data)
         for gid in _arm_geoms(model):
             assert (model.geom_contype[gid], model.geom_conaffinity[gid]) == (
                 config.Contacts.HUMAN, config.Contacts.HUMAN_AFFINITY)
-        assert struggle.hold_weight(data) == 0.
     finally:
+        del struggle.ARM_RESTORE_GAP
         data.eq_active[mission.grasp.eq_id] = True
 
 

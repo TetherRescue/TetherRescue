@@ -155,6 +155,16 @@ class HoldSettings:
     # 재접근 간격·완료 평균 시간은 발사 구조(LaunchSettings)와 같다
     tow_reapproach_margin: float = .05
     completion_average_seconds: float = 3.
+    # 견인 중 손 놓침 (2026-12-10 가영): 잡기 힘(grip_force, 수평)이 grip_break_force [N] 를 grip_break_seconds [s]
+    #   넘게 이어지면 사람이 손을 놓친다. 2026-12-10 측정 ((8, 3) 출발, 견인 10 m): 잔잔한 물 평균 69·최대 140 N,
+    #   기본 파도(WAVES_DEFAULT) 평균 63·최대 229 N (순간) → 둘 다 놓치지 않는 값으로 둔다 [시험값].
+    #   놓치면 배가 다시 와서 다시 잡는다: 손 ↔ 손잡이가 freeze_range 안이면 그 자리에서 잡기 대기(GRAB), 멀면 처음처럼
+    #   접근(APPROACH)부터. 놓친 횟수가 max_regrabs 를 넘으면 GRIP_LOST 로 멈춘다.
+    grip_break_force: float = 250.
+    grip_break_seconds: float = .5
+    max_regrabs: int = 3
+    # 놓친 뒤 다시 잡을 수 있기까지 [s]. 없으면 놓친 그 스텝에 손이 아직 손잡이 옆이라 바로 다시 잡았다 [시험값]
+    regrab_delay: float = 3.
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -168,6 +178,8 @@ class HoldSettings:
                 continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('잡기 구조 설정은 유한한 양수여야 합니다.')
+        if int(self.max_regrabs) != self.max_regrabs:
+            raise ValueError('max_regrabs 는 정수여야 합니다.')
         if self.standoff >= self.reach:
             raise ValueError('standoff 는 reach 보다 작아야 멈춘 자리에서 잡을 수 있습니다.')
         if self.staging <= self.standoff:
@@ -390,12 +402,23 @@ class HoldMission:
         if self.tow_avoid is not None and self.controller.camera is not None:
             self.controller.camera.close()
             self.controller.camera = self.controller.memory = None
+        parked = getattr(self, '_parked_camera', None)
+        if parked is not None:
+            parked[0].close()
+        self._parked_camera = None   # 손을 놓친 동안 치워 둔 견인용 장애물 카메라 (camera, memory)
         self.stage = HoldStage.APPROACH
         self._wait_xy = None   # 잡기를 기다리며 멈출 자리 (월드 xy, 무게중심)
         self._wait_settings = None   # 잡기 대기에 들어설 때의 제어 설정 (자리를 고정하면 정착 범위를 넓힌 값으로 바꿈)
         if self._struggle is not None:
             self._struggle.set_waiting(False)
-        self.grab_time = None
+        self.grab_time = None   # 처음 잡은 시각 (다시 잡아도 바꾸지 않는다)
+        self.regrab_times = []   # 손을 놓친 뒤 다시 잡은 시각들
+        self.grip_losses = []    # 손 놓침 기록: dict(time, reason, force, tow_progress)
+        self._grip_over_since = None   # 잡기 힘이 grip_break_force 를 넘기 시작한 시각
+        self._regrab_after = None   # 놓친 뒤 이 시각부터 다시 잡을 수 있다
+        self._grip_loss_after = None   # 강제 놓침 (request_grip_loss): 견인 시작 뒤 이 시간 [s] 이 지나면 놓친다
+        self._tow_start_time = None
+        self._tow_target = None   # 처음 잡을 때 정한 견인 목표 (다시 잡아도 그대로)
         self._human_start = None
         self._complete_since = None
         self._tow_recent = WindowMean(self.hold.completion_average_seconds)   # (사람 vx, vy, 잡기 힘)
@@ -434,7 +457,8 @@ class HoldMission:
         phase = f'APPROACH / {self.approach.stage.value}' if self.stage == HoldStage.APPROACH else self.stage.value
         state.update(phase=phase, held=grab['held'], hand_gap=grab['distance'],
                      hand_relative_speed=grab['relative_speed'], tension=self.grip_force(), tow_progress=progress,
-                     human_speed=float(np.linalg.norm(velocity[:2])), inverted=self.robot.inverted)
+                     human_speed=float(np.linalg.norm(velocity[:2])), inverted=self.robot.inverted,
+                     grip_losses=len(self.grip_losses))
         if self.person_camera is not None:
             state.update(self.person_camera.readings())
         return state
@@ -459,7 +483,7 @@ class HoldMission:
         self.world.acc.apply(self.world.model, self.world.data)
         # 시간 초과면 지금 자세가 정상이라 그대로, 수치 오류면 마지막 정상 자세를 그린다
         if self.failure.code in (FailureCode.STAGE_TIMEOUT, FailureCode.MISSION_TIMEOUT,
-                                 FailureCode.INFERENCE_TIMEOUT):
+                                 FailureCode.INFERENCE_TIMEOUT, FailureCode.GRIP_LOST):
             data = self.world.data
             pose = (data.qpos, data.act, data.time)
         else:
@@ -526,10 +550,16 @@ class HoldMission:
 
     def _start_tow(self):
         data = self.world.data
-        self.grab_time = float(data.time)
-        self._human_start = data.xpos[self.human_body, :2].copy()
-        self.controller.target_xy[:] = (data.xipos[self.robot.body_id, :2]
-                                        + self.settings.tow_distance * self.approach.direction)
+        if self._tow_target is None:
+            self.grab_time = float(data.time)
+            self._human_start = data.xpos[self.human_body, :2].copy()
+            self._tow_target = (data.xipos[self.robot.body_id, :2]
+                                + self.settings.tow_distance * self.approach.direction)
+        else:   # 놓친 뒤 다시 잡음: 견인 목표·진행 기준점은 처음 잡을 때 그대로
+            self.regrab_times.append(float(data.time))
+        self._grip_over_since = None
+        self._tow_start_time = float(data.time)
+        self.controller.target_xy[:] = self._tow_target
         tolerance = self.hold.tow_end_tolerance
         self.controller.settings = replace(
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.hold.tow_speed_gain,
@@ -540,12 +570,77 @@ class HoldMission:
         if self.tow_avoid is not None:
             from sim.robot.obstacle import CameraObstacleSensor, ObstacleMemory
 
+            if self._parked_camera is not None:   # 놓친 동안 치워 둔 카메라를 다시 단다
+                self.controller.camera, self.controller.memory = self._parked_camera
+                self._parked_camera = None
             if self.controller.camera is None:
                 self.controller.camera = CameraObstacleSensor(self.world, self.robot, self.tow_avoid)
                 self.controller.memory = ObstacleMemory(self.tow_avoid.memory_seconds)
             self.controller.memory.clear()
         self._tow_recent.reset()
         self.stage = HoldStage.TOW
+
+    def request_grip_loss(self, after=0.):
+        """시험·시연용 강제 손 놓침: 견인이 시작되고 after [s] 뒤에 사람이 손을 놓친다 (한 번).
+        지금 견인 중이면 이번 견인 시작 기준이다."""
+        if not math.isfinite(after) or after < 0:
+            raise ValueError('after 는 0 이상 유한한 값이어야 합니다.')
+        self._grip_loss_after = float(after)
+
+    def _check_grip(self, state):
+        """견인 중 손을 놓쳤는지 보고, 놓쳤으면 다시 잡으러 간다 (True). 호출 전 readings() 로 state 를 얻는다."""
+        now = float(self.world.data.time)
+        reason = None
+        if not state['held']:
+            reason = 'released'   # 다른 곳에서 잡기 제약을 풀었다
+        elif self._grip_loss_after is not None and now - self._tow_start_time >= self._grip_loss_after - 1e-9:
+            reason = 'forced'
+        elif state['tension'] > self.hold.grip_break_force:
+            if self._grip_over_since is None:
+                self._grip_over_since = now
+            if now - self._grip_over_since >= self.hold.grip_break_seconds - 1e-9:
+                reason = 'force'
+        else:
+            self._grip_over_since = None
+        if reason is None:
+            return False
+        self._lose_grip(reason, state)
+        return True
+
+    def _lose_grip(self, reason, state):
+        """손을 놓는다. 다시 잡기를 max_regrabs 번 넘게 해야 하면 GRIP_LOST 로 멈추고, 아니면
+        손이 freeze_range 안이면 그 자리에서 잡기 대기(GRAB), 멀면 접근(APPROACH)부터 다시 한다."""
+        import mujoco
+
+        model, data = self.world.model, self.world.data
+        if reason == 'forced':
+            self._grip_loss_after = None
+        self._grip_over_since = None
+        self.grasp.release(model, data)
+        mujoco.mj_forward(model, data)
+        self.grip_losses.append(dict(time=float(data.time), reason=reason, force=float(state['tension']),
+                                     tow_progress=float(state['tow_progress'])))
+        self._complete_since = None
+        self._tow_recent.reset()
+        self._regrab_after = float(data.time) + self.hold.regrab_delay
+        if len(self.grip_losses) > self.hold.max_regrabs:
+            self.watchdog.trip(FailureCode.GRIP_LOST, data.time, self._watch_stage(),
+                               f'Grip lost {len(self.grip_losses)} times during tow '
+                               f'(max re-grabs {self.hold.max_regrabs:g})')
+            return
+        if self.controller.camera is not None:   # 견인용 장애물 카메라는 다시 견인할 때까지 치워 둔다
+            self._parked_camera = (self.controller.camera, self.controller.memory)
+            self.controller.camera = self.controller.memory = None
+        self._wait_xy = self._wait_settings = None
+        if self.grasp.metrics(model, data)['distance'] <= self.hold.freeze_range:
+            self.controller.settings = replace(self.approach.navigation, max_speed=self.approach.settings.docking_speed)
+            self.controller.reset()
+            self.stage = HoldStage.GRAB
+        else:
+            lowest = self.approach.minimum_observed_clearance
+            self.approach.reset()
+            self.approach.minimum_observed_clearance = min(lowest, self.approach.minimum_observed_clearance)
+            self.stage = HoldStage.APPROACH
 
     def _step_active(self):
         import mujoco
@@ -569,7 +664,8 @@ class HoldMission:
                 return
             self.stage = HoldStage.GRAB
         if self.stage == HoldStage.GRAB:
-            if self.grasp.try_grab(model, data, delivery_ready=self.in_slot()):
+            ready = self.in_slot() and (self._regrab_after is None or data.time >= self._regrab_after)
+            if self.grasp.try_grab(model, data, delivery_ready=ready):
                 mujoco.mj_forward(model, data)
                 self._start_tow()
             else:
@@ -598,6 +694,8 @@ class HoldMission:
         # 견인 중엔 사람이 배를 잡고 붙어 있으므로 선체 ↔ 사람 간격 검사(approach.check_clearance)는 하지 않는다
         self.controller.step()
         state = self.readings()
+        if self._check_grip(state):
+            return
         velocity, _ = body_velocity_w(model, data, self.human_body)
         self._tow_recent.add(float(data.time), (velocity[0], velocity[1], state['tension']))
         # 손으로 잡고 있어 멈춘 뒤에도 잡기 힘이 남는다 (줄처럼 느슨해지지 않음) → 힘 조건은 보지 않고,
@@ -660,7 +758,8 @@ def build_hold_mission(*, start=(8., 3.), victim=(0., 0.), yaw=0., tow_heading=0
 
 
 def apply_failure_demo(mission, kind):
-    """Watchdog 중단 동작 확인용 오류 주입 (시험·시연에서만). kind: timeout·nonfinite·warning·inference."""
+    """Watchdog 중단 동작 확인용 오류 주입 (시험·시연에서만). kind: timeout·nonfinite·warning·inference·grip.
+    grip 은 멈추지 않고 견인 중 손 놓침 → 다시 잡기를 보여 준다."""
     import mujoco
 
     if kind == 'timeout':
@@ -669,6 +768,9 @@ def apply_failure_demo(mission, kind):
         mission.world.data.qpos[0] = float('nan')
     elif kind == 'warning':
         mission.world.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number += 1
+    elif kind == 'grip':
+        # 견인 5초 뒤 사람이 손을 놓친다 → 배가 다시 와서 다시 잡는다 (실패가 아니라 복구 시연)
+        mission.request_grip_loss(after=5.)
     elif kind == 'inference':
         # 다음 step 이 시계를 읽을 때 제한 시각이 되도록, 요청은 0초에 고정한다
         mission.request_inference(now=0.0)
