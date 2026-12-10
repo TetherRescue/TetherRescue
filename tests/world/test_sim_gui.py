@@ -120,6 +120,9 @@ def test_window_runs_the_wolmido_scene_and_reacts_to_controls():
                 seen['status'] = window.status.cget('text')
                 seen['lookat'] = window.screen.cam.lookat.copy()
                 seen['boat'] = session.world.data.xpos[window.boat].copy()
+                seen['people'] = window.monitor.people.get('1.0', 'end')
+                seen['events'] = window.monitor.events.get('1.0', 'end')
+                seen['progress'] = window.monitor.progress.cget('text')
                 state['quit'] = True
             root.after(100, script)
 
@@ -133,6 +136,11 @@ def test_window_runs_the_wolmido_scene_and_reacts_to_controls():
         assert 'WOLMIDO' in seen['status'] and 'wave 0.40 m' in seen['status']   # 슬라이더가 바로 반영
         np.testing.assert_allclose(seen['lookat'][:2], seen['boat'][:2], atol=1.)   # 배 따라가기
         assert session.world.data.time > 1.
+        # 구조 모니터링: 월미도는 판정할 사람이 익수자 한 명, 단계 바뀜이 이벤트로 남는다
+        assert '사람 1명' in seen['people'] and '익수자' in seen['people'], seen['people']
+        assert '단계:' in seen['events'], seen['events']
+        assert seen['progress']
+        assert window.monitor.source is None   # 장면을 닫으면 판정기도 닫는다
     finally:
         session_close = getattr(getattr(locals().get('session'), 'sortie', None), 'close', None)
         if session_close is not None:
@@ -158,3 +166,43 @@ def test_scene_change_or_reset_returns_the_setup_to_open_next():
         assert window.drive(session) == state['setup']
     finally:
         root.destroy()
+
+
+def test_wolmido_judge_runs_without_its_own_camera():
+    """GUI 는 카메라 화면이 따로 있어 monitor.WolmidoSource 의 회전대 카메라를 만들지 않는다 (camera=False)."""
+    from sim.world import monitor
+
+    session = run_sim.open_session(run_sim.SceneSetup('wolmido'), argparse.Namespace(launch_delay=3., victim_range=200.))
+    source = monitor.WolmidoSource(session.mission, shore=session.shore, camera=False)
+    try:
+        assert source.camera is None and source.feed is None
+        for _ in range(500):
+            session.step()
+            source.update()
+        snap = source.snapshot()
+        assert snap.camera is None and snap.camera_note == '카메라 없음'
+        assert [person.label for person in snap.people] == ['익수자']
+    finally:
+        source.close()
+
+
+@pytest.mark.parametrize('argv,expected', [([], 'gui'), (['--viewer'], 'viewer')])
+def test_run_sim_opens_the_gui_by_default(monkeypatch, argv, expected):
+    opened = []
+    monkeypatch.setattr(sim_gui, 'run_gui', lambda setup, args: opened.append(('gui', setup)))
+    monkeypatch.setattr(run_sim, 'run_with_panel', lambda setup, args: opened.append(('viewer', setup)))
+    monkeypatch.setattr(run_sim, '_flush_and_exit', lambda code: opened.append(('exit', code)))
+    monkeypatch.setattr('sys.argv', ['run_sim', '--map', 'wolmido', *argv])
+    run_sim.main()
+    assert opened == [(expected, run_sim.SceneSetup('wolmido')), ('exit', 0)]
+
+
+def test_live_panel_keeps_the_old_viewer_window(monkeypatch):
+    from sim.world import live_panel
+
+    calls = []
+    monkeypatch.setattr(live_panel, 'install', lambda: calls.append('install'))
+    monkeypatch.setattr(run_sim, 'main', lambda: calls.append(list(__import__('sys').argv[1:])))
+    monkeypatch.setattr('sys.argv', ['live_panel', '--map', 'wolmido'])
+    live_panel.main()
+    assert calls == ['install', ['--map', 'wolmido', '--viewer']]
