@@ -72,6 +72,8 @@ def _long_range_approach():
         # 항로 한가운데 암초(coast_map REEF_CENTER)를 배 카메라로 보고 돌아간다 (sim/robot/obstacle.py).
         #   꺼 두면 GPS 로 곧장 가다 암초에 박혀 멈춘다.
         avoid_obstacles=True,
+        # 파도에 돌아가도 후진하지 않고 제자리에서 돌아 전진 (phase_manager.ApproachSettings.turn_in_place)
+        turn_in_place=True,
     )
 
 

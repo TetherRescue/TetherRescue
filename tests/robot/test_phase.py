@@ -210,3 +210,22 @@ def test_window_mean_waits_until_full_and_resets_when_time_goes_back():
 def test_window_mean_rejects_invalid_seconds(seconds):
     with pytest.raises(ValueError):
         WindowMean(seconds)
+
+
+@pytest.mark.parametrize('yaw_deg', [135., 179.])
+def test_turn_in_place_goes_forward_instead_of_reversing(yaw_deg):
+    """turn_in_place: 목표가 뒤쪽이면 후진하지 않고 제자리에서 돌아 전진한다 (파도에 돌아간 배, 2026-12-10).
+    잔잔한 물 40 m 측정: 후진 24 s, 제자리 회전 16~17 s."""
+    from dataclasses import replace
+    from sim.world.sortie import _long_range_approach
+
+    yaw = math.radians(yaw_deg)
+    manager = build_approach_demo(start=(0., 0.), target=(40., 0.), yaw=yaw)
+    manager.settings = replace(_long_range_approach(), avoid_obstacles=False)
+    manager.reset()
+    world = manager.world
+    while world.data.time < 30 and manager.readings()['distance'] > 3.:
+        manager.step()
+        assert not manager.reversing
+    assert manager.readings()['distance'] <= 3., manager.readings()
+    assert world.data.time < 20.

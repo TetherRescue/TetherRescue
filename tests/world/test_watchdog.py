@@ -135,13 +135,17 @@ def test_post_step_warning_stops_before_any_further_physics(monkeypatch):
     assert mission.world.data.time == pytest.approx(mission.world.model.opt.timestep)
 
 
-def test_existing_clearance_error_uses_the_same_failed_state():
+def test_clearance_error_holds_in_place_instead_of_failing():
+    """선체와 사람이 닿을 뻔하면 미션을 끝내지 않고 그 자리에 멈춰 잡기를 기다린다 (2026-12-10 동경:
+    물러났다 다시 접근하지 않음 — 1 분 1 초를 다투고 사람이 헤엄쳐 온다). 물리는 계속 돈다."""
     mission = build_hold_mission()
     human = mission.world.model.body(config.Names.HUMAN_BODY).id
     mission.world.data.qpos[:2] = mission.world.data.xpos[human, :2]
-    assert mission.step() is False
-    assert mission.failure.code == FailureCode.CONTROL_ERROR
-    assert mission.world.data.time == 0
+    assert mission.step() is True
+    assert mission.stage == HoldStage.GRAB and mission.clearance_holds >= 1 and not mission.failed
+    for _ in range(50):
+        assert mission.step() is True
+    assert not mission.failed and mission.world.data.time > 0
 
 
 def test_failure_requires_explicit_reset_and_restores_start():
