@@ -72,8 +72,8 @@ def main():
     parser.add_argument('--yaw', type=float, default=180, help='배의 출발 방향 [도]')
     parser.add_argument('--heading', type=float, default=0, help='견인 방향 [도]')
     parser.add_argument('--timeout', type=float, default=300, help='headless 제한 시뮬레이션 시간 [초]')
-    parser.add_argument('--failure-demo', choices=('timeout', 'nonfinite', 'warning', 'inference'),
-                        help='Watchdog 중단 동작을 확인하는 오류 주입 시연')
+    parser.add_argument('--failure-demo', choices=('timeout', 'nonfinite', 'warning', 'inference', 'grip'),
+                        help='Watchdog 중단 동작을 확인하는 오류 주입 시연 (grip: 견인 중 손 놓침 → 다시 잡기)')
     args = parser.parse_args()
     if not math.isfinite(args.speed) or args.speed <= 0:
         parser.error('--speed 는 양수여야 합니다.')

@@ -19,6 +19,7 @@ class FailureCode(str, Enum):
     ENGINE_WARNING = 'ENGINE_WARNING'
     CONTROL_ERROR = 'CONTROL_ERROR'
     INFERENCE_TIMEOUT = 'INFERENCE_TIMEOUT'
+    GRIP_LOST = 'GRIP_LOST'   # 견인 중 손을 놓쳐 다시 잡기를 정한 횟수보다 많이 해야 할 때 (hold_mission, 2026-12-10)
 
 
 @dataclass(frozen=True)
