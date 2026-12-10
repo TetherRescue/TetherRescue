@@ -206,3 +206,51 @@ def test_live_panel_keeps_the_old_viewer_window(monkeypatch):
     monkeypatch.setattr('sys.argv', ['live_panel', '--map', 'wolmido'])
     live_panel.main()
     assert calls == ['install', ['--map', 'wolmido', '--viewer']]
+
+
+def test_wheel_burst_from_one_notch_zooms_once():
+    """WSLg 는 휠 한 칸에 이벤트를 여러 개 보낸다: WHEEL_GAP_MS 안의 같은 방향 이벤트는 한 칸 (2026-12-10)."""
+    window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
+    window._last_wheel = None
+    zooms = []
+    window.zoom = zooms.append
+    event = lambda ms: type('E', (), {'time': ms})
+    for ms in (1000, 1005, 1010, 1020):   # 한 칸에 몰려온 4개
+        window._wheel(event(ms), 1)
+    window._wheel(event(1025), -1)         # 방향이 바뀌면 바로
+    window._wheel(event(1200), -1)         # 충분히 뒤의 다음 칸
+    assert zooms == [1, -1, -1]
+
+
+def test_render_thread_closes_quickly_while_drawing():
+    """그리는 중에 close 해도 바로 끝난다 (예전엔 종료 신호를 지워 3초 기다렸다 — 처음부터·맵 바꾸기 때 멈춤)."""
+    model = mujoco.MjModel.from_xml_string('<mujoco><worldbody><geom type="sphere" size="1"/></worldbody></mujoco>')
+    data = mujoco.MjData(model)
+    for _ in range(5):
+        view = sim_gui.RenderThread(model)
+        view.submit(data, sim_gui._Screen(model))
+        started = time.monotonic()
+        view.close()
+        assert time.monotonic() - started < 1.
+        assert not view.thread.is_alive()
+
+
+def test_main_view_ignores_fov_changed_by_another_camera_meanwhile():
+    """사람 카메라가 그리는 동안 model.vis 시야각을 바꿔도 큰 화면은 맡길 때의 시야로 그린다
+    (2026-12-10 "가만히 있어도 줌인·줌아웃이 빠르게 반복")."""
+    model = mujoco.MjModel.from_xml_string(
+        '<mujoco><worldbody><light pos="0 0 5"/><geom type="box" size="1 1 1" rgba="1 0 0 1"/></worldbody></mujoco>')
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    view = sim_gui.MainView(model, 160, 90)
+    try:
+        screen = sim_gui._Screen(model)
+        screen.cam.distance = 6.
+        extent = float(model.stat.extent)
+        projection = (float(model.vis.global_.fovy), model.vis.map.znear * extent, model.vis.map.zfar * extent)
+        before = view.render(data, screen).copy()
+        model.vis.global_.fovy = 30.   # person_camera._projection 이 그리는 중
+        assert not np.array_equal(view.render(data, screen), before)
+        assert np.array_equal(view.render(data, screen, projection=projection), before)
+    finally:
+        view.close()
