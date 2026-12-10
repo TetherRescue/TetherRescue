@@ -1,4 +1,4 @@
-"""전체 시뮬레이션 GUI: python -m sim.world.sim_gui (2026-12-10 가영)
+"""전체 시뮬레이션 GUI: python -m sim.run_sim (= python -m sim.world.sim_gui) (2026-12-10 가영)
 
 run_sim 과 같은 장면·설정을 창 하나에서 본다·조절한다. MuJoCo 창(viewer)은 띄우지 않는다: 물리는 뒤에서 돌고,
 화면은 창 없는 렌더러(mujoco.Renderer)로 그려 이 창 안에 보여 준다 (팀 결정: "전체 시뮬레이션은 GUI 로").
@@ -11,11 +11,12 @@ run_sim 과 같은 장면·설정을 창 하나에서 본다·조절한다. MuJo
          카메라 화면, 일시정지·계속·처음부터·종료) + 맨 위 [실시간 그래프]·[결과 대시보드] (live_panel)
   가운데 3D 화면. 왼쪽 끌기 = 돌리기, 오른쪽 끌기 = 옮기기, 휠 = 확대·축소, 두 번 누르기 = 그 자리를 가운데로.
          아래 [처음 시점]·[배 따라가기]
-  오른쪽 카메라 화면 (앞 카메라 / 추적 카메라: 설정의 '카메라 화면'으로 고름), 상태 글자 (run_sim 화면 왼쪽 위 글자)
+  오른쪽 카메라 화면 (앞 카메라 / 추적 카메라: 설정의 '카메라 화면'으로 고름), 상태 글자 (run_sim 화면 왼쪽 위 글자),
+         구조 모니터링 (monitor.py 판정: 경보 줄·구조 진행·사람별 정상/의심/익수·이벤트 기록)
 
-run_sim.py(태수 담당)는 고치지 않는다. 장면 만들기(open_session)·조절 반영(apply_controls)·설정 창(_build_panel)·
-작은 카메라 화면(BowCameraInset·TrackingInset)을 가져다 쓰고, viewer 대신 이 파일의 화면(_Screen·MainView)에 그린다.
-run_sim 을 그냥 실행하면 예전 그대로 MuJoCo 창이 뜬다.
+run_sim 의 장면 만들기(open_session)·조절 반영(apply_controls)·설정 창(_build_panel)·작은 카메라 화면
+(BowCameraInset·TrackingInset)을 가져다 쓰고, viewer 대신 이 파일의 화면(_Screen·MainView)에 그린다.
+run_sim.main 은 기본으로 이 창을 연다 (run_sim.py 는 태수 담당이라 main 의 분기만 고쳤다). 예전 MuJoCo 창은 run_sim --viewer.
 """
 
 import argparse
@@ -238,6 +239,119 @@ def _photo(image):
     return ImageTk.PhotoImage(Image.fromarray(image))
 
 
+class RescueMonitor:
+    """구조 모니터링 (monitor.py 의 판정 부분, 가영): 경보 줄, 구조 진행, 사람별 상태(정상·의심·익수), 이벤트 기록.
+
+    판정은 monitor.HanagaeSource·WolmidoSource 를 그대로 쓴다 (사람마다 DistressJudge + AlarmFilter, 시뮬은 읽기만).
+    카메라 영상·지도는 GUI 가운데 3D 화면과 오른쪽 위 카메라 화면이 맡으므로 여기서는 그리지 않는다.
+    """
+
+    MAX_PEOPLE = 6
+    MAX_EVENTS = 10
+    BG, FG, DIM = '#1f2328', '#f0f0f0', '#8b949e'
+
+    def __init__(self, parent):
+        from sim.world import monitor
+
+        self.colors = monitor.LEVEL_COLOR
+        self.level_text = monitor.LEVEL_TEXT
+        self.source = None
+        frame = tk.Frame(parent, bg=self.BG)
+        frame.pack(fill='both', expand=True, padx=6, pady=(0, 6))
+        title = tk.Label(frame, text='구조 모니터링', bg=self.BG, fg=self.FG, anchor='w')
+        title.pack(fill='x')
+        self.banner = tk.Label(frame, text='경보 없음', bg='#30363d', fg=self.FG, anchor='w', padx=8, pady=4)
+        self.banner.pack(fill='x', pady=(2, 4))
+        self.progress = tk.Label(frame, text='', bg=self.BG, fg=self.FG, anchor='w')
+        self.progress.pack(fill='x')
+        self.people = self._text(frame, self.MAX_PEOPLE + 1)
+        self.events = self._text(frame, self.MAX_EVENTS)
+        for level, color in self.colors.items():
+            for widget in (self.people, self.events):
+                widget.tag_configure(level, foreground=color)
+        self.events.tag_configure('time', foreground=self.DIM)
+        self._shown = None
+
+    def _text(self, parent, lines):
+        widget = tk.Text(parent, height=lines, width=40, bg='#161b22', fg=self.FG, relief='flat', bd=0,
+                         highlightthickness=0, wrap='none', padx=6, pady=4, cursor='arrow')
+        widget.pack(fill='x', pady=(4, 0))
+        widget.configure(state='disabled')
+        return widget
+
+    def attach(self, session):
+        """새 장면의 판정기를 만든다 (맵을 바꾸거나 처음부터 할 때마다)."""
+        from sim.world import monitor
+
+        self.detach()
+        if getattr(session, 'sortie', None) is not None:
+            self.source = monitor.HanagaeSource(session.sortie)
+        else:
+            self.source = monitor.WolmidoSource(session.mission, shore=session.shore, camera=False)
+        self._shown = None
+
+    def detach(self):
+        close = getattr(self.source, 'close', None)
+        if close is not None:
+            close()
+        self.source = None
+
+    def update(self):
+        """물리 한 걸음마다 부른다 (판정기는 SAMPLE_DT 마다만 관측을 넣는다)."""
+        if self.source is not None:
+            self.source.update()
+
+    def refresh(self, now):
+        """화면 글자를 다시 쓴다 (바뀐 게 있을 때만). now: 지금 시뮬 시각 [s]."""
+        from sim.world import alarm, monitor
+
+        if self.source is None:
+            return
+        watch = self.source.watch
+        people = watch.states()
+        events = watch.events[-self.MAX_EVENTS:]
+        progress = self.source._progress()
+        key = (tuple((p.id, p.level, p.alarm, round(p.since, 1)) for p in people), len(watch.events), progress)
+        if key == self._shown:
+            return
+        self._shown = key
+        worst = max(people, key=lambda p: alarm.ALARM_ORDER[p.alarm], default=None)
+        if worst is None or worst.alarm == alarm.NONE:
+            self.banner.configure(text='경보 없음', bg='#30363d')
+        else:
+            color = self.colors[monitor.DANGER if worst.alarm == alarm.ALARM else monitor.WATCH]
+            x, y = worst.pos
+            self.banner.configure(text=f'{alarm.ALARM_TEXT[worst.alarm]}  {worst.label}  ({x:.0f}, {y:.0f}) m', bg=color)
+        value, name, number = progress
+        bar = '' if value is None else ' ' + '█' * int(round(10 * value)) + '░' * (10 - int(round(10 * value)))
+        self.progress.configure(text=f'{name}{bar}  {number}'.strip())
+        self._write(self.people, [(f'사람 {len(people)}명 (위험한 순)', None)] + [
+            (f"● {p.label:<8} {self.level_text[p.level]:<3} {now - p.since:4.0f}s"
+             + (f'  {alarm.ALARM_TEXT[p.alarm]}' if p.alarm != alarm.NONE else ''), p.level)
+            for p in people[:self.MAX_PEOPLE]])
+        self._write(self.events, [(f'{int(t // 60):02d}:{t % 60:04.1f}  {text}', _event_level(text))
+                                  for t, text in reversed(events)])
+
+    @staticmethod
+    def _write(widget, rows):
+        widget.configure(state='normal')
+        widget.delete('1.0', 'end')
+        for index, (text, tag) in enumerate(rows):
+            widget.insert('end', ('\n' if index else '') + text, () if tag is None else (tag,))
+        widget.configure(state='disabled')
+
+
+def _event_level(text):
+    """이벤트 글자 색: 익수·경보는 빨강, 의심·주의는 노랑."""
+    from sim.world import monitor
+
+    if '익수' in text and '해제' not in text:
+        return monitor.DANGER
+    if '의심' in text or '주의' in text:
+        return monitor.WATCH
+    return None
+
+
 class SimWindow:
     """창 하나: 왼쪽 설정, 가운데 3D 화면, 오른쪽 카메라 화면·상태 글자."""
 
@@ -294,7 +408,8 @@ class SimWindow:
         self.camera_label.pack(padx=6)
         self.status = tk.Label(right, text='', bg='#1f2328', fg='#f0f0f0', justify='left', anchor='nw',
                                font=('DejaVu Sans Mono', 10), wraplength=run_sim.BowCameraInset.WIDTH)
-        self.status.pack(fill='both', expand=True, padx=6, pady=6)
+        self.status.pack(fill='x', padx=6, pady=6)
+        self.monitor = RescueMonitor(right)
         self._bind_mouse()
         self.session = self.view = self.screen = self.model = self._pick_scene = None
         self._view_photo = self._camera_photo = None
@@ -369,9 +484,11 @@ class SimWindow:
         self.inset = run_sim.BowCameraInset(model)
         self.tracking = run_sim.TrackingInset()
         self.boat = _boat_body(model)
+        self.monitor.attach(session)
         self.home_view()
 
     def close(self):
+        self.monitor.detach()
         for part in (getattr(self, 'inset', None), self.view):
             if part is not None:
                 part.close()
@@ -416,6 +533,7 @@ class SimWindow:
                     budget += wall_step * session.speed * play
                     while budget >= dt and not state['quit'] and not state.get('paused'):
                         session.step()
+                        self.monitor.update()
                         budget -= dt
                 if self.follow.get() and self.boat is not None:
                     position = world.data.xpos[self.boat]
@@ -438,6 +556,7 @@ class SimWindow:
                 if text_wall is None or started - text_wall >= run_sim.TEXT_PERIOD:
                     text_wall = started
                     self.status.configure(text=self._status_text(session))
+                    self.monitor.refresh(float(world.data.time))
                 time.sleep(max(0.0, frame - (time.monotonic() - started)))
             return None
         finally:
