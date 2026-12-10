@@ -74,7 +74,8 @@ def test_run_spec_reads_old_files_and_describes_itself():
 def test_default_groups_cover_both_maps():
     maps = {spec.map for spec in rd.GROUPS['맵']}
     assert maps == {'wolmido', 'hanagae'}
-    assert rd.GROUPS['전체'] == rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람'] + rd.GROUPS['몸집'] + rd.GROUPS['파도']
+    assert rd.GROUPS['전체'] == (rd.GROUPS['맵'] + rd.GROUPS['빈 바다'] + rd.GROUPS['바람'] + rd.GROUPS['몸집'] + rd.GROUPS['파도']
+                                 + rd.GROUPS['손 놓침'])
     assert rd.DEFAULT_RUNS[0].map == 'wolmido'   # 시연 기본은 맵
 
 
@@ -385,3 +386,30 @@ def test_step_time_is_recorded_and_lower_is_better(result):
     assert rd.change('step_ms', 1.5, 2.)[1] == 'better'
     old = rd.RunResult(spec={'name': 'x'}, result='COMPLETE')   # 12/08 전 파일에는 이 칸이 없다
     assert old.step_ms is None
+
+
+def test_grip_spec_checks_values_and_describes_itself():
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', grip_drop=-1.)
+    with pytest.raises(ValueError):
+        rd.RunSpec('x', grip_limit=0.)
+    spec = rd.RunSpec('x', grip_drop=5., grip_limit=120.)
+    assert '5 s 뒤 놓침' in spec.describe() and '120 N' in spec.describe()
+    assert rd.RunSpec.from_dict({'name': 'old'}).grip_drop is None   # 12-10 전 결과 파일
+
+
+def test_grip_group_is_in_the_default_runs():
+    group = rd.GROUPS['손 놓침']
+    assert {spec.map for spec in group} == {'test', 'wolmido'}
+    assert all(spec in rd.DEFAULT_RUNS for spec in group)
+    assert rd.BETTER['grip_losses'] == -1 and rd.BETTER['regrab_seconds'] == -1
+
+
+def test_forced_grip_loss_is_regrabbed_and_recorded(result):
+    """견인 5 s 뒤 강제로 놓치면 배가 다시 와서 잡고 끝낸다 (12-10 측정: 다시 잡기 3.0 s, 완료)."""
+    grip = rd.run_scenario(rd.RunSpec('놓침', grip_drop=5.))
+    assert grip.result == 'COMPLETE', grip.failure
+    assert grip.grip_losses == 1 and len(grip.loss_times) == 1
+    assert grip.grab_time < grip.loss_times[0] < grip.total_time
+    assert grip.regrab_seconds >= 3.   # HoldSettings.regrab_delay
+    assert result.grip_losses == 0 and result.regrab_seconds is None

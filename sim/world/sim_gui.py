@@ -34,6 +34,7 @@ VIEW_WIDTH, VIEW_HEIGHT = 960, 540   # 3D 화면 [px]
 # 3D 화면을 다시 그리는 최대 빈도 [Hz]. WSL 은 CPU 로 그려(llvmpipe) 하나개 한 장 + 수면 메시 올리기가 수십 ms 라
 #   이보다 자주 그리면 물리가 실제 시간을 못 따라간다. 물리는 그리기와 상관없이 실제 흐른 시간만큼 진행한다
 RENDER_HZ = 20.0
+WHEEL_GAP_MS = 60   # 같은 방향 휠은 이 간격 [ms] 에 한 칸까지 (WSLg 가 한 칸에 이벤트를 여러 개 보냄)
 USER_GEOMS = 10000    # 화면 장식(항적·바람·비·물보라 등) 최대 개수 = mujoco viewer user_scn 과 같은 크기
 SCENE_GEOMS = 30000   # 모델 형상 + 장식
 FOLLOW_HEIGHT = 1.0   # 배 따라가기: 화면 가운데를 수면 위 이 높이 [m] 에 둔다
@@ -101,7 +102,8 @@ class MainView:
         if texture is not None:
             self._textures.add(int(texture))
 
-    def render(self, data, screen, foggy=False):
+    def render(self, data, screen, foggy=False, projection=None):
+        """projection = (fovy [deg], znear [m], zfar [m]): 맡길 때 찍어 둔 시야. 주면 모델 값 대신 쓴다."""
         import mujoco
 
         renderer = self.renderer
@@ -119,6 +121,15 @@ class MainView:
             self._textures.clear()
         renderer.update_scene(data, camera=screen.cam, scene_option=self.option)
         scene = renderer.scene
+        if projection is not None:
+            # 2026-12-10 "가만히 있어도 줌인·줌아웃이 빠르게 반복": 사람 카메라(person_camera._projection)가 그리는 동안
+            #   model.vis 시야각을 30° 로 바꿨다 되돌리는데, 이 화면은 뒤 스레드에서 같은 모델을 읽어 그 값이 섞였다.
+            #   mjv_updateScene 과 같은 식으로 시야를 다시 정한다 (자유 카메라, 원근 투영).
+            fovy, znear, zfar = projection
+            half = znear * math.tan(math.radians(fovy) / 2)
+            for camera in scene.camera:
+                camera.frustum_near, camera.frustum_far = znear, zfar
+                camera.frustum_bottom, camera.frustum_top = -half, half
         scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = bool(foggy)
         _copy_geoms(screen.user_scn, scene)
         # 다른 렌더러(작은 카메라 화면)가 그 사이에 GL 문맥을 바꿨을 수 있다 (camera_render 와 같은 이유)
@@ -151,6 +162,7 @@ class RenderThread:
         self.cam = mujoco.MjvCamera()
         self.user_scn = None
         self.foggy = False
+        self.projection = None
         self.image, self.frame, self.error = None, 0, None
         self._job, self._ready, self._stop = threading.Event(), threading.Event(), False
         self._changes = ((), None, None)
@@ -176,6 +188,8 @@ class RenderThread:
         self.cam.distance, self.cam.azimuth, self.cam.elevation = cam.distance, cam.azimuth, cam.elevation
         self.user_scn = screen.user_scn
         self.foggy = foggy
+        visual, extent = self.model.vis, float(self.model.stat.extent)   # 메인 스레드라 사람 카메라가 바꾼 중이 아님
+        self.projection = (float(visual.global_.fovy), float(visual.map.znear) * extent, float(visual.map.zfar) * extent)
         self._changes = (tuple(meshes), hfield, texture)
         self._job.set()
 
@@ -188,13 +202,13 @@ class RenderThread:
             return
         self._ready.set()
         try:
-            while True:
+            while not self._stop:   # 그리는 중에 close 가 오면 아래 clear 가 그 신호를 지우므로 여기서도 본다
                 self._job.wait()
                 if self._stop:
                     return
                 try:
                     view.changed(*self._changes)
-                    self.image = view.render(self.snapshot, self, self.foggy)
+                    self.image = view.render(self.snapshot, self, self.foggy, self.projection)
                     self.frame += 1
                 except Exception as error:   # 메인 스레드가 다음 프레임에 꺼내 올린다
                     self.error = error
@@ -433,9 +447,21 @@ class SimWindow:
             label.bind(f'<B{button}-Motion>', lambda event, b=button: self._move(event, b))
             label.bind(f'<ButtonRelease-{button}>', lambda _event: setattr(self, '_drag', None))
         label.bind('<Double-Button-1>', self._recenter)
-        label.bind('<MouseWheel>', lambda event: self.zoom(1 if event.delta > 0 else -1))
-        label.bind('<Button-4>', lambda _event: self.zoom(1))
-        label.bind('<Button-5>', lambda _event: self.zoom(-1))
+        self._last_wheel = None
+        label.bind('<MouseWheel>', lambda event: self._wheel(event, 1 if event.delta > 0 else -1))
+        label.bind('<Button-4>', lambda event: self._wheel(event, 1))
+        label.bind('<Button-5>', lambda event: self._wheel(event, -1))
+
+    def _wheel(self, event, notches):
+        """WSLg 는 휠 한 칸·터치패드 한 번에 이벤트를 여러 개 몰아 보내 줌이 몇 배씩 튀었다 (2026-12-10).
+        같은 방향이면 마지막으로 줌한 때부터 WHEEL_GAP_MS 가 지나야 한 칸 더 줌한다. event.time = X 서버 시각 [ms] 라
+        시뮬이 느려 이벤트를 한꺼번에 처리해도 실제로 굴린 간격으로 판단한다."""
+        stamp = (notches, int(getattr(event, 'time', 0) or 0))
+        last = self._last_wheel
+        if last is not None and last[0] == notches and 0 <= stamp[1] - last[1] < WHEEL_GAP_MS:
+            return
+        self._last_wheel = stamp
+        self.zoom(notches)
 
     def _press(self, event, button):
         self._drag = (button, event.x, event.y)
