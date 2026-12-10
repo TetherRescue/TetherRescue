@@ -53,3 +53,18 @@ def test_bed_is_rock_inside_and_seabed_around():
     rock = reef_top(swe.X, swe.Y) > config.WaterParams.SURFACE_Z
     assert rock.any() and not rock[0].any() and not rock[-1].any()       # 바위는 상자 안쪽에만
     assert (swe.b[~rock] <= config.WaterParams.SURFACE_Z).all()
+
+
+def test_single_point_query_inside_box_matches_array_query():
+    # 회귀 (2026-12-10): 항적 효과(wake_fx)처럼 점 하나로 물으면 상자 안에서
+    #   'numpy.bool_' object does not support item assignment 로 시뮬이 꺼졌다.
+    sea = hanagae_splash_sea()
+    _run(sea, 0.5, np.zeros(1), np.zeros(1), start=1.0)
+    t = 0.5
+    x0, x1, y0, y1 = hanagae_swe_bounds()
+    points = [((x0 + x1) / 2, (y0 + y1) / 2),          # 상자 가운데
+              (x0 + 1.0, (y0 + y1) / 2)]               # 가장자리 섞는 띠 (해석식 바다도 필요)
+    for x, y in points:
+        one = sea.eta(x, y, t)
+        assert np.shape(one) == ()
+        assert float(one) == pytest.approx(sea.eta(np.array([x]), np.array([y]), t)[0], abs=1e-9)
