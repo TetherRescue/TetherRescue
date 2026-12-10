@@ -12,6 +12,6 @@ onnx==1.17.0
 ml-dtypes<0.5            # onnx 1.18 이상·ml-dtypes 0.5 이상은 numpy 2 필요
 onnxruntime==1.31.1
 
-matplotlib==3.10.9      # 결과 대시보드 그래프 (3.11 은 numpy 2 를 끌어온다)
+matplotlib==3.10.9      # 결과 대시보드·맵 설정 창 그래프 (results_dashboard, live_panel). 3.11 은 numpy 2 를 끌어온다
 
 pytest
