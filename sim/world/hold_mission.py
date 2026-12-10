@@ -143,6 +143,14 @@ class HoldSettings:
     #   (Struggle.REACH_RANGE) 안이면 헤엄쳐 오는데, 배가 계속 손을 기준으로 자리를 잡으면 사람이 다가온 만큼
     #   물러나 서로 쫓기만 했다 (2026-12-04 측정: 둘 다 0.18 m/s, 30초 시간 초과). 이 안에서는 자리를 고정한다
     freeze_range: float = 2.5
+    # 사람이 홈 통로 안까지 왔는데 손잡이에 못 닿으면 배가 이 속도 [m/s] 로 뒤로 다가가 손잡이를 손에 댄다.
+    #   2026-12-10 동경 측정 (하나개 바다 쪽 바람 20 m/s): 바람이 사람을 배 반대쪽으로 밀어 손잡이 0.2~0.4 m 앞에서
+    #   더 못 와서 잡기 40 초 시간 초과. 자리를 고정하고 기다리기만 하면 못 잡는다 [시험값]
+    wait_creep_speed: float = .1
+    # 접근·잡기 중 선체와 사람이 너무 가까워지면 (파도·바람에 밀려 닿을 뻔함) 미션을 끝내지 않고 그 자리에 멈춰
+    #   사람이 헤엄쳐 와 잡기를 기다린다 (잡기 대기로 넘어감). 2026-12-10 동경: 한 번 닿으면 바로 CONTROL_ERROR 로
+    #   끝났다 (하나개 바람 20 m/s). 물러났다 다시 접근하지 않는다 — 1 분 1 초를 다투고, 패닉 상태의 사람은 어떻게든
+    #   배 쪽으로 헤엄쳐 온다.
     # 견인 속도 이득 [N/(m/s)]·힘 상한 [N]. 발사 구조(200, 100 N)는 누운 사람 머리가 잠겨 힘을 줄였지만, 배를 잡은
     #   사람은 선 자세라 물 저항이 크고 머리는 잠기지 않는다. 2026-12-04 측정 (잔잔한 물, 견인 중 평균):
     #     200·100 N → 사람 0.27 m/s, 머리 수면 위 0.18 m / 600·156 N(추진기 둘 다) → 0.43 m/s, 0.22 m
@@ -407,6 +415,7 @@ class HoldMission:
             parked[0].close()
         self._parked_camera = None   # 손을 놓친 동안 치워 둔 견인용 장애물 카메라 (camera, memory)
         self.stage = HoldStage.APPROACH
+        self.clearance_holds = 0   # 닿을 뻔해 그 자리에 멈춘 횟수
         self._wait_xy = None   # 잡기를 기다리며 멈출 자리 (월드 xy, 무게중심)
         self._wait_settings = None   # 잡기 대기에 들어설 때의 제어 설정 (자리를 고정하면 정착 범위를 넓힌 값으로 바꿈)
         if self._struggle is not None:
@@ -529,8 +538,15 @@ class HoldMission:
             return self._stop_for_inference()
         if self.watchdog.check(world.model, world.data, self.robot.body_id, self._watch_stage()):
             return self._stop()
+        from sim.robot.rescue_approach import ClearanceError
+
         try:
             self._step_active()
+        except ClearanceError as error:
+            if self.stage not in (HoldStage.APPROACH, HoldStage.GRAB):
+                self.watchdog.trip(FailureCode.CONTROL_ERROR, world.data.time, self._watch_stage(), str(error))
+                return self._stop()
+            self._hold_here()
         except RuntimeError as error:
             self.watchdog.trip(FailureCode.CONTROL_ERROR, world.data.time, self._watch_stage(), str(error))
             return self._stop()
@@ -548,6 +564,23 @@ class HoldMission:
             return camera.initial_guess
         return camera.hand_estimate('hand_l' if self.grasp.hand == 'left' else 'hand_r')
 
+    def _hold_here(self):
+        """선체와 사람이 닿을 뻔함: 지금 자리에 멈춰 잡기 대기로 넘어간다 (사람이 헤엄쳐 와 잡는다)."""
+        self.clearance_holds += 1
+        self._wait_xy = self.world.data.xipos[self.robot.body_id, :2].copy()
+        if self._wait_settings is None:
+            self._wait_settings = self.controller.settings
+        self.stage = HoldStage.GRAB
+
+    def _creep_to_hand(self, model):
+        """고정한 기다릴 자리를 손잡이가 사람 손에 닿는 자리 쪽으로 wait_creep_speed 만큼 옮긴다 (한 물리 스텝)."""
+        inside = float(self._handle_b[0] - entrance_point_b()[0])   # 홈 입구 → 손잡이 [m]
+        goal = self.approach.handle_target(-inside)
+        offset = goal - self._wait_xy
+        distance = float(np.linalg.norm(offset))
+        step = self.hold.wait_creep_speed * model.opt.timestep
+        self._wait_xy = goal if distance <= step else self._wait_xy + offset * (step / distance)
+
     def _start_tow(self):
         data = self.world.data
         if self._tow_target is None:
@@ -563,7 +596,7 @@ class HoldMission:
         tolerance = self.hold.tow_end_tolerance
         self.controller.settings = replace(
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.hold.tow_speed_gain,
-            max_force=self.hold.tow_max_force,
+            max_force=self.hold.tow_max_force, turn_in_place=True,   # 견인 중 파도에 돌아가도 후진하지 않음
             capture_radius=tolerance, position_tolerance=tolerance,
             reapproach_radius=tolerance + self.hold.tow_reapproach_margin)
         self.controller.reset()
@@ -673,6 +706,8 @@ class HoldMission:
                 far = self.grasp.metrics(model, data)['distance'] > self.hold.freeze_range
                 if self._wait_xy is None or far:
                     self._wait_xy = self.approach.handle_target(self.hold.standoff)
+                elif self.in_slot_corridor():
+                    self._creep_to_hand(model)
                 # 자리를 고정하면 방향도 붙잡는다 (2026-12-07 동경): 접근 모드는 뱃머리(후진이면 선미)를 목표 쪽으로 돌려서,
                 #   고정한 자리 가까이 오면 옆 오차를 따라 배가 13°/s 로 돌았다 → 사람이 홈 다리 옆에 닿아 CONTROL_ERROR.
                 #   고정한 동안은 정착(SETTLE) 범위를 freeze_range 로 넓혀 위치·방향 보정만 한다.
@@ -688,7 +723,12 @@ class HoldMission:
                                                        position_tolerance=radius, reapproach_radius=radius + .5)
                 self.controller.target_xy[:] = self._wait_xy
                 if far or not self.in_slot_corridor():   # 홈 통로 안에서 홈 벽에 닿는 건 멈추지 않는다
-                    self.approach.check_clearance(None if far else self.hold.wait_clearance)
+                    from sim.robot.rescue_approach import ClearanceError
+                    try:
+                        self.approach.check_clearance(None if far else self.hold.wait_clearance)
+                    except ClearanceError:   # 닿을 뻔하면 그 자리에 멈춰 기다린다 (물리는 계속 돈다)
+                        self.clearance_holds += 1
+                        self._wait_xy = data.xipos[self.robot.body_id, :2].copy()
                 self.controller.step()
                 return
         # 견인 중엔 사람이 배를 잡고 붙어 있으므로 선체 ↔ 사람 간격 검사(approach.check_clearance)는 하지 않는다
@@ -705,8 +745,11 @@ class HoldMission:
         if not settled and recent is not None:
             settled = math.hypot(recent[0], recent[1]) <= self.settings.human_speed_tolerance
         near = np.linalg.norm(self.controller.target_xy - data.xipos[self.robot.body_id, :2]) <= self.hold.tow_end_tolerance + .1
-        complete = (near and state['held']
-                    and state['tow_progress'] >= self.settings.minimum_tow_progress and settled)
+        # 목표선을 넘어 더 끌고 갔어도 완료 (사람은 더 얕은 쪽에 있다). 뒷바람 20 m/s 면 배가 지나친 뒤 바람을 거슬러
+        #   돌아서지 못해 (추진기 회전력을 다 써도 방향 오차 45° 에서 멈춤) 견인 600 초 시간 초과였다 (2026-12-10 동경)
+        passed = state['tow_progress'] >= self.settings.tow_distance - self.hold.tow_end_tolerance
+        complete = state['held'] and state['tow_progress'] >= self.settings.minimum_tow_progress and (
+            (near and settled) or passed)
         if complete:
             if self._complete_since is None:
                 self._complete_since = float(data.time)

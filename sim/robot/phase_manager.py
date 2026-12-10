@@ -52,13 +52,26 @@ class ApproachSettings:
     # 접근(APPROACH) 중 고정 장애물 피하기 (sim/robot/obstacle.py). 기본은 꺼짐 → 기존 시나리오는 그대로.
     # 하나개 출항처럼 길에 암초가 있는 맵에서 켠다 (2026-11-27)
     avoid_obstacles: bool = False
+    # 먼 길(항해·견인)에서는 후진하지 않는다: 목표가 turn_in_place_angle 보다 뒤에 있으면 앞뒤 속도를 0 으로 붙잡고
+    #   제자리에서 돈 다음 전진한다. 파도에 배가 돌아가도 후진으로 가지 않게 (2026-12-10 동경 측정, 잔잔한 물 40 m:
+    #   목표가 135~179° 뒤일 때 후진 24~25 s, 제자리 회전 16~17 s, 전진하며 크게 돌기 17~19 s·길 30~40 % 더 김).
+    #   False(기본)면 예전처럼 reverse_enter_angle 밖에서 후진한다 (잡기 직전 선미를 대는 정밀 접근).
+    turn_in_place: bool = False
+    # 90°: 암초를 돌아가는 방향(45~60°)에서도 멈춰 돌면, 사람을 끌며 파도 1.5 m 속에서는 돌지 못하고 밀려
+    #   암초 앞에서 견인 시간 초과 (2026-12-10). 100° 에서는 제자리 회전과 크게 돌기가 같았다
+    turn_in_place_angle: float = math.radians(90)
+    # 바람·물살처럼 계속 미는 힘 보정 (속도 오차 적분). 비례 제어만으로는 미는 힘 F 를 이기려면 속도 오차가
+    #   F / speed_gain 만큼 남는다: 20 m/s 바람(약 45 N), 정밀 접근(이득 60)이면 0.75 m/s 밀려 사람과 부딪혔다
+    #   (2026-12-10 동경 측정, 하나개 바다 쪽 바람). 남은 오차를 disturbance_seconds 에 걸쳐 힘으로 쌓는다 [시험값]
+    disturbance_seconds: float = 4.0
+    disturbance_max: float = 100.0   # 보정 힘 상한 [N] (추진기 둘 156 N)
 
     def __post_init__(self):
         for field in fields(self):
             value = getattr(self, field.name)
-            if field.name == 'avoid_obstacles':
+            if field.name in ('avoid_obstacles', 'turn_in_place'):
                 if not isinstance(value, bool):
-                    raise ValueError("avoid_obstacles는 True/False여야 합니다.")
+                    raise ValueError(f"{field.name}는 True/False여야 합니다.")
                 continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{field.name}은 유한한 양수여야 합니다.")
@@ -68,6 +81,10 @@ class ApproachSettings:
             raise ValueError("방향 허용 오차는 pi보다 작아야 합니다.")
         if not self.reverse_exit_angle < self.reverse_enter_angle < math.pi:
             raise ValueError("reverse_exit_angle < reverse_enter_angle < pi가 필요합니다.")
+
+
+# 갇힘 판정 기간 동안 평균 이 속도 [m/s] 넘게 움직였으면 갇힌 게 아니라 파도·바람에 밀리는 중이다 [시험값]
+STUCK_MOVING_SPEED = 0.5
 
 
 def _angle(value):
@@ -152,6 +169,7 @@ class PhaseManager:
         self.arrival_seconds = 0.0
         self._recent = WindowMean(self.settings.average_seconds)   # (거리, vx, vy, 방향 오차, 회전 속도)
         self.reversing = False
+        self.disturbance = np.zeros(2)   # 추정한 바깥 힘 (월드 xy) [N]
         self._last_control_time = None
         self._next_control_time = float(self.world.data.time)
         self.forward = self.steering = 0.0
@@ -162,6 +180,8 @@ class PhaseManager:
         self._next_scan_time = float(self.world.data.time)
         self._progress = None            # (시각, 그때 목표까지 거리) — 갇힘 판정용
         self._recover_until = None
+        self._last_position = None       # 갇힘 판정: 진척 없는 동안 실제로 움직인 거리 [m]
+        self._moved = 0.0
         if self.memory is not None:
             self.memory.clear()
         self.robot.set_command(0, 0)
@@ -228,7 +248,9 @@ class PhaseManager:
             # 제동·가속은 아래 force(보정 힘의 선수 방향 성분)가 맡는다.
             heading_error = _angle(math.atan2(desired_velocity[1], desired_velocity[0]) - state['yaw'])
             # 목표가 뒤쪽이면 선미로 간다. 경계(90°)에서 오가지 않게 전환 각에 여유를 둔다.
-            if not self.reversing and abs(heading_error) > settings.reverse_enter_angle:
+            if settings.turn_in_place:
+                self.reversing = False
+            elif not self.reversing and abs(heading_error) > settings.reverse_enter_angle:
                 self.reversing = True
             elif self.reversing and abs(heading_error) < settings.reverse_exit_angle:
                 self.reversing = False
@@ -239,14 +261,18 @@ class PhaseManager:
                     and not self.reversing):
                 # 돌아가는 중: 원하는 속도 벡터가 진행 방향과 어긋나 위 식은 제동이 된다 → 속력 크기만 붙잡고 방향은 회전이 맡는다
                 force = settings.speed_gain * (float(np.linalg.norm(desired_velocity)) - surge_speed)
+            if settings.turn_in_place and abs(heading_error) > settings.turn_in_place_angle:
+                force = -settings.speed_gain * surge_speed   # 목표가 뒤쪽: 제자리에서 돌기만 (앞뒤 속도 0)
         else:
             heading_error = state['heading_error']
             force = settings.position_gain * float(state['error'] @ direction) - settings.speed_gain * surge_speed
+            desired_velocity = settings.position_gain / settings.speed_gain * state['error']
+        force = float(np.clip(force, -settings.max_brake_force, settings.max_force))
+        force = self._compensate(force, desired_velocity - state['velocity'], direction, heading_error, elapsed)
         yaw_speed = float(np.clip(settings.heading_gain * heading_error,
                                   -settings.max_yaw_speed, settings.max_yaw_speed))
         torque = settings.yaw_speed_gain * (yaw_speed - state['yaw_speed'])
-        self._set_force(float(np.clip(force, -settings.max_brake_force, settings.max_force)),
-                        float(np.clip(torque, -settings.max_yaw_torque, settings.max_yaw_torque)))
+        self._set_force(force, float(np.clip(torque, -settings.max_yaw_torque, settings.max_yaw_torque)))
         stable = self.phase != Phase.APPROACH and self._within(
             state['distance'], state['speed'], state['heading_error'], state['yaw_speed'])
         # 파도 속: 순간값이 허용값을 오가도 최근 average_seconds 평균이 허용 안이면 멈춘 것으로 본다
@@ -261,6 +287,27 @@ class PhaseManager:
             self.phase = Phase.ARRIVED
         elif self.phase == Phase.ARRIVED:
             self.phase = Phase.SETTLE
+
+    def _compensate(self, force, velocity_error, direction, heading_error, elapsed):
+        """바깥 힘 추정(disturbance)을 속도 오차로 쌓고, 선수 방향 성분을 force 에 더한다.
+
+        쌓지 않는 때 (적분 폭주 막기): 선수가 목표에서 45° 넘게 돌아 있을 때 (그 방향으로 밀 수 없음),
+        추진기가 이미 한계인데 더 밀라고 할 때."""
+        settings = self.settings
+        along = float(self.disturbance @ direction)
+        total = force + along
+        limit = 2 * config.Thruster.MAX_FORWARD
+        push = float(velocity_error @ direction)
+        saturated = (total >= limit and push > 0) or (total <= -2 * config.Thruster.MAX_REVERSE and push < 0)
+        if elapsed > 0 and abs(heading_error) < math.radians(45) and not saturated:
+            # 선수 방향 성분만 쌓는다: 배는 옆으로 밀 수 없어서, 옆 오차까지 쌓으면 쓰지도 못하는 힘이 상한까지 찬다
+            #   (2026-12-10: 물러나기 중 옆 성분 97 N)
+            self.disturbance = self.disturbance + settings.speed_gain * push * direction * elapsed / settings.disturbance_seconds
+            norm = float(np.linalg.norm(self.disturbance))
+            if norm > settings.disturbance_max:
+                self.disturbance *= settings.disturbance_max / norm
+            along = float(self.disturbance @ direction)
+        return force + along
 
     def _avoid(self, state, desired_velocity, direction):
         """장애물이 목표 방향을 막으면 지나갈 수 있는 방향으로 바꾼 원하는 속도를 돌려준다.
@@ -283,8 +330,19 @@ class PhaseManager:
                 return -avoid.recover_speed * direction
             self._recover_until = None
             self._progress = (now, state['distance'])
+            self._moved = 0.0
+        if self._last_position is not None:
+            self._moved += float(np.linalg.norm(position - self._last_position))
+        self._last_position = position
         if self._progress is None or state['distance'] < self._progress[1] - avoid.stuck_progress:
             self._progress = (now, state['distance'])
+            self._moved = 0.0
+        elif now - self._progress[0] > avoid.stuck_seconds and self._moved > STUCK_MOVING_SPEED * avoid.stuck_seconds:
+            # 많이 움직였는데 진척이 없음 = 파도·바람에 밀리는 중이지 막힌 게 아니다 → 뒤로 빼지 않고 계속 민다.
+            #   하나개 쇄파대에서 맞바람·Hs 1.5 m: 후진 탈출이 150 초 동안 6 번 돌아 해안 쪽으로 더 밀렸다 (2026-12-10).
+            #   바위에 닿아 막히면 거의 안 움직인다 (그때 카메라는 바위가 너무 가까워 못 봐서 장애물 기억으로는 못 가름)
+            self._progress = (now, state['distance'])
+            self._moved = 0.0
         elif now - self._progress[0] > avoid.stuck_seconds:
             self.stuck_count += 1
             self._recover_until = now + avoid.recover_seconds

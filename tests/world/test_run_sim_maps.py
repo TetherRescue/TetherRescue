@@ -97,7 +97,11 @@ def test_settings_panel_explains_choices_and_hides_wolmido_extras():
         name.event_generate('<Enter>')
         root.update()
         assert tips() == []
-        pump(1.15)
+        # 정해진 시간(1.15 s)만 기다리면 전체 pytest 부하가 클 때 가끔 안 떠서 실패했다 → 뜰 때까지 최대 5 초 (2026-12-10)
+        import time
+        deadline = time.monotonic() + 5.0
+        while not tips() and time.monotonic() < deadline:
+            pump(0.05)
         assert tips()
         assert '모래' in tips()[0].winfo_children()[0].cget('text')
         next(widget for widget in buttons if text_of(widget) == 'Pause').invoke()

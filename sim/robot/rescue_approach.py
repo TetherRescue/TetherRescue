@@ -10,6 +10,10 @@ from sim import config
 from sim.robot.phase_manager import PhaseManager, ApproachSettings
 
 
+class ClearanceError(RuntimeError):
+    """선체와 사람이 너무 가까워짐. 미션이 잡아서 물러났다 다시 접근할 수 있다 (hold_mission)."""
+
+
 class RescueStage(str, Enum):
     TRANSIT = 'TRANSIT'
     ALIGN_STERN = 'ALIGN_STERN'
@@ -142,7 +146,7 @@ class RescueApproach:
             self._next_clearance_time = float(world.data.time) + self.controller.control_period
             if self._clearance < (self.settings.minimum_clearance if minimum is None else minimum):
                 self.robot.set_command(0, 0)
-                raise RuntimeError('선체와 사람의 간격이 너무 작아 접근 시험을 중단했습니다.')
+                raise ClearanceError('선체와 사람의 간격이 너무 작아 접근 시험을 중단했습니다.')
 
     def _plan_route(self):
         offset = self.world.data.xipos[self.robot.body_id, :2] - self.target_point()
