@@ -46,6 +46,25 @@ def test_copy_geoms_appends_decorations_and_stops_when_full():
     np.testing.assert_allclose(target.geoms[2].rgba, (0, 1, 0, 1))
 
 
+def test_geom_fields_cover_every_mjvgeom_field():
+    # 빠진 필드는 렌더 장면에 예전 값으로 남는다 (2026-12-11: texid 가 빠져 mjr_render segfault)
+    fields = {name for name in dir(mujoco.MjvGeom) if not name.startswith('_')}
+    assert fields == set(sim_gui._GEOM_FIELDS)
+
+
+def test_copy_geoms_overwrites_stale_texture_of_the_target_slot():
+    model, _data = _model()
+    source, target = mujoco.MjvScene(model, maxgeom=2), mujoco.MjvScene(model, maxgeom=2)
+    _green_sphere(source, (0, 0, 0))   # mjv_initGeom: 텍스처 없음 (texid -1)
+    stale = target.geoms[0]
+    stale.texid, stale.texuniform, stale.texrepeat[:] = 385283830, 1, (7, 7)   # 그 칸에 남아 있던 쓰레기 값
+    sim_gui._copy_geoms(source, target)
+    copied = target.geoms[0]
+    assert copied.texid == source.geoms[0].texid == -1
+    assert copied.texuniform == source.geoms[0].texuniform
+    np.testing.assert_allclose(copied.texrepeat, source.geoms[0].texrepeat)
+
+
 def test_render_thread_draws_model_and_decorations_from_a_snapshot():
     model, data = _model()
     screen = sim_gui._Screen(model)

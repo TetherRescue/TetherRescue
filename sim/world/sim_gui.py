@@ -58,10 +58,12 @@ def _copy_geoms(source, target):
     return count
 
 
-# MjvGeom 의 값들 (mujoco 3.x). 파이썬 바인딩은 geoms[i] = ... 대입이 안 돼서 값을 하나씩 옮긴다
-_GEOM_FIELDS = ('type', 'dataid', 'objtype', 'objid', 'category', 'matid', 'texcoord', 'segid', 'size', 'pos', 'mat',
-                'rgba', 'emission', 'specular', 'shininess', 'reflectance', 'label', 'transparent', 'camdist',
-                'modelrbound')
+# MjvGeom 의 값들 (mujoco 3.x). 파이썬 바인딩은 geoms[i] = ... 대입이 안 돼서 값을 하나씩 옮긴다.
+# 하나라도 빠지면 렌더 장면의 그 칸에 예전(초기화 안 된) 값이 남는다. 2026-12-11: texid 가 빠져 쓰레기 텍스처 번호로
+#   mjr_render 가 segfault 를 내며 창이 꺼졌다. MuJoCo 를 올리면 test_geom_fields_cover_every_mjvgeom_field 가 알려 준다
+_GEOM_FIELDS = ('type', 'dataid', 'objtype', 'objid', 'category', 'matid', 'texid', 'texuniform', 'texcoord', 'segid',
+                'size', 'pos', 'mat', 'rgba', 'emission', 'specular', 'shininess', 'reflectance', 'texrepeat', 'label',
+                'transparent', 'camdist', 'modelrbound')
 
 
 class _Screen:
