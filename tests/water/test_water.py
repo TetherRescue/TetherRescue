@@ -142,6 +142,33 @@ def test_rot_drag_gives_target_damping_ratio():
     assert c[2] == WaterParams.ROT_DRAG_LINEAR[2]  # yaw 는 숫자 그대로
 
 
+def test_voxel_restoring_stiffness_matches_box_formula():
+    # 상자 L×B×H, 무게중심 = 상자 가운데, 흘수 T: k = m·g·(KB + BM − KG), BM = (roll B², pitch L²) / (12·T)
+    L, B, H, T, cell = 1.0, 0.6, 0.4, 0.2, 0.02
+    axes = [(np.arange(n) + 0.5) * cell - size / 2 for n, size in ((50, L), (30, B), (20, H))]
+    points = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)
+    mass = config.Physics.RHO_WATER * L * B * T
+    k = water.voxel_restoring_stiffness(points, (cell,) * 3, cell ** 3, mass, np.zeros(3))
+    mg = mass * config.Physics.GRAVITY
+    for value, length in zip(k, (B, L)):
+        assert value == pytest.approx(mg * (T / 2 + length ** 2 / (12 * T) - H / 2), rel=0.02)
+
+
+def test_voxel_restoring_stiffness_rejects_sinking_body():
+    points = np.zeros((1, 3))
+    with pytest.raises(ValueError, match="가라앉는"):
+        water.voxel_restoring_stiffness(points, (0.1,) * 3, 1e-3, 10.0, np.zeros(3))
+
+
+def test_rescue_pitch_drag_gives_target_damping_ratio():
+    k, inertia = 300.0, 12.0
+    roll, pitch, yaw = water.rescue_rot_drag_linear(k, inertia)
+    assert pitch / (2 * math.sqrt(k * inertia)) == pytest.approx(config.RescueWater.PITCH_DAMPING_RATIO)
+    assert (roll, yaw) == (config.RescueWater.ROT_DRAG_LINEAR[0], config.RescueWater.ROT_DRAG_LINEAR[2])
+    with pytest.raises(ValueError):
+        water.rescue_rot_drag_linear(-1.0, inertia)
+
+
 @pytest.mark.parametrize("axis, name", [(0, "roll"), (1, "pitch")])
 def test_tilt_settles(axis, name):
     # 15° 기울였다 놓으면 3 초 뒤 마지막 0.5 초 동안 흔들림이 처음의 2% 미만이어야 함
