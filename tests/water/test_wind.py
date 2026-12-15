@@ -68,6 +68,36 @@ def test_floating_boat_is_pushed_downwind():
     assert abs(push[0]) < .5 * push[1]
 
 
+def test_boat_windage_center_is_above_design_waterline_at_hull_middle():
+    from sim.water.wind import boat_windage_center_b
+
+    center = boat_windage_center_b()
+    half = config.Hull.HEIGHT / 2
+    assert center[:2] == pytest.approx([0., 0.])
+    assert -half + config.Expect.DRAFT < center[2] < half          # 물 위로 나온 부분 안
+    assert center[2] > config.Hull.COM[2]                          # 무게중심보다 높다 → 옆바람에 기운다
+
+
+def test_side_wind_on_boat_acts_at_windage_center_and_turns_it():
+    world = _world()
+    wind = Wind(10., math.pi / 2, gust=False).attach(world)       # 배 옆(+y)으로 부는 바람
+    boat = _boat(world)
+    world.data.qvel[:] = 0
+    mujoco.mj_forward(world.model, world.data)
+    acc = ForceAccumulator()
+    acc.reset()
+    wind.add_forces(world.model, world.data, acc)
+    acc.apply(world.model, world.data)
+    force = world.data.xfrc_applied[boat, :3]
+    torque = world.data.xfrc_applied[boat, 3:]
+    center_w = world.data.xpos[boat] + world.data.xmat[boat].reshape(3, 3) @ WINDAGE[config.Names.BOAT_BODY]['center_b']
+    assert force[1] > 0
+    np.testing.assert_allclose(torque, np.cross(center_w - world.data.xipos[boat], force), atol=1e-9)
+    # 무게중심(원점 앞)보다 뒤를 +y 로 민다 → 시계 방향(−z) 돌림힘.
+    # 무게중심보다 높은 곳을 +y 로 민다 → −x 축 둘레로 돌아 윗부분이 바람 불어 가는 쪽(+y)으로 기운다
+    assert torque[2] < 0 and torque[0] < 0
+
+
 def test_gust_stays_near_the_mean():
     wind = Wind(10., 0.)
     speeds = [wind.now(t)[0] for t in np.linspace(0, 60, 400)]

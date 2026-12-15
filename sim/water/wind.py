@@ -3,11 +3,13 @@
 담당: config.Owner.WIND (= 물). 2026-12-07 태수 요청으로 처음 넣음 — 값은 손 계산 [시험값].
 
 힘: 물 위로 나온 면이 받는 공기 저항 F = ½ ρ_air Cd A |u| u, u = 바람 − 몸체 속도 (수평만).
-  받는 면적 A 는 몸체 앞뒤 방향과 바람이 이루는 각으로 앞면·옆면 넓이를 섞는다. 무게중심에 건다 (돌림힘은 아직 없음).
+  받는 면적 A 는 몸체 앞뒤 방향과 바람이 이루는 각으로 앞면·옆면 넓이를 섞는다.
+  배는 바람 받는 면의 가운데(boat_windage_center_b)에 걸어 돌림힘(선수 돌림·기울임)이 생긴다 (2026-12-15).
+  사람·구명환은 무게중심에 건다 (돌림힘 없음).
   MuJoCo 내장 바람(option.wind)은 쓰지 않는다: 내장 유체 모델은 물 저항과 겹쳐서 꺼 둔다 (config.WaterAPI.BUILTIN_FLUID_OFF).
 풍랑: 바다 → 육지로 부는 바람이 파도를 키운다 (sea_hs, Wind.wave_hs). 파고만 바뀌고 파도 방향·주기는 그대로다
   (하나개 바다는 해변 반사·돌섬 그늘을 방향·주기별로 미리 계산해 두어서 실시간으로 못 바꾼다).
-아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 바람이 배를 돌리는 힘.
+아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 사람이 바람에 돌아가는 힘.
 
 화면 (뷰어 user_scn 에만 — 배 카메라 영상에는 들어가지 않는다):
   배 위 깃발 : 바람 쪽으로 날리고, 약하면 처지며, 셀수록 빨리 펄럭인다.
@@ -19,7 +21,7 @@ import math
 import numpy as np
 
 from sim import config
-from sim.frames import body_velocity_w
+from sim.frames import body_velocity_w, point_body_to_world
 
 RHO_AIR = 1.225   # 공기 밀도 [kg/m³] (15 °C 해면)
 SPEED_MAX = 20.0  # 슬라이더 최고 풍속 [m/s] (보퍼트 8 큰바람)
@@ -27,8 +29,22 @@ SPEED_MAX = 20.0  # 슬라이더 최고 풍속 [m/s] (보퍼트 8 큰바람)
 #   배: U-Safe 0.96 × 0.78 × 0.255 m, 물 위 약 0.15 m + 카메라 팔·장비
 #   사람: 물 위 머리·어깨 (선 자세 / 누운 자세 구분 없이 같은 값)
 #   구명환: 바깥지름 0.8 m, 물 위 약 5 cm
+def boat_windage_center_b():
+    """배가 바람을 받는 면의 가운데 (몸체 좌표) [m]. 여기에 힘을 걸어 돌림힘이 생기게 한다 (2026-12-15).
+
+    길이·폭 방향은 선체 상자 가운데 (원점). 옆에서 본 물 위 면이 선체 길이 전체에 걸친 직사각형이라 가운데가 원점.
+      무게중심은 원점 앞 Hull.COM[0] 이라, 옆바람은 무게중심 뒤를 밀어 선수를 바람 불어 가는 쪽으로 돌린다
+      (물속 옆 저항은 부력 중심에 걸린다 → 실제로 도는 방향은 두 점의 위치로 정해진다).
+    높이는 설계 흘수의 물 위 부분 가운데: 수면(−H/2 + 흘수)과 갑판(+H/2)의 중간. 무게중심보다 높아 옆바람에 기운다.
+    카메라 팔·장비는 넣지 않은 손 계산 [시험값].
+    """
+    half = config.Hull.HEIGHT / 2
+    return np.array([0.0, 0.0, 0.5 * ((-half + config.Expect.DRAFT) + half)])
+
+
 WINDAGE = {
-    config.Names.BOAT_BODY: dict(front=.16, side=.19, cd=1.0),
+    # center_b: 힘을 거는 점 (몸체 좌표). 없으면 무게중심 (사람·구명환은 아직 돌림힘 없음)
+    config.Names.BOAT_BODY: dict(front=.16, side=.19, cd=1.0, center_b=boat_windage_center_b()),
     config.Names.HUMAN_BODY: dict(front=.06, side=.06, cd=1.0),
     config.Names.LIFEBUOY_BODY: dict(front=.04, side=.04, cd=1.0),
 }
@@ -172,7 +188,9 @@ class Wind:
             return
         wind_w = self.velocity_w(float(data.time))
         for body, windage in self.bodies.items():
-            acc.add(body, self.force_w(model, data, body, windage, wind_w))
+            center_b = windage.get('center_b')
+            point_w = None if center_b is None else point_body_to_world(data, body, center_b)
+            acc.add(body, self.force_w(model, data, body, windage, wind_w), point_w=point_w)
 
     # ── 화면 ──────────────────────────────────────────────
     def label(self, t=0.0):

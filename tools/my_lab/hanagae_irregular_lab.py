@@ -133,6 +133,7 @@ def _no_patch_fade():
 
 
 L.W._wave_surface_fade = _no_patch_fade   # 이 실험 프로세스 안에서만
+L.W.surface_mesh._wave_surface_fade = _no_patch_fade   # 2026-12-15 분리 후 메시 함수가 실제로 부르는 곳
 
 
 class HanagaeWater(L.LabWater):
