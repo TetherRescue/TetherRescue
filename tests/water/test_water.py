@@ -1203,7 +1203,7 @@ def test_wave_slope_matches_finite_difference(monkeypatch):
     assert np.allclose(sy, (water.wave_height(x, y + e, t, WAVES) - water.wave_height(x, y - e, t, WAVES)) / (2 * e))
     # 메시 법선 전체 (줄임 띠 포함): 격자를 촘촘히 해서 높이 차분과 비교 (0.5 m 격자 차분은 짧은 물결을 못 따라감)
     step = 0.02
-    monkeypatch.setattr(water, "WAVE_SURFACE_STEP", step)
+    monkeypatch.setattr(water.surface_mesh, "WAVE_SURFACE_STEP", step)   # 2026-12-15 분리: 메시 함수는 이 모듈 값을 읽음
     verts, normals = water.wave_surface_mesh((0.0, 0.0), t, WAVES)
     n = len(water.wave_surface_grid())
     dz_dy, dz_dx = np.gradient(verts[:, 2].reshape(n, n), step)
