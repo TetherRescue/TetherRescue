@@ -806,7 +806,13 @@ class RescueWater:
     #   팔 벌린 기본 사람: 상자 대비 실제 면적 x 0.39 · y 0.68 · z 0.21 → 같은 Cd 여도 저항이 그만큼 줄었다.
     #   (이전 상자 면적 기준 1.7 m/s 머리 방향 약 490 N → 약 220 N, 선형 항 51 N 포함)
     DRAG_CD = (0.8, 1.0, 1.0)
-    ROT_DRAG_LINEAR = (15.0, 20.0, 15.0)  # N·m·s/rad
+    # N·m·s/rad (roll 머리-발 축, pitch 좌우 축, yaw). pitch 는 PITCH_DAMPING_RATIO 로 자동 계산하므로 None.
+    #   2026-12-15 (미현): pitch 20 은 감쇠비 약 0.16 이었다 (복셀 복원 강성 약 300 N·m/rad, 관성 12.4 kg·m²).
+    #   기본 파도에서 몸이 수면 기울기의 2.4배로 흔들려 손(건네받는 점)이 수면보다 1.8배 크게 출렁였다.
+    #   roll 은 복원 강성이 약 14 N·m/rad 로 작아 15 면 과감쇠(약 1.4)다. 0.3 으로 낮추면 몸이 yaw 까지 흔들려
+    #   손 출렁임이 오히려 커져서(측정 0.46 → 0.49 m/s) 숫자 그대로 둔다.               [미현 / 측정 근거]
+    ROT_DRAG_LINEAR = (15.0, None, 15.0)
+    PITCH_DAMPING_RATIO = 0.3  # 배 ROT_DAMPING_RATIO 와 같은 값. water.rescue_rot_drag_linear 가 c = 2ζ√(k·I) 로 계산
     ROT_DRAG_QUAD = (2.0, 2.0, 2.0)
     # ── 부가질량 (2026-12-04, 미현) ── 사람·구명환이 속도를 바꿀 때 주변 물도 같이 밀어야 하는 효과.
     #   부가질량 [kg] = 계수 × 지금 잠긴 부피 × ρ  (몸체 축마다). 물 밖이면 0 → 공중의 환에는 걸리지 않음.
@@ -1158,6 +1164,10 @@ def _check_water_robot():
         raise ValueError(
             f"WaterParams.ROT_DAMPING_RATIO 는 (roll, pitch) 2개, 각각 0 과 1 사이여야 함 "
             f"(지금 {WaterParams.ROT_DAMPING_RATIO})."
+        )
+    if not 0 < RescueWater.PITCH_DAMPING_RATIO < 1:
+        raise ValueError(
+            f"RescueWater.PITCH_DAMPING_RATIO 는 0 과 1 사이여야 함 (지금 {RescueWater.PITCH_DAMPING_RATIO})."
         )
 
     # 파도 성분: 진폭·파장은 양수, 너무 가파르면(진폭/파장 ≥ 1/7) 파도가 부서짐(쇄파)

@@ -161,6 +161,66 @@ def rot_drag_linear(mass, inertia):
     return tuple(coeffs)
 
 
+def voxel_restoring_stiffness(points_b, cell_size, cell_volume, mass, com_b, tilt=1e-3):
+    """복셀 몸체를 잔잔한 물에 띄웠을 때 기울면 되돌아오려는 세기 k [N·m/rad] = (roll, pitch). 무게중심 기준.
+
+    사람처럼 모양이 불규칙해 restoring_stiffness(상자 선체 공식)를 못 쓰는 몸체용 (2026-12-15).
+      1) 몸체 z 축이 위를 향한 자세에서, 잠긴 부피 × ρ = 질량 이 되는 높이를 이분법으로 찾는다
+      2) 몸체 x·y 축으로 ±tilt 만큼 돌려 무게중심 둘레 부력 토크를 재고, k = −dτ/dθ (가운데 차분)
+    칸은 수면이 칸 높이 안을 지나면 잠긴 높이 비율만큼 잠긴 것으로 본다 (voxel_buoyancy 와 같은 근사).
+
+    points_b    : (칸 수, 3) 칸 중심 (몸체 좌표)
+    cell_size   : 칸 크기 (x, y, z) [m]
+    cell_volume : 칸 부피 [m³]
+    mass        : 물이 떠받치는 질량 [kg]
+    com_b       : 무게중심 (몸체 좌표)
+    """
+    rho, g = config.Physics.RHO_WATER, config.Physics.GRAVITY
+    rel = np.asarray(points_b, dtype=float) - np.asarray(com_b, dtype=float)
+    height = float(np.asarray(cell_size, dtype=float)[2])
+
+    def lift(z):
+        return rho * g * cell_volume * np.clip(0.5 - z / height, 0.0, 1.0)
+
+    if lift(rel[:, 2] - rel[:, 2].max() - height).sum() < mass * g:
+        raise ValueError("복셀 부피가 질량을 떠받치지 못함 → 가라앉는 몸체라 복원 강성을 정할 수 없음.")
+    low, high = -rel[:, 2].max() - height, -rel[:, 2].min() + height  # 무게중심 높이: 다 잠김 ~ 다 나옴
+    for _ in range(60):
+        mid = 0.5 * (low + high)
+        if lift(rel[:, 2] + mid).sum() > mass * g:
+            low = mid
+        else:
+            high = mid
+    offset = 0.5 * (low + high)
+    stiffness = []
+    for axis in (0, 1):
+        torque = []
+        for angle in (tilt, -tilt):
+            c, s = math.cos(angle), math.sin(angle)
+            rot = (np.array([[1, 0, 0], [0, c, -s], [0, s, c]]) if axis == 0
+                   else np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]))
+            p = rel @ rot.T
+            f = lift(p[:, 2] + offset)
+            # 위쪽 힘 (0, 0, f) 의 토크 r × F: x 성분 = y·f, y 성분 = −x·f
+            torque.append((p[:, 1] * f).sum() if axis == 0 else -(p[:, 0] * f).sum())
+        stiffness.append(-(torque[0] - torque[1]) / (2 * tilt))
+    return tuple(stiffness)
+
+
+def rescue_rot_drag_linear(pitch_stiffness, pitch_inertia):
+    """사람 회전 선형 저항 계수 [N·m·s/rad] = (roll, pitch, yaw).
+
+    pitch 는 감쇠비 RescueWater.PITCH_DAMPING_RATIO 에서 c = 2 · ζ · sqrt(k · I) 로 계산 (2026-12-15).
+    roll·yaw 는 RescueWater.ROT_DRAG_LINEAR 숫자 그대로 (이유는 config 주석).
+    k ≤ 0 이면 몸이 앞뒤로 뒤집히는 모양이라 바로 에러.
+    """
+    if not pitch_stiffness > 0 or not pitch_inertia > 0:
+        raise ValueError(f"사람 pitch 복원 강성·관성은 양수여야 함 (k={pitch_stiffness}, I={pitch_inertia}).")
+    roll, _, yaw = config.RescueWater.ROT_DRAG_LINEAR
+    pitch = 2.0 * config.RescueWater.PITCH_DAMPING_RATIO * math.sqrt(pitch_stiffness * pitch_inertia)
+    return roll, pitch, yaw
+
+
 # ─────────────────────────────────────────────────────────────
 # 복셀 부력: 선체를 작은 상자로 잘라 칸마다 잠긴 만큼 부력을 건다
 # ─────────────────────────────────────────────────────────────
@@ -1045,7 +1105,15 @@ class Water:
             params = config.RescueWater
             # 2차 저항 면적은 상자 대신 복셀 그림자 넓이 (2026-12-04). DRAG_CD 는 실제 면적 기준 Cd.
             area = projected_areas(points, half)
-            coeffs = drag_coefficients(params.DRAG_LINEAR, params.ROT_DRAG_LINEAR,
+            # pitch 회전 저항은 감쇠비에서 (2026-12-15). 관성은 주축 좌표 → 몸체 좌표로 돌려 y 축 값을 쓴다
+            iquat = np.zeros(9)
+            mujoco.mju_quat2Mat(iquat, model.body_iquat[extra_id])
+            iquat = iquat.reshape(3, 3)
+            inertia_b = iquat @ np.diag(model.body_inertia[extra_id]) @ iquat.T
+            _, pitch_k = voxel_restoring_stiffness(points, 2 * half, float(np.prod(2 * half)),
+                                                   float(model.body_subtreemass[extra_id]), model.body_ipos[extra_id])
+            rot_linear = rescue_rot_drag_linear(pitch_k, float(inertia_b[1, 1]))
+            coeffs = drag_coefficients(params.DRAG_LINEAR, rot_linear,
                                        params.DRAG_CD, params.ROT_DRAG_QUAD, dimensions, area=area)
             target = dict(body_id=extra_id, voxels=voxels, coeffs=coeffs, dimensions=dimensions, area=area,
                           flat_axis=2)
