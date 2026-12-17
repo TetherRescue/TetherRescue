@@ -1,7 +1,7 @@
 """[시험용] 월미도 날씨 환경 3개: 맑음 · 비 · 안개 (가영, 2026-11-20, 브랜치 dev/kayoung-weather).
 
 기존 파일(config.py·view_wolmido.py)은 바꾸지 않고 이 파일 안에 설정을 둔다. 확정되면 config.Wolmido로 옮긴다.
-비·안개·하늘·조명은 화면 표시만 바꾼다. 세 날씨 모두 같은 파도(미현 님 기본 파도의 절반 높이, WAVES_WEATHER)다.
+비·안개·하늘·조명은 화면 표시만 바꾼다. 파도는 날씨와 상관없이 run_sim 파도 슬라이더가 정한다.
 2026-11-23 가영: 폭풍(큰 파도)은 뺐다. 화면에서 비와 차이가 잘 안 보여서, 눈에 확 보이는 날씨만 남긴다.
 바람 힘은 넣지 않는다: config.Owner.WIND = 물 담당(미현).
 """
@@ -12,15 +12,8 @@ import numpy as np
 
 from sim import config
 
-# 날씨 파도 (2026-11-23 가영): 미현 님 기본 파도(WaterParams.WAVES_DEFAULT, 진폭 합 0.17 m) 모양 그대로, 높이만 WAVE_SCALE 배.
-#   그대로(1.0)는 동경 님 접근·견인 제어가 파도 속에서 도착 판정을 못 맞춰 STAGE_TIMEOUT (오늘 확인한 선미 정렬 문제).
-#   동경 님 쪽이 고쳐지면 1.0으로 올릴 것.
-WAVE_SCALE = 0.5
-WAVES_WEATHER = tuple((amp * WAVE_SCALE, length, heading, phase)
-                      for amp, length, heading, phase in config.WaterParams.WAVES_DEFAULT)
-
 # 날씨 환경 3개. 같은 맵·같은 사람 위치에서 날씨만 다르다.
-#   waves: 파도 성분 튜플. rain: 화면 빗줄기 수 (0 = 비 없음), rain_speed: 떨어지는 속도 [m/s]
+#   rain: 화면 빗줄기 수 (0 = 비 없음), rain_speed: 떨어지는 속도 [m/s]
 #   visibility: 안개 가시거리 [m] (None = 안개 없음). 카메라에서 이 거리의 물체가 안개 색에 95% 덮인다.
 #     가까울수록 옅다: 덮이는 정도 = 1 - exp(-3 (거리 - FOG_NEAR) / (visibility - FOG_NEAR))
 #   light: 조명 밝기 배율 (맑음 1). sky: 하늘·안개 색 (None = 맵 기본 하늘). sky_mix: 맵 하늘을 sky 색으로 섞는 비율
@@ -29,15 +22,15 @@ WAVES_WEATHER = tuple((amp * WAVE_SCALE, length, heading, phase)
 #   대신 카메라 앞에 반투명 안개 막을 거리별로 여러 겹 그린다(draw_fog). 멀수록 여러 겹 뒤라 더 뿌옇다.
 WEATHERS = {
     # 1. 맑음: 밝은 하늘
-    "clear": dict(waves=WAVES_WEATHER, rain=0, rain_speed=0.0, visibility=None, light=1.0,
+    "clear": dict(rain=0, rain_speed=0.0, visibility=None, light=1.0,
                   sky=None, sky_mix=0.0, mist=0, water_rgba=(.06, .32, .45, .6)),
     # 2. 비: 굵은 비, 어두운 하늘, 빗속 가시거리 약 70 m
-    "rain": dict(waves=WAVES_WEATHER, rain=900, rain_speed=9.0, visibility=110.0, light=.45,
+    "rain": dict(rain=900, rain_speed=9.0, visibility=110.0, light=.45,
                   sky=(.36, .39, .42), sky_mix=.85, mist=0, water_rgba=(.13, .22, .25, .75)),
     # 3. 안개: 짙은 안개 (가시거리 45 m. 기본 카메라 거리 16 m에서 배·사람은 절반쯤 뿌옇고 먼 방파제·하늘은 안 보인다).
     #    하늘은 완전히 회색, 수면도 회색빛, 물 위에 물안개가 흘러간다. 안개 막은 스스로 빛나게 그려 화면에서 밝게 보이므로
     #    색은 어두운 푸른 회색으로 둔다 (2026-11-24 가영: .7~.76 은 너무 하얗다).
-    "fog": dict(waves=WAVES_WEATHER, rain=0, rain_speed=0.0, visibility=45.0, light=.8,
+    "fog": dict(rain=0, rain_speed=0.0, visibility=45.0, light=.8,
                 sky=(.55, .6, .63), sky_mix=1.0, mist=40, water_rgba=(.3, .38, .42, .75)),
 }
 
