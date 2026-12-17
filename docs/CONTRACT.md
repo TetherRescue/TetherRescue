@@ -193,6 +193,7 @@
 - 접근 기준점은 손잡이가 아니라 홈 입구 가운데 (`entrance_point_b()`, `HandleApproach.use_entrance`).
 - 잡기 (`HoldMission.in_slot`): 사람 잡는 점이 홈 안(배 좌표 x 가 입구 − 0.05 ~ 손잡이 + 0.05, |y| ≤ 0.15)이고
   손잡이에서 `grab_reach` 0.15m 안, 상대 속도 0.25m/s 이하. 사람은 발버둥(`Struggle`)으로 헤엄쳐 들어와 잡는다.
+  몸통은 홈에 있고 손끝만 손잡이를 지나쳤으면(`past_handle`) 팔을 굽힌 것으로 보고 `bent_arm_reach` 0.35m 안에서도 잡는다 (2026-12-11 동경).
   거리만 보면 뱃머리 쪽에서 선체 너머로 잡았다. 끌어 들이기(`pull_seconds`)는 뺐다 (값 0 고정, `test_hold_arms`가 읽음).
 - 잡은 뒤 자세 `HoldSettings.after_grab` → `Struggle.after_grab` (선택지 `Struggle.AFTER_GRAB`, 가영 님). 사람은 뒤로
   돌지 않고 배를 본 채 잡는다. 기본 `prone` (가영 님 `Struggle`): 잡은 뒤에도 배를 보며 60° 엎드린 자세(킥판 잡은 자세,

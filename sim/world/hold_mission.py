@@ -7,6 +7,7 @@
   배 손잡이 site 는 처음부터 손잡이 자리에 있다 (끌어 들이기 없음).
 - 잡기(in_slot): 사람 잡는 점이 홈 안(입구 − entrance_margin ~ 손잡이 + entrance_margin, |y| ≤ entrance_width)이고
   손잡이에서 grab_reach 안일 때만. 거리만 보면 뱃머리 쪽에서 선체 너머로 잡았다 (스크래치 측정).
+  몸은 홈에 있고 손끝만 손잡이를 지나쳤으면(past_handle) 팔을 굽혀 bent_arm_reach 안에서도 잡는다 (2026-12-11 동경).
 - 사람 잡는 점: 두 손을 앞으로 뻗어 모아 쥐는 자리 (HOLD_GRIP_B, 몸 좌표). HoldGrip 이 손 잡기 site 를 여기로 옮긴다.
   팔 모양(화면)은 가영 님 팔 자세 작업 몫.
 - 잡은 뒤 자세: HoldSettings.after_grab → Struggle.after_grab. 기본 prone (배를 보며 60° 엎드림, 킥판 잡은 자세).
@@ -114,6 +115,11 @@ class HoldSettings:
     entrance_margin: float = .05
     entrance_width: float = .15
     grab_reach: float = .15
+    # 손이 손잡이를 지나쳤을 때 (past_handle) 팔을 굽혀 잡을 수 있는 손끝 ↔ 손잡이 거리 [m]. 손끝은 몸에 고정된 점이라
+    #   팔을 굽히지 못한다. 2026-12-11 동경 (파도 1 m, (8, 3) 출발): 몸은 홈 안에 들어왔는데 손끝만 손잡이를
+    #   0.23~0.37 m 지나친 채 옆으로 뻗은 팔 형상이 홈 다리에 걸려 30 초 시간 초과. 배를 손 쪽으로 옮기면 사람도
+    #   같이 밀려 소용없었다 [시험값]
+    bent_arm_reach: float = .35
     # 잡은 뒤 사람 자세 = Struggle.after_grab (선택지 Struggle.AFTER_GRAB, 'lay_back' 제외):
     #   'stand' 선 자세 그대로 → 선 몸이 홈 안에서 배를 41° 들어 견인 0 m/s
     #   'free' 자세를 붙잡지 않음 (머리 최저 약 0.1 m, 배 13°)
@@ -248,12 +254,12 @@ class BoatHandle:
 def hold_grasp(*, hand='left', settings=None):
     """배 손잡이를 잡는 HumanGrasp. settings 는 HoldSettings (grab_reach·상대 속도).
 
-    잡을지는 HoldMission 이 홈 안 기준(in_slot)으로 정한다."""
+    잡을지는 HoldMission 이 홈 안 기준(in_slot·past_handle)으로 정한다."""
     from sim.world.grasp import GraspSettings, HumanGrasp
 
     settings = HoldSettings() if settings is None else settings
     return HumanGrasp(hand=hand, target_site=BOAT_GRIP_SITE, target_body=config.Names.BOAT_BODY, free_rotation=True,
-                      settings=GraspSettings(max_distance=settings.grab_reach + .05,
+                      settings=GraspSettings(max_distance=max(settings.grab_reach, settings.bent_arm_reach) + .05,
                                              max_relative_speed=settings.grab_relative_speed,
                                              max_relative_angular_speed=settings.grab_relative_angular_speed))
 
@@ -352,6 +358,17 @@ class HoldMission:
         return bool(entrance[0] - self.hold.entrance_margin <= point[0] <= self._handle_b[0] + self.hold.entrance_margin
                     and abs(point[1]) <= self.hold.entrance_width
                     and np.linalg.norm(point - self._handle_b) <= self.hold.grab_reach)
+
+    def past_handle(self):
+        """사람 몸통은 홈에 있는데 손끝만 손잡이를 지나쳐, 손잡이가 몸통과 손끝 사이 팔 닿는 곳(bent_arm_reach)에
+        있는지 (팔을 굽혀 잡을 수 있는 자리). 호출 전 mj_forward."""
+        data = self.world.data
+        rotation = data.xmat[self.robot.body_id].reshape(3, 3)
+        torso = rotation.T @ (data.xpos[self.human_body] - data.xpos[self.robot.body_id])
+        point = self.grip_point_b()
+        return bool(torso[0] < self._handle_b[0] < point[0]
+                    and max(abs(point[1]), abs(torso[1])) <= self.hold.entrance_width
+                    and np.linalg.norm(point - self._handle_b) <= self.hold.bent_arm_reach)
 
     def in_slot_corridor(self):
         """사람 잡는 점이 홈으로 들어오는 통로(선미 뒤 ~ 손잡이) 안인지. 호출 전 mj_forward."""
@@ -697,7 +714,7 @@ class HoldMission:
                 return
             self.stage = HoldStage.GRAB
         if self.stage == HoldStage.GRAB:
-            ready = self.in_slot() and (self._regrab_after is None or data.time >= self._regrab_after)
+            ready = (self.in_slot() or self.past_handle()) and (self._regrab_after is None or data.time >= self._regrab_after)
             if self.grasp.try_grab(model, data, delivery_ready=ready):
                 mujoco.mj_forward(model, data)
                 self._start_tow()

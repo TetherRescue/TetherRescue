@@ -120,6 +120,31 @@ def test_no_tube_boat_backs_in_person_grabs_and_is_towed(start):
     assert float(face_up) > .3 and float(head) > .15, out
 
 
+def test_bent_arm_grab_only_when_the_handle_is_between_torso_and_hand():
+    """손끝이 손잡이를 지나쳤어도 몸이 홈 쪽에 있으면 팔을 굽혀 잡는다. 뱃머리 쪽 사람·먼 손끝·옆은 안 된다 (2026-12-11)."""
+    from sim.world.hold_mission import build_hold_mission
+
+    m = build_hold_mission(start=(8., 3.))
+    data = m.world.data
+    mujoco.mj_forward(m.world.model, data)
+    boat = m.robot.body_id
+    rotation = data.xmat[boat].reshape(3, 3).copy()
+    handle = np.asarray(config.Hull.GRIP_POINT_B)
+
+    def passed(hand, torso):
+        """배 좌표로 손끝·몸통을 손잡이에서 hand·torso 만큼 떨어진 자리에 두었을 때."""
+        m.grip_point_b = lambda: handle + hand
+        data.xpos[m.human_body] = data.xpos[boat] + rotation @ (handle + torso)
+        return m.past_handle()
+
+    assert passed([.25, .05, .1], [-.5, -.05, -.2])          # 파도 1 m 에서 못 잡던 자리
+    assert not passed([-.1, 0., 0.], [-.6, 0., -.2])         # 아직 손잡이 뒤 (in_slot 이 본다)
+    assert not passed([m.hold.bent_arm_reach + .05, 0., 0.], [-.4, 0., -.2])   # 너무 지나침
+    assert not passed([.25, 0., 0.], [.8, 0., -.2])          # 뱃머리 쪽에서 선체 너머로
+    assert not passed([.1, .3, 0.], [-.5, .3, -.2])          # 옆으로 벗어남
+    assert m.grasp.settings.max_distance >= m.hold.bent_arm_reach
+
+
 def test_grab_only_inside_the_slot_near_the_handle():
     """잡는 점이 홈 안 손잡이 가까이일 때만 잡는다. 홈 입구 뒤·옆·뱃머리 앞이면 가까워도 잡지 않는다."""
     from sim.world.hold_mission import build_hold_mission, entrance_point_b
