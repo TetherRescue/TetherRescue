@@ -163,6 +163,14 @@ class HoldSettings:
     #   하나개 견인 약 185 m 가 0.27 m/s 면 견인 시간 제한(600초)을 넘는다 → 추진기 힘을 다 쓴다 [시험값]
     tow_speed_gain: float = 600.
     tow_max_force: float = 2 * config.Thruster.MAX_FORWARD
+    # 견인 중 회전: 돌림힘 상한 [N·m]·회전 속도 이득 [N·m/(rad/s)]. 상한 = 추진기 둘이 낼 수 있는 최대 돌림힘
+    #   (워터젯 간격 × (전진 + 후진 추력) / 2, 약 35 N·m). 접근 기본값(25 N·m, 이득 12)이면 방향 오차 90° 에서
+    #   요청이 약 18 N·m 라, 사람을 끄는 배가 목표에서 옆을 본 채 돌아오지 못했다. 2026-12-18 동경 (하나개 바다 쪽
+    #   바람 15 m/s + 파도 1.5 m, 잡을 때 뱃머리 23° 틀어짐): 기본값 → 84~103° 에 510 s 갇혀 56 m 밀림·600 s 미완료,
+    #   이 값 → 466 s 완료. 회전 적분(2 s)은 600 s 에 85 m, 제자리 회전 끝 각 60° 는 효과 없음 [시험값]
+    tow_max_yaw_torque: float = (.5 * (config.Thruster.POS_L_B[1] - config.Thruster.POS_R_B[1])
+                                 * (config.Thruster.MAX_FORWARD + config.Thruster.MAX_REVERSE))
+    tow_yaw_speed_gain: float = 24.
     # 견인 끝 도착 허용 오차 [m] = 발사 구조 stop_tolerance. 0.3 m 로 두었더니 사람을 붙잡은 배가 0.30~0.35 m 에서
     #   도착·재접근을 오가며 사람을 밀어 (잡기 힘 20~46 N) 완료 판정을 못 받았다 (2026-12-04 월미도 측정)
     tow_end_tolerance: float = .7
@@ -614,6 +622,7 @@ class HoldMission:
         self.controller.settings = replace(
             self.approach.navigation, max_speed=self.settings.tow_speed, speed_gain=self.hold.tow_speed_gain,
             max_force=self.hold.tow_max_force, turn_in_place=True,   # 견인 중 파도에 돌아가도 후진하지 않음
+            max_yaw_torque=self.hold.tow_max_yaw_torque, yaw_speed_gain=self.hold.tow_yaw_speed_gain,
             capture_radius=tolerance, position_tolerance=tolerance,
             reapproach_radius=tolerance + self.hold.tow_reapproach_margin)
         self.controller.reset()
