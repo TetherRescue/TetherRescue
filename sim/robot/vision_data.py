@@ -293,7 +293,12 @@ class Collector:
         clip.znear = NEAR_CLIP / float(self.model.stat.extent)
         try:
             r.update_scene(self.data, camera=cam, scene_option=self.option)
+            first = r.scene.ngeom
             self._copy_geoms(self.screen.user_scn, r.scene)
+            # 장식(물보라·거품 등)은 사람이 아니다. 일부는 segid 를 초기화하지 않고 만들어 쓰레기 값이 들어오고,
+            #   render_segment_depth 가 그 값으로 표를 읽다 터졌다 (2026-12-21, 장면 4개째 IndexError) → -1 로 고정
+            for i in range(first, r.scene.ngeom):
+                r.scene.geoms[i].segid = -1
             r._gl_context.make_current()
             image = r.render().copy()
             segment, depth = render_segment_depth(r)
@@ -380,8 +385,23 @@ def run_episode(index, out, settings, seed, split):
 
 
 def _worker(job):
+    """장면 하나. 실패해도 전체 수집은 멈추지 않는다 (그때까지 찍은 장은 영상·라벨·meta 가 짝으로 남는다)."""
+    import traceback
+
     index, out, settings, seed, split = job
-    return index, run_episode(index, Path(out), settings, seed, split)
+    try:
+        return index, run_episode(index, Path(out), settings, seed, split), None
+    except Exception:
+        return index, 0, traceback.format_exc(limit=3)
+
+
+def _report(index, n, error, failed):
+    if error:
+        failed.append(index)
+        print(f'장면 {index}: 실패\n{error}', flush=True)
+    else:
+        print(f'장면 {index}: {n}장', flush=True)
+    return n
 
 
 def main(argv=None):
@@ -401,19 +421,16 @@ def main(argv=None):
     (out / 'data.yaml').write_text(data_yaml(out))
     jobs = [(i, str(out), settings, a.seed, 'val' if i % a.val_every == 0 else 'train')
             for i in range(a.start, a.start + a.episodes)]
-    total = 0
+    total, failed = 0, []
     if a.workers <= 1:
         for job in jobs:
-            index, n = _worker(job)
-            total += n
-            print(f'장면 {index}: {n}장', flush=True)
+            total += _report(*_worker(job), failed)
     else:
         import multiprocessing as mp
         with mp.get_context('spawn').Pool(a.workers) as pool:
-            for index, n in pool.imap_unordered(_worker, jobs):
-                total += n
-                print(f'장면 {index}: {n}장', flush=True)
-    print(f'모두 {total}장 → {out}')
+            for result in pool.imap_unordered(_worker, jobs):
+                total += _report(*result, failed)
+    print(f'모두 {total}장 → {out}' + (f' (실패한 장면 {sorted(failed)})' if failed else ''))
 
 
 if __name__ == '__main__':
