@@ -1,0 +1,7 @@
+# 자세추정 모델 학습·비교용 (sim/robot/pose_compare.py, 동경). 시뮬레이터만 돌릴 때는 필요 없다.
+#   pip install -r requirements.txt
+#   pip install -r requirements-vision.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# numpy 1.26 유지: ultralytics 가 끌어오는 최신 opencv-python(5.x)은 numpy 2 를 요구해서 4.10 으로 고정 (2026-12-22)
+torchvision==0.29.2       # torch==2.15.0 (requirements.txt) 과 짝. CPU 빌드
+ultralytics==8.4.253
+opencv-python==4.10.0.84
