@@ -5,6 +5,7 @@
 
     python -m sim.robot.vision_data --episodes 4 --out results/vision_data/try1
     python -m sim.robot.vision_data --episodes 40 --workers 4 --out results/vision_data/v1
+    (같은 명령을 다시 돌리면 다 찍은 장면은 건너뛰고 나머지만 만든다. 중간에 끊긴 장면은 처음부터 다시)
 
 모델: YOLO11n-pose 미세조정 (2026-12-07 회의 결정). 그래서 저장 형식은 Ultralytics YOLO-pose 를 그대로 쓴다.
   images/{train,val}/*.jpg, labels/{train,val}/*.txt, data.yaml, meta.jsonl (프레임마다 사람별 역할·거리 등)
@@ -352,7 +353,8 @@ def run_episode(index, out, settings, seed, split):
     saved = 0
     t = settings.warmup
     try:
-        with open(out / f'meta_{index:04d}.jsonl', 'w') as meta:
+        partial = out / f'meta_{index:04d}.jsonl.part'   # 다 찍으면 이름에서 .part 를 뗀다 → 이어 만들 때 건너뜀
+        with open(partial, 'w') as meta:
             while t <= settings.seconds:
                 c.step_to(t)
                 points = c.keypoints.all_world_points(c.world)
@@ -379,6 +381,7 @@ def run_episode(index, out, settings, seed, split):
                                 for p, box, uv, flags, px in found]), ensure_ascii=False) + '\n')
                     saved += 1
                 t += float(rng.uniform(*settings.shot_every))
+        partial.rename(out / f'meta_{index:04d}.jsonl')
     finally:
         c.close()
     return saved
@@ -420,7 +423,9 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     (out / 'data.yaml').write_text(data_yaml(out))
     jobs = [(i, str(out), settings, a.seed, 'val' if i % a.val_every == 0 else 'train')
-            for i in range(a.start, a.start + a.episodes)]
+            for i in range(a.start, a.start + a.episodes) if not (out / f'meta_{i:04d}.jsonl').exists()]
+    if len(jobs) < a.episodes:
+        print(f'이미 다 찍은 장면 {a.episodes - len(jobs)}개는 건너뜀', flush=True)
     total, failed = 0, []
     if a.workers <= 1:
         for job in jobs:
