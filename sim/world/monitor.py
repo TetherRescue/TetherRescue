@@ -146,7 +146,11 @@ WEATHER_TEXT = {'clear': '맑음', 'rain': '비', 'fog': '안개'}
 
 
 def wave_text(waves):
-    """파도 가장 큰 진폭 [m] 을 글자로. 없거나 아주 작으면 '잔잔'."""
+    """파도 크기를 글자로: 사인파는 가장 큰 진폭, 불규칙 바다(Sea, 월미도)는 유의파고. 없거나 아주 작으면 '잔잔'."""
+    from sim.water.sea import Sea
+    if isinstance(waves, Sea):
+        hs = 2 * waves.a_ref   # 불규칙 바다의 a_ref = 지금 배율의 Hs / 2
+        return '잔잔' if hs < .01 else f'유의파고 {hs:.2f} m'
     amplitude = max((abs(wave[0]) for wave in waves), default=0.0) if waves else 0.0
     return '잔잔' if amplitude < .005 else f'진폭 {amplitude:.2f} m'
 

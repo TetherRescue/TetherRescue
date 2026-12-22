@@ -178,9 +178,9 @@ def test_wave_height_and_boat_speed_change_the_running_scene():
     assert session.sortie.water.waves == ()
 
 
-def test_waves_on_default_is_hs_1_on_hanagae_and_amplitude_on_wolmido():
+def test_waves_on_default_is_hs_1_on_both_maps():
     assert wave_height_on('hanagae') == pytest.approx(WAVE_HEIGHT_ON_HANAGAE) == pytest.approx(1.0)
-    assert wave_height_on('wolmido') == pytest.approx(WAVE_HEIGHT_ON)
+    assert wave_height_on('wolmido') == pytest.approx(WAVE_HEIGHT_ON) == pytest.approx(1.0)
     from sim.world.coast_map import HANAGAE_HS
     session = open_session(SceneSetup('hanagae', waves=True), _args())
     sea = session.sortie.water.waves
@@ -227,10 +227,21 @@ def test_wave_slider_moves_the_drawn_surface_on_every_map(name, waves):
         for _ in range(25):
             session.step()
         after = _surface_range(session)
-        # 월미도: 슬라이더 = 가장 큰 물결 진폭 → 마루~골 폭이 그보다 크다.
-        # 하나개: 슬라이더 = 유의파고 Hs (불규칙 파도). 배가 해안 앞 20 m 라 해안 감쇠도 받는다 → 절반 이상
+        # 두 맵 모두 슬라이더 = 유의파고 Hs (불규칙 파도). 월미도 100 m 높이맵의 마루~골 폭은 그보다 크다.
+        # 하나개: 배가 해안 앞 20 m 라 해안 감쇠도 받는다 → 절반 이상
         assert after[1] - after[0] > (meters / 2 if name == 'hanagae' else meters)
         assert after != pytest.approx(before)
+
+
+def test_wolmido_uses_the_irregular_sea_with_hs_on_the_slider():
+    """월미도도 하나개와 같은 불규칙 파도 (미현 님 Sea). 부력과 화면이 같은 바다를 쓰고, 슬라이더 값 = 유의파고."""
+    from sim.water.water import Water
+    from sim.world.wave_visual import WaveSurface
+    session = open_session(SceneSetup('wolmido', waves=True, skip_launch=True), _args())
+    water = next(part for part in session.world.parts if isinstance(part, Water))
+    wave = next(part for part in session.world.parts if isinstance(part, WaveSurface))
+    assert water.waves is wave.waves and water.waves.kind == 'irregular'
+    assert 4 * np.sqrt(0.5 * np.sum(water.waves.groups[0][1] ** 2)) == pytest.approx(WAVE_HEIGHT_ON)
 
 
 def test_two_maps_and_wolmido_settings_are_separate():

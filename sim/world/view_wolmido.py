@@ -46,6 +46,18 @@ def beach_start(world_map, victim):
 WEATHER_KEYS = {295: 'clear', 296: 'rain', 297: 'fog'}   # GLFW 키 코드: F6, F7, F8
 
 
+def wolmido_sea(hs):
+    """월미도 바다: 하나개와 같은 미현 님 불규칙 파도 (주기·퍼짐도 하나개 값). 해안 감쇠·반사는 없다.
+
+    예전 월미도 사인파 3개(WAVES_THREE, Hs 0.64 m)는 파장 5·2 m 물결이 가팔라 배가 심하게 흔들렸다.
+    2026-12-22 가영 측정 (배 12초, 좌우·앞뒤): 예전 ±13°·±22°, 이 바다 Hs 0.64 ±9°·±17°, Hs 1.0 ±20°·±24°.
+    """
+    from sim.water.sea import FastSea
+    from sim.world.coast_map import HANAGAE_SPREAD_DEG, HANAGAE_TP
+
+    return FastSea('irregular', hs=hs, tp=HANAGAE_TP, spread_deg=HANAGAE_SPREAD_DEG)
+
+
 def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings=None, wave_set=None, tide_drop=None):
     """월미도 맵·환경에 잡기 구조 시나리오(HoldMission)를 조립한다. (HoldMission, WolmidoMap)을 돌려준다.
 
@@ -77,7 +89,9 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings
     kit = hold_parts()
     grasp = kit[1]
     human, victim = make_victim(setting['victim'], tow_heading, grasp=grasp, lay_back=False)
-    waves = getattr(config.WaterParams, setting['waves']) if wave_set is None else tuple(wave_set)
+    from sim.water.sea import Sea
+    waves = (getattr(config.WaterParams, setting['waves']) if wave_set is None
+             else wave_set if isinstance(wave_set, Sea) else tuple(wave_set))
     water = Water(waves=waves, floating_bodies=[config.Names.HUMAN_BODY], surface_visual=not waves)
     from sim.world.shore_call import wolmido_shore_call
     shore = wolmido_shore_call(world_map, start, yaw, setting['victim'])

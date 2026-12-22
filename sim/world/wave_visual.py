@@ -17,12 +17,13 @@ class WaveSurface:
     RGBA = (.06, .32, .45, .6)
 
     def __init__(self, waves, *, half_size=50.0, spacing=.5, base=.05, rgba=None):
-        """waves: config.WaterParams의 파도 성분 튜플. half_size: 표시 넓이 반 [m] (물 판과 같은 50m).
+        """waves: config.WaterParams의 파도 성분 튜플 또는 sim.water.sea.Sea (월미도 불규칙 파도). half_size: 표시 넓이 반 [m] (물 판과 같은 50m).
         spacing: 격자 간격 [m]. 가장 짧은 파장(기본 파도 2m)에 4칸 이상 들어가게 0.5m."""
-        from sim.water.water import wave_height
+        from sim.water.sea import Sea
+        from sim.water.water import wave_amplitude, wave_height
 
-        self.waves = tuple(waves)
-        if not self.waves:
+        self.waves = waves if isinstance(waves, Sea) else tuple(waves)
+        if not isinstance(waves, Sea) and not self.waves:
             raise ValueError("파도가 없으면 물 모듈의 평평한 수면 표시를 쓰세요.")
         if half_size <= 0 or spacing <= 0 or base <= 0:
             raise ValueError("half_size·spacing·base는 양수여야 합니다.")
@@ -34,7 +35,7 @@ class WaveSurface:
         self.x, self.y = np.meshgrid(axis, axis)
         self._height = lambda t: wave_height(self.x, self.y, t, self.waves)
         # 표시 높이 범위: 수면 ± 진폭 합. 이 범위를 hfield의 0~1로 맞춘다.
-        self.amplitude = float(sum(abs(amp) for amp, *_ in self.waves))
+        self.amplitude = wave_amplitude(self.waves)
         self.hfield_id = None
 
     def build(self, spec):
