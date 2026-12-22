@@ -31,7 +31,8 @@ WEATHERS = ('clear', 'rain', 'fog')
 # 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 wave_height_on(맵)으로 올린다.
 #   두 맵 모두 유의파고 Hs (미현 님 불규칙 파도).
 #   하나개: coast_map.hanagae_splash_sea. 기본 1.0 = my_lab 하나개 실험 맵 --hs 1.0.
-#   월미도: view_wolmido.wolmido_sea. 기본 1.0 = 하나개와 같다 (2026-12-22 가영: 0.64 는 기본 시점에서 잔잔해 보였다).
+#   월미도: view_wolmido.wolmido_sea. 기본 1.0 = 하나개와 같다 (2026-12-22 가영, 시뮬을 보고 0.64·0.75·0.85·1.0 중 고름).
+#     보트 튕김(선체 바닥 물 밖 시간)은 예전 WAVES_THREE 6.7%, 1.0 에서 7.0%로 비슷하다. 0.64 는 4.3% 지만 파도 느낌이 약했다.
 WAVE_HEIGHT_MAX = 1.5
 WAVE_HEIGHT_ON = 1.0
 WAVE_HEIGHT_ON_HANAGAE = 1.0
