@@ -254,7 +254,8 @@ class Struggle:
         import mujoco
         self._model = model
         # 배 앞쪽 양옆 주황 고리 손잡이 막대 (hull_visual 이 그린 것). 없으면 () → 두 손을 잡는 점에 모은다
-        bars = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f'hull_visual_handle_{side}0_bar') for side in 'lr']
+        from sim.robot.hull_visual import PREFIX
+        bars = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f'{PREFIX}handle_{side}0_bar') for side in 'lr']
         self._handle_bars = tuple(bars) if min(bars) >= 0 else ()
         from sim.world import keypoints, mh_body
         # 물리 사람 형상은 화면에서 숨긴다 (MakeHuman skin 이 그린다). 눈알(mh_eye)만 남긴다

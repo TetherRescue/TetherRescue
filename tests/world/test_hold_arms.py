@@ -11,6 +11,7 @@ from sim.world import mh_body
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
+from sim.robot.hull_visual import PREFIX
 
 
 @pytest.fixture(scope='module')
@@ -74,8 +75,8 @@ def test_drawn_hands_reach_for_the_handle(held):
     rotation, origin = data.xmat[human].reshape(3, 3), data.xpos[human]
     s = struggle.human.length_scale
     for point in struggle.limb_points(data, struggle.intensity(data)):
-        bar = model.geom(f"hull_visual_handle_{point['side']}0_bar").id
-        others = model.geom(f"hull_visual_handle_{'r' if point['side'] == 'l' else 'l'}0_bar").id
+        bar = model.geom(f"{PREFIX}handle_{point['side']}0_bar").id
+        others = model.geom(f"{PREFIX}handle_{'r' if point['side'] == 'l' else 'l'}0_bar").id
         handles = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in (bar, others)), key=lambda p: p[1])
         grip = handles[1] if point['side'] == 'l' else handles[0]   # 몸 왼쪽 손잡이를 왼손이 쥔다
         palm = point['wrist'] + struggle.HOLD_PALM * s * point['d_fore']   # 그려지는 손바닥 가운데
