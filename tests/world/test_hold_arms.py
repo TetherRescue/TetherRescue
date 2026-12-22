@@ -1,6 +1,6 @@
 """배 손잡이를 잡은 뒤 사람 팔 (담당: 가영, 2026-12-07 동경 요청).
 
-잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 바로 위)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
+잡은 뒤 두 손이 배 바깥 옆면 앞쪽 주황 손잡이를 하나씩 쥔 모습으로 그리고 (2026-12-22, 물리 잡는 점은 그대로), 옆으로 뻗은 부력용 팔
 형상은 배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
 """
 import numpy as np
@@ -65,14 +65,20 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
 
 
 def test_drawn_hands_reach_for_the_handle(held):
-    """화면 두 손은 손 잡기 점으로 뻗는다: 닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
-    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다.
-    그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고 팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
+    """화면 두 손은 배 바깥 옆면 앞쪽 주황 고리 손잡이로 하나씩 뻗는다 (2026-12-22 회의: 가운데 빈 곳이 아니라 손잡이를 쥔다).
+    닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
+    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧다. 그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고
+    팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
     mission, struggle = held
-    data = mission.world.data
-    grip = struggle.hold_grip_point()
+    model, data = mission.world.model, mission.world.data
+    human = struggle.human.body_id
+    rotation, origin = data.xmat[human].reshape(3, 3), data.xpos[human]
     s = struggle.human.length_scale
     for point in struggle.limb_points(data, struggle.intensity(data)):
+        bar = model.geom(f"hull_visual_handle_{point['side']}0_bar").id
+        others = model.geom(f"hull_visual_handle_{'r' if point['side'] == 'l' else 'l'}0_bar").id
+        handles = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in (bar, others)), key=lambda p: p[1])
+        grip = handles[1] if point['side'] == 'l' else handles[0]   # 몸 왼쪽 손잡이를 왼손이 쥔다
         hand_tip = point['wrist'] + .06 * s * point['d_fore']
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
         fore = np.linalg.norm(point['wrist'] - point['elbow'])
@@ -84,10 +90,12 @@ def test_drawn_hands_reach_for_the_handle(held):
         if need <= reach - .02:
             assert np.linalg.norm(hand_tip - grip) < .1
         else:
-            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손 잡기 점 쪽을 가리킨다
+            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손잡이 쪽을 가리킨다
             assert np.linalg.norm(hand_tip - point['shoulder']) == pytest.approx(reach, abs=.03)
             aim = (grip - point['shoulder']) / need
             assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
+        # 손은 몸 가운데가 아니라 자기 쪽 옆면 손잡이에 있다
+        assert np.sign(hand_tip[1]) == (1 if point['side'] == 'l' else -1)
 
 
 def test_release_restores_arm_contacts_once_away_from_the_handle(held):

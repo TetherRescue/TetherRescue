@@ -97,8 +97,10 @@ class Struggle:
     # 배 손잡이를 잡은 뒤 팔 (2026-12-07 가영, 동경 요청): 두 손을 손 잡기 점(HoldGrip 이 머리 위로 옮긴 자리)에 모아
     #   손잡이를 쥔 모습으로 그린다. 옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않는다 (Contacts.HELD_ARM,
     #   홈 안으로 끌려 들어갈 때 홈 다리에 걸리던 문제). 손이 모이는 시간은 GRIP_PULL_SECONDS.
-    # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만)
+    # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만). 배 옆면 손잡이가 있으면 안 쓴다
     HOLD_HAND_GAP = .05
+    # 2026-12-22 가영 (회의): 화면의 두 손은 홈 앞끝 가운데 빈 곳이 아니라 배 바깥 옆면 앞쪽 주황 고리 손잡이를 하나씩 쥔다.
+    #   물리 잡는 점(Hull.GRIP_POINT_B)은 그대로 — 두 앞 손잡이의 가운데와 같은 x·y 라 견인 힘은 같다.
     # 잡은 뒤 화면 팔을 늘일 수 있는 최대 배수 (MakeHuman 팔이 손잡이에 못 미칠 때만)
     HOLD_STRETCH = 1.15
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
@@ -152,6 +154,7 @@ class Struggle:
         self._skin_time = None      # 마지막으로 팔다리 뼈를 옮긴 시뮬 시각
         self._arm_contacts = {}     # 팔 고정 형상 geom → 원래 (contype, conaffinity)
         self._arms_free = False     # 잡은 뒤 팔 ↔ 배 접촉을 껐는지
+        self._handle_bars = ()      # 잡은 뒤 두 손이 쥐는 배 옆면 손잡이 geom (bind 때 찾음)
 
     @property
     def after_grab(self):
@@ -243,6 +246,9 @@ class Struggle:
         self._arms_free = False
         import mujoco
         self._model = model
+        # 배 앞쪽 양옆 주황 고리 손잡이 막대 (hull_visual 이 그린 것). 없으면 () → 두 손을 잡는 점에 모은다
+        bars = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f'hull_visual_handle_{side}0_bar') for side in 'lr']
+        self._handle_bars = tuple(bars) if min(bars) >= 0 else ()
         from sim.world import keypoints, mh_body
         # 물리 사람 형상은 화면에서 숨긴다 (MakeHuman skin 이 그린다). 눈알(mh_eye)만 남긴다
         human = model.body(names.HUMAN_BODY).id
@@ -546,11 +552,10 @@ class Struggle:
         d_fore = cls._direction(sign, lift - .3 * bend, swing + bend)
         return shoulder, elbow, elbow + fore * d_fore, d_fore
 
-    def _hold_arm(self, shoulder, sign, upper, fore, grip):
-        """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 grip 옆 HOLD_HAND_GAP 에 오도록
-        두 마디 팔을 푼다. 팔꿈치는 바깥·아래(발 쪽)로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다."""
+    def _hold_arm(self, shoulder, sign, upper, fore, hand, pole=None):
+        """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 hand 에 오도록
+        두 마디 팔을 푼다. 팔꿈치는 pole 쪽(기본 바깥·아래, 발 쪽)으로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다."""
         s = self.human.length_scale
-        hand = grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.])
         reach = hand - shoulder
         distance = float(np.linalg.norm(reach))
         direction = reach / max(distance, 1e-9)
@@ -559,7 +564,7 @@ class Struggle:
         # 팔꿈치 자리: 어깨-손목 선에서 바깥·아래(pole) 쪽으로 (두 마디 길이로 정해지는 만큼) 비켜남
         along = (upper ** 2 - fore ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
         side = math.sqrt(max(upper ** 2 - along ** 2, 0.))
-        pole = np.array([-.5, sign * 1., 0.])
+        pole = np.array([-.5, sign * 1., 0.]) if pole is None else np.array(pole, dtype=float)
         pole -= np.dot(pole, direction) * direction
         pole /= max(np.linalg.norm(pole), 1e-9)
         elbow = shoulder + along * direction + side * pole
@@ -643,7 +648,15 @@ class Struggle:
             reach_side = 'l' if self.grasp.hand == 'left' else 'r'
             ring = data.site_xpos[self.grasp.target_site]
         held_weight = self.hold_weight(data)
-        grip = self.hold_grip_point() if held_weight > 0 else None
+        hands, up = None, None
+        if held_weight > 0:
+            grip = self.hold_grip_point()
+            hands = {sign: grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.]) for sign in (1, -1)}
+            if self._handle_bars:
+                # 손잡이 막대 가운데 [몸 좌표]. 몸 왼쪽(+y)에 가까운 손잡이를 왼손이 쥔다
+                bars = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in self._handle_bars), key=lambda p: p[1])
+                hands = {1: bars[1], -1: bars[0]}
+                up = rotation.T @ np.array([0., 0., 1.])   # 팔꿈치를 위·바깥으로: 팔이 배 다리를 넘어 바깥에서 내려온다
 
         points = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):
@@ -684,9 +697,10 @@ class Struggle:
                 upper, fore = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
                 g_shoulder = self._arm_points(side, s, lift, swing, bend, physics=True)[0]
                 shoulder = (1 - held_weight) * shoulder + held_weight * g_shoulder
-                need = np.linalg.norm(grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.]) - shoulder) - .06 * s
+                need = np.linalg.norm(hands[sign] - shoulder) - .06 * s
                 stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
-                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch, grip)
+                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch, hands[sign],
+                                                            None if up is None else up + np.array([0., sign, 0.]))
                 elbow = (1 - held_weight) * elbow + held_weight * g_elbow
                 wrist = (1 - held_weight) * wrist + held_weight * g_wrist
                 d_fore = (1 - held_weight) * d_fore + held_weight * g_fore
