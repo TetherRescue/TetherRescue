@@ -213,8 +213,9 @@ GROUPS = {
         RunSpec('파도 0.2 m', wave_height=.2),
         RunSpec('파도 0.5 m', wave_height=.5),
         RunSpec('파도 0.15 m 큰 사람', wave_height=.15, size='large'),
-        RunSpec('월미도 파도 0.3 m', map='wolmido', wave_height=.3),
-        RunSpec('월미도 파도 0.5 m', map='wolmido', wave_height=.5),
+        # 2026-12-22: 월미도 슬라이더가 진폭 → 유의파고로 바뀌어 같은 높이로 옮김 (진폭 0.3 → Hs 1.0, 0.5 → 최대 1.5). 다시 안 잼
+        RunSpec('월미도 파도 1.0 m', map='wolmido', wave_height=1.),
+        RunSpec('월미도 파도 1.5 m', map='wolmido', wave_height=1.5),
     ),
     # 손 놓침 (2026-12-10 가영): 놓친 뒤 배가 다시 와서 잡는지, 몇 초 걸리는지. 잡기 힘은 잔잔한 물 최대 약 140 N,
     #   기본 파도 최대 약 229 N (12-10 측정) 이라 힘 한계는 그 아래로 둔다. 놓치지 않는 비교 기준은 '빈 바다 기본 (8, 3)'·'월미도 만조'
