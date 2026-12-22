@@ -395,7 +395,7 @@ def _worker(job):
     try:
         return index, run_episode(index, Path(out), settings, seed, split), None
     except Exception:
-        return index, 0, traceback.format_exc(limit=3)
+        return index, 0, traceback.format_exc()   # 줄이지 않는다: 시뮬레이터 안쪽 어느 줄인지 봐야 한다 (12/22 장면 32·33·66·72)
 
 
 def _report(index, n, error, failed):
