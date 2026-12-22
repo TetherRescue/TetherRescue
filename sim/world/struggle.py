@@ -97,8 +97,17 @@ class Struggle:
     # 배 손잡이를 잡은 뒤 팔 (2026-12-07 가영, 동경 요청): 두 손을 손 잡기 점(HoldGrip 이 머리 위로 옮긴 자리)에 모아
     #   손잡이를 쥔 모습으로 그린다. 옆으로 뻗은 부력용 팔 형상은 잡은 동안 배와 부딪히지 않는다 (Contacts.HELD_ARM,
     #   홈 안으로 끌려 들어갈 때 홈 다리에 걸리던 문제). 손이 모이는 시간은 GRIP_PULL_SECONDS.
-    # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만)
+    # 두 손 사이 간격의 절반 [m] (손잡이를 두 손으로 나란히 쥠, 화면 표시만). 배 옆면 손잡이가 있으면 안 쓴다
     HOLD_HAND_GAP = .05
+    # 2026-12-22 가영 (회의): 화면의 두 손은 홈 앞끝 가운데 빈 곳이 아니라 배 바깥 옆면 앞쪽 주황 고리 손잡이를 하나씩 쥔다.
+    #   물리 잡는 점(Hull.GRIP_POINT_B)은 그대로 — 두 앞 손잡이의 가운데와 같은 x·y 라 견인 힘은 같다.
+    # 손목 → 손바닥 가운데 [m] (MakeHuman 손바닥 메시 평균, 손가락 빼고, 아래팔 방향, 2026-12-22 측정)
+    HOLD_PALM = .060
+    # 옆면 손잡이를 쥘 때: 손바닥 가운데를 막대 가운데에서 바깥으로 이만큼 둔다 [m] (막대 반지름 0.013 + 손바닥 반 두께)
+    HOLD_PALM_GAP = .028
+    # 쥔 손가락 각 [rad]: 네 손가락(한 토막)을 손바닥 쪽으로 굽혀 막대를 감싼다. 손가락 뿌리가 막대보다 4.8 cm 앞이라
+    #   90° 면 손가락이 막대를 뚫고, 120° 면 막대 너머 2.7 cm 로 지나가며 손끝이 배 옆면에 닿지 않는다 (2026-12-22 계산)
+    HOLD_CURL = math.radians(120)
     # 잡은 뒤 화면 팔을 늘일 수 있는 최대 배수 (MakeHuman 팔이 손잡이에 못 미칠 때만)
     HOLD_STRETCH = 1.15
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
@@ -152,6 +161,7 @@ class Struggle:
         self._skin_time = None      # 마지막으로 팔다리 뼈를 옮긴 시뮬 시각
         self._arm_contacts = {}     # 팔 고정 형상 geom → 원래 (contype, conaffinity)
         self._arms_free = False     # 잡은 뒤 팔 ↔ 배 접촉을 껐는지
+        self._handle_bars = ()      # 잡은 뒤 두 손이 쥐는 배 옆면 손잡이 geom (bind 때 찾음)
 
     @property
     def after_grab(self):
@@ -243,6 +253,10 @@ class Struggle:
         self._arms_free = False
         import mujoco
         self._model = model
+        # 배 앞쪽 양옆 주황 고리 손잡이 막대 (hull_visual 이 그린 것). 없으면 () → 두 손을 잡는 점에 모은다
+        from sim.robot.hull_visual import PREFIX
+        bars = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f'{PREFIX}handle_{side}0_bar') for side in 'lr']
+        self._handle_bars = tuple(bars) if min(bars) >= 0 else ()
         from sim.world import keypoints, mh_body
         # 물리 사람 형상은 화면에서 숨긴다 (MakeHuman skin 이 그린다). 눈알(mh_eye)만 남긴다
         human = model.body(names.HUMAN_BODY).id
@@ -546,25 +560,32 @@ class Struggle:
         d_fore = cls._direction(sign, lift - .3 * bend, swing + bend)
         return shoulder, elbow, elbow + fore * d_fore, d_fore
 
-    def _hold_arm(self, shoulder, sign, upper, fore, grip):
-        """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 grip 옆 HOLD_HAND_GAP 에 오도록
-        두 마디 팔을 푼다. 팔꿈치는 바깥·아래(발 쪽)로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다."""
+    def _hold_arm(self, shoulder, sign, upper, fore, hand, pole=None, palm=None):
+        """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 hand 에 오도록
+        두 마디 팔을 푼다. 팔꿈치는 pole 쪽(기본 바깥·아래, 발 쪽)으로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다.
+        palm 을 주면 손을 아래팔의 연장(손목 + palm·아래팔 방향)으로 보고 그 점을 hand 에 정확히 맞춘다."""
         s = self.human.length_scale
-        hand = grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.])
         reach = hand - shoulder
         distance = float(np.linalg.norm(reach))
         direction = reach / max(distance, 1e-9)
-        wrist_distance = min(max(distance - .06 * s, 1e-6), (upper + fore) * .999)
+        if palm is None:
+            wrist_distance = min(max(distance - .06 * s, 1e-6), (upper + fore) * .999)
+            link = fore
+        else:   # 손이 아래팔과 한 몸: 아래팔 + 손바닥을 한 마디로 풀어 손바닥 가운데를 hand 에 둔다
+            link = fore + palm
+            wrist_distance = min(max(distance, 1e-6), (upper + link) * .999)
         wrist = shoulder + wrist_distance * direction
         # 팔꿈치 자리: 어깨-손목 선에서 바깥·아래(pole) 쪽으로 (두 마디 길이로 정해지는 만큼) 비켜남
-        along = (upper ** 2 - fore ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
+        along = (upper ** 2 - link ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
         side = math.sqrt(max(upper ** 2 - along ** 2, 0.))
-        pole = np.array([-.5, sign * 1., 0.])
+        pole = np.array([-.5, sign * 1., 0.]) if pole is None else np.array(pole, dtype=float)
         pole -= np.dot(pole, direction) * direction
         pole /= max(np.linalg.norm(pole), 1e-9)
         elbow = shoulder + along * direction + side * pole
         d_fore = wrist - elbow
         d_fore /= max(np.linalg.norm(d_fore), 1e-9)
+        if palm is not None:
+            wrist = elbow + fore * d_fore
         return elbow, wrist, d_fore
 
     def limb_segments(self, data, k):
@@ -597,7 +618,10 @@ class Struggle:
         self._skin_time = float(data.time)
         if not self._skin_bodies:
             return
+        import mujoco
+
         model = self._model
+        skeleton = mh_body.skeleton(self.human.length_scale)
         for p in self.limb_points(data, self.intensity(data)):
             side = p['side']
             for seg, a, b in (('upper', 'shoulder', 'elbow'), ('lower', 'elbow', 'wrist'),
@@ -606,6 +630,30 @@ class Struggle:
                 body = self._skin_bodies[f'{seg}_{side}']
                 model.body_pos[body] = pos
                 model.body_quat[body] = quat
+            finger = self._skin_bodies.get(f'finger_{side}')
+            if finger is None:
+                continue
+            # 손가락: 아래팔과 함께 돌고, 쥘 때는 손목을 돌려 손바닥이 p['palm'] 을 보게 한 뒤 손가락 뿌리에서 굽힌다
+            lower = self._skin_bodies[f'lower_{side}']
+            rest_dir = mh_body._rest_dir('lower', side)
+            rest_palm = mh_body.palm_normal(side, self.human.length_scale)
+            if p['palm'] is None:
+                turn = np.empty(9)
+                mujoco.mju_quat2Mat(turn, model.body_quat[lower])
+                turn = turn.reshape(3, 3)
+            else:
+                d = (p['wrist'] - p['elbow']) / max(np.linalg.norm(p['wrist'] - p['elbow']), 1e-9)
+                n = p['palm'] - (p['palm'] @ d) * d
+                n /= max(np.linalg.norm(n), 1e-9)
+                turn = (np.column_stack([d, n, np.cross(d, n)])
+                        @ np.column_stack([rest_dir, rest_palm, np.cross(rest_dir, rest_palm)]).T)
+                mujoco.mju_mat2Quat(model.body_quat[lower], turn.ravel())
+            axis = np.cross(rest_dir, rest_palm)   # 이 축으로 + 돌리면 손가락 끝이 손바닥 쪽으로 간다
+            c, s_ = math.cos(p['curl']), math.sin(p['curl'])
+            k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+            bend = np.eye(3) + s_ * k + (1 - c) * k @ k
+            model.body_pos[finger] = p['elbow'] + turn @ (skeleton.bind(f'finger_{side}') - skeleton.bind(f'lower_{side}'))
+            mujoco.mju_mat2Quat(model.body_quat[finger], (turn @ bend).ravel())
 
     def sync_keypoints(self, model, data):
         """자세추정 17점 중 팔다리 12점(sim.world.keypoints)을 지금 그려지는 팔다리 관절 자리로 옮긴다.
@@ -619,7 +667,8 @@ class Struggle:
 
     def limb_points(self, data, k):
         """발버둥 팔다리 관절 [몸 좌표]: 한쪽마다 dict(side, shoulder, elbow, wrist, hip, knee, ankle,
-        d_fore = 아래팔 방향, d_foot = 발끝 방향). 왼쪽, 오른쪽 순서. k = 발버둥 세기.
+        d_fore = 아래팔 방향, d_foot = 발끝 방향, palm = 손바닥이 볼 방향 (옆면 손잡이를 쥘 때만, 아니면 None),
+        curl = 손가락 굽힘 [rad]). 왼쪽, 오른쪽 순서. k = 발버둥 세기.
         뼈대는 화면 MakeHuman 뼈대 (mh_body)."""
         from sim.world import mh_body
 
@@ -643,10 +692,22 @@ class Struggle:
             reach_side = 'l' if self.grasp.hand == 'left' else 'r'
             ring = data.site_xpos[self.grasp.target_site]
         held_weight = self.hold_weight(data)
-        grip = self.hold_grip_point() if held_weight > 0 else None
+        hands, up = None, None
+        if held_weight > 0:
+            grip = self.hold_grip_point()
+            hands = {sign: grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.]) for sign in (1, -1)}
+            if self._handle_bars:
+                # 손잡이 막대 가운데 [몸 좌표]. 몸 왼쪽(+y)에 가까운 손잡이를 왼손이 쥔다
+                bars = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in self._handle_bars), key=lambda p: p[1])
+                hands = {1: bars[1], -1: bars[0]}
+                up = rotation.T @ np.array([0., 0., 1.])   # 팔꿈치를 위·바깥으로: 팔이 배 다리를 넘어 바깥에서 내려온다
+                boat = self.grasp.target_body_id
+                bar_axis = rotation.T @ data.xmat[boat].reshape(3, 3)[:, 0]   # 손잡이 막대는 배 앞뒤 방향
+                boat_centre = rotation.T @ (data.xpos[boat] - origin)
 
         points = []
         for side, sign, offset in (('l', 1, 0.), ('r', -1, math.pi)):
+            palm, curl = None, 0.
             # 팔: 위로 높이 들었다가 수면을 세게 내리친다(lift). 박자가 다른 사인을 섞어 불규칙하게, 두 팔은 어긋나게.
             #   (2026-11-23: 앞뒤로 일정하게 휘저으면 걷는 팔처럼 보여서 위아래 내리치기 위주로 바꿈)
             phase = w * t + offset
@@ -684,13 +745,30 @@ class Struggle:
                 upper, fore = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
                 g_shoulder = self._arm_points(side, s, lift, swing, bend, physics=True)[0]
                 shoulder = (1 - held_weight) * shoulder + held_weight * g_shoulder
-                need = np.linalg.norm(grip + np.array([0., sign * self.HOLD_HAND_GAP * s, 0.]) - shoulder) - .06 * s
-                stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
-                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch, grip)
+                if up is None:
+                    need = np.linalg.norm(hands[sign] - shoulder) - .06 * s
+                    stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
+                    g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch,
+                                                              hands[sign])
+                else:
+                    # 화면 MakeHuman 뼈는 길이가 고정이라 늘이지 않는다. 손바닥이 배 쪽(막대 축과 아래팔에 수직)을 보고
+                    #   막대 바깥에 닿게 손바닥 가운데 자리를 정한다 (손바닥 방향이 아래팔 방향에 달려 두 번 푼다)
+                    bar, target = hands[sign], hands[sign]
+                    inward = boat_centre - bar
+                    for _ in range(2):
+                        g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper, fore, target,
+                                                                  up + np.array([0., sign, 0.]), self.HOLD_PALM * s)
+                        palm = np.cross(bar_axis, g_fore)
+                        palm /= max(np.linalg.norm(palm), 1e-9)
+                        if palm @ inward < 0:
+                            palm = -palm
+                        target = bar - self.HOLD_PALM_GAP * s * palm
                 elbow = (1 - held_weight) * elbow + held_weight * g_elbow
                 wrist = (1 - held_weight) * wrist + held_weight * g_wrist
                 d_fore = (1 - held_weight) * d_fore + held_weight * g_fore
                 d_fore /= max(np.linalg.norm(d_fore), 1e-9)
+                if palm is not None:
+                    curl = held_weight * self.HOLD_CURL
             # 다리: 두 다리를 반 박자 어긋나게 자전거 페달 밟듯 부드럽게 돌린다 (물에서 버티는 발차기).
             #   2026-11-23: 팔 박자에 묶여 너무 빠르고(초당 2.8번) 들쭉날쭉해 부자연스러웠음 → 다리는 팔과 따로
             #   LEG_FREQUENCY로 느리게, 사인 하나로 매끄럽게. 허벅지가 앞으로 올라올 때 무릎이 더 굽는다.
@@ -714,7 +792,7 @@ class Struggle:
             d_foot = .75 * forward + .66 * d_shin
             d_foot /= np.linalg.norm(d_foot)
             points.append(dict(side=side, shoulder=shoulder, elbow=elbow, wrist=wrist, d_fore=d_fore,
-                               hip=hip, knee=knee, ankle=ankle, d_foot=d_foot))
+                               hip=hip, knee=knee, ankle=ankle, d_foot=d_foot, palm=palm, curl=curl))
         return points
 
     SPLASH_DROPS = 18       # 손 하나당 물보라 방울 수 (화면 표시만). 10 → 18
