@@ -1,6 +1,6 @@
 """배 손잡이를 잡은 뒤 사람 팔 (담당: 가영, 2026-12-07 동경 요청).
 
-잡은 뒤 두 손을 손 잡기 점(동경 HoldGrip: 머리 바로 위)에 모아 손잡이를 쥔 모습으로 그리고, 옆으로 뻗은 부력용 팔
+잡은 뒤 두 손이 배 바깥 옆면 앞쪽 주황 손잡이를 하나씩 쥔 모습으로 그리고 (2026-12-22, 물리 잡는 점은 그대로), 옆으로 뻗은 부력용 팔
 형상은 배와 부딪히지 않는다 (홈 안으로 끌려 들어갈 때 홈 다리에 걸리지 않게). 놓으면 원래 접촉으로 돌아온다.
 """
 import numpy as np
@@ -11,6 +11,7 @@ from sim.world import mh_body
 mujoco = pytest.importorskip('mujoco')
 
 from sim import config
+from sim.robot.hull_visual import PREFIX
 
 
 @pytest.fixture(scope='module')
@@ -65,29 +66,60 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
 
 
 def test_drawn_hands_reach_for_the_handle(held):
-    """화면 두 손은 손 잡기 점으로 뻗는다: 닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
-    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧아 동경 손 잡기 점(머리 위·뒤)에 16 cm 못 미친다.
-    그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고 팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
+    """화면 두 손은 배 바깥 옆면 앞쪽 주황 고리 손잡이로 하나씩 뻗는다 (2026-12-22 회의: 가운데 빈 곳이 아니라 손잡이를 쥔다).
+    닿으면 손바닥 가운데가 막대 바깥(HOLD_PALM_GAP)에 닿고, 못 닿으면 그쪽으로 팔을 끝까지 편다.
+    MakeHuman 뼈는 길이가 고정이라 늘이지 않는다 (예전 HOLD_STRETCH 로 늘인 팔은 화면에 반영되지 않아 손이 막대에 못 미쳤다)."""
     mission, struggle = held
-    data = mission.world.data
-    grip = struggle.hold_grip_point()
+    model, data = mission.world.model, mission.world.data
+    human = struggle.human.body_id
+    rotation, origin = data.xmat[human].reshape(3, 3), data.xpos[human]
     s = struggle.human.length_scale
     for point in struggle.limb_points(data, struggle.intensity(data)):
-        hand_tip = point['wrist'] + .06 * s * point['d_fore']
+        bar = model.geom(f"{PREFIX}handle_{point['side']}0_bar").id
+        others = model.geom(f"{PREFIX}handle_{'r' if point['side'] == 'l' else 'l'}0_bar").id
+        handles = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in (bar, others)), key=lambda p: p[1])
+        grip = handles[1] if point['side'] == 'l' else handles[0]   # 몸 왼쪽 손잡이를 왼손이 쥔다
+        palm = point['wrist'] + struggle.HOLD_PALM * s * point['d_fore']   # 그려지는 손바닥 가운데
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
         fore = np.linalg.norm(point['wrist'] - point['elbow'])
-        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
-        rest = mh_body.skeleton(s).lengths['upper_l']
-        assert rest - 1e-6 <= upper <= rest * struggle.HOLD_STRETCH + 1e-6
-        reach = upper + fore + .06 * s
+        # 화면 MakeHuman 뼈는 길이가 고정이라 옆면 손잡이를 쥘 때는 팔을 늘이지 않는다
+        bones = mh_body.skeleton(s).lengths
+        assert upper == pytest.approx(bones[f"upper_{point['side']}"], abs=1e-6)
+        assert fore == pytest.approx(bones[f"lower_{point['side']}"], abs=1e-6)
+        reach = upper + fore + struggle.HOLD_PALM * s
         need = np.linalg.norm(grip - point['shoulder'])
-        if need <= reach - .02:
-            assert np.linalg.norm(hand_tip - grip) < .1
+        if need <= reach - .01:
+            # 손바닥 가운데가 막대 바깥에 닿아 있다 (막대 가운데에서 HOLD_PALM_GAP)
+            assert np.linalg.norm(palm - grip) == pytest.approx(struggle.HOLD_PALM_GAP * s, abs=.015)
         else:
-            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손 잡기 점 쪽을 가리킨다
-            assert np.linalg.norm(hand_tip - point['shoulder']) == pytest.approx(reach, abs=.03)
+            # 팔을 편 채 손잡이 쪽을 가리킨다
+            assert np.linalg.norm(palm - point['shoulder']) == pytest.approx(reach, abs=.01)
             aim = (grip - point['shoulder']) / need
-            assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
+            assert np.dot((palm - point['shoulder']) / np.linalg.norm(palm - point['shoulder']), aim) > .98
+        # 손은 몸 가운데가 아니라 자기 쪽 옆면 손잡이에 있다
+        assert np.sign(palm[1]) == (1 if point['side'] == 'l' else -1)
+
+
+def test_fingers_curl_around_the_handle(held):
+    """2026-12-22: 쥔 손은 손바닥이 배 쪽을 보고, 네 손가락(한 토막)이 손바닥 쪽으로 HOLD_CURL 만큼 굽어 막대를 감싼다."""
+    from sim.world import mh_body
+
+    mission, struggle = held
+    model, data = mission.world.model, mission.world.data
+    struggle.sync_skin(data)
+    for point in struggle.limb_points(data, struggle.intensity(data)):
+        side = point['side']
+        assert point['curl'] == pytest.approx(struggle.HOLD_CURL)
+        lower, finger = (np.empty(9), np.empty(9))
+        mujoco.mju_quat2Mat(lower, model.body_quat[struggle._skin_bodies[f'lower_{side}']])
+        mujoco.mju_quat2Mat(finger, model.body_quat[struggle._skin_bodies[f'finger_{side}']])
+        rest_dir = mh_body._rest_dir('lower', side)
+        fore, tip = lower.reshape(3, 3) @ rest_dir, finger.reshape(3, 3) @ rest_dir
+        np.testing.assert_allclose(fore, point['d_fore'], atol=1e-6)
+        assert np.degrees(np.arccos(np.clip(fore @ tip, -1, 1))) == pytest.approx(np.degrees(struggle.HOLD_CURL), abs=.1)
+        # 손바닥은 배 쪽: 굽은 손가락 끝이 막대보다 배 가운데에 가깝다
+        palm = lower.reshape(3, 3) @ mh_body.palm_normal(side, struggle.human.length_scale)
+        np.testing.assert_allclose(palm, point['palm'] - (point['palm'] @ fore) * fore, atol=1e-6)
 
 
 def test_release_restores_arm_contacts_once_away_from_the_handle(held):

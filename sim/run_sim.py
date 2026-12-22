@@ -29,15 +29,16 @@ MAPS = ('hanagae', 'wolmido')
 TIDES = ('high', 'low')
 WEATHERS = ('clear', 'rain', 'fog')
 # 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 wave_height_on(맵)으로 올린다.
-#   하나개: 유의파고 Hs (불규칙 파도, coast_map.hanagae_splash_sea). 기본 1.0 = my_lab 하나개 실험 맵 --hs 1.0.
-#   월미도: 가장 큰 물결 진폭. 기본 0.2 = WAVES_THREE 가장 큰 물결.
+#   두 맵 모두 유의파고 Hs (미현 님 불규칙 파도).
+#   하나개: coast_map.hanagae_splash_sea. 기본 1.0 = my_lab 하나개 실험 맵 --hs 1.0.
+#   월미도: view_wolmido.wolmido_sea. 기본 1.0 = 하나개와 같다 (2026-12-22 가영: 0.64 는 기본 시점에서 잔잔해 보였다).
 WAVE_HEIGHT_MAX = 1.5
-WAVE_HEIGHT_ON = 0.2
+WAVE_HEIGHT_ON = 1.0
 WAVE_HEIGHT_ON_HANAGAE = 1.0
 
 
 def wave_height_on(map_name):
-    """'출렁임'을 고르면 올라가는 파도 높이 [m]. 하나개는 유의파고라 월미도보다 크다."""
+    """'출렁임'을 고르면 올라가는 유의파고 [m]."""
     return WAVE_HEIGHT_ON_HANAGAE if map_name == 'hanagae' else WAVE_HEIGHT_ON
 # 배 속도 슬라이더 [m/s]. 최고 10 m/s (36 km/h) 는 정해진 상한이다 — 임의로 내리지 말 것.
 #   2026-12-02 cc535fa 에서 4.17 m/s 로 내렸던 것을 2026-12-07 태수가 10 m/s 로 되돌림.
@@ -124,21 +125,13 @@ def open_session(setup, args):
         session = HanagaeSession(setup, RescueSortie(
             waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
     else:
-        from sim.world.view_wolmido import build_wolmido
+        from sim.world.view_wolmido import build_wolmido, wolmido_sea
         tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
         mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
-                                      wave_set=_full_scale_waves(), tide_drop=tide)
+                                      wave_set=wolmido_sea(WAVE_HEIGHT_MAX), tide_drop=tide)
         session = WolmidoSession(setup, mission)
     _apply_wave_height(session, wave_height_on(setup.map) if setup.waves else 0.0)
     return session
-
-
-def _full_scale_waves():
-    """슬라이더 최대 높이로 키운 WAVES_THREE. 월미도 수면 높이맵은 조립할 때의 진폭으로 표시 범위가 정해져서,
-    작은 파도로 만들면 슬라이더를 올렸을 때 물결 꼭대기·골이 잘려 평평하게 보인다."""
-    base = config.WaterParams.WAVES_THREE
-    scale = WAVE_HEIGHT_MAX / max(abs(amp) for amp, *_rest in base)
-    return tuple((amp * scale, length, direction, phase) for amp, length, direction, phase in base)
 
 
 class HanagaeSession:
@@ -320,20 +313,12 @@ def apply_controls(session, state):
 def _sea_height(session, swell, wind):
     """슬라이더 파도(너울) + 바람 풍랑 [슬라이더 단위]. 두 파도는 에너지가 더해진다: √(너울² + 풍랑²).
 
-    풍랑은 유의파고로 계산하므로 슬라이더 단위로 바꾼다 (하나개는 유의파고 그대로, 월미도는 가장 큰 물결 진폭).
+    슬라이더도 풍랑도 유의파고 [m] 다.
     더한 값은 _apply_wave_height 가 WAVE_HEIGHT_MAX 로 자른다.
     """
-    windsea = wind.wave_hs(session.world.data.time) / _hs_per_unit(session.setup.map)
+    windsea = wind.wave_hs(session.world.data.time)
     session.wind_sea = windsea
     return math.hypot(float(swell), windsea)
-
-
-def _hs_per_unit(map_name):
-    """파도 높이 슬라이더 1 이 유의파고 몇 m 인가. 하나개 1, 월미도는 WAVES_THREE 를 가장 큰 진폭 1 로 맞춘 바다의 Hs."""
-    if map_name == 'hanagae':
-        return 1.0
-    amps = np.array([abs(amp) for amp, *_rest in config.WaterParams.WAVES_THREE])
-    return 4 * math.sqrt(np.sum((amps / amps.max()) ** 2) / 2)
 
 
 def _apply_wave_height(session, meters):
@@ -883,7 +868,7 @@ def _build_panel(root, state):
         return variable
 
     wave_height = slider(f'파도 높이  0–{WAVE_HEIGHT_MAX:g} m', 'wave_height', 0.0, WAVE_HEIGHT_MAX, 0.05,
-                         '하나개는 유의파고(큰 물결 1/3 의 마루~골 높이), 월미도는 수면이 평균보다 올라가는 높이입니다. '
+                         '유의파고(큰 물결 1/3 의 마루~골 높이)입니다. '
                          '0이면 잔잔하고, 올릴수록 물결이 커집니다. 바람이 불면 바람 파도(풍랑)가 그 위에 더해집니다. '
                          '모든 맵에 바로 반영되고, 창을 다시 열지 않습니다.')
     slider(f'배 속도  {BOAT_SPEED_MIN:g}–{BOAT_SPEED_MAX:g} m/s (최고 {BOAT_SPEED_MAX * 3.6:.0f} km/h)', 'boat_speed',

@@ -273,3 +273,16 @@ def test_main_view_ignores_fov_changed_by_another_camera_meanwhile():
         assert np.array_equal(view.render(data, screen, projection=projection), before)
     finally:
         view.close()
+
+
+def test_wolmido_judge_opens_with_the_irregular_sea():
+    """월미도 '출렁임'은 불규칙 바다(Sea) — 판정 창이 사인파 튜플을 가정하면 GUI 가 열리지 않았다 (2026-12-22)."""
+    from sim.world import monitor
+
+    session = run_sim.open_session(run_sim.SceneSetup('wolmido', waves=True),
+                                   argparse.Namespace(launch_delay=3., victim_range=200.))
+    source = monitor.WolmidoSource(session.mission, shore=session.shore, camera=False)
+    try:
+        assert dict(source.environment)['파도'] == f'유의파고 {run_sim.WAVE_HEIGHT_ON:.2f} m'
+    finally:
+        source.close()

@@ -4,6 +4,8 @@
 자료: sim/world/assets/makehuman_bodies.npz (tools/makehuman/convert.py 가 만든다, MakeHuman 자산 CC0).
 
 뼈대 (화면용): 몸통 + 팔다리 8토막 (bathers.SEGMENTS 와 같다). 토막 몸체의 원점이 관절이다.
+  손가락 2토막(finger_l·r, 검지~새끼 네 손가락, 2026-12-22 가영)은 손을 쥐는 익수자(Struggle)만 따로 움직인다.
+  bones 에 손가락 몸체를 주지 않으면(물놀이 사람·행인) 손가락은 아래팔에 붙은 채 예전처럼 그려진다.
   관절 자리는 MakeHuman 남성 몸의 비율을 쓴다. 키(config.Human.REFERENCE_HEIGHT × s)와 머리끝 높이는
   예전 사람 모양(config.Human)과 같게 맞췄다 → 발바닥 높이도 거의 같다 (예전 −0.97 m, 지금 약 −0.98 m).
   예전 형상은 물리용 근사라 몸통이 길고 다리가 짧았다 (엉덩이~어깨 0.70 m, MakeHuman 0.46 m).
@@ -24,10 +26,14 @@ from sim import config
 
 ASSET = os.path.join(os.path.dirname(__file__), 'assets', 'makehuman_bodies.npz')
 REFERENCE = 'male'          # 뼈대 비율을 가져오는 몸
-BONES = ('torso', 'upper_l', 'lower_l', 'thigh_l', 'shin_l', 'upper_r', 'lower_r', 'thigh_r', 'shin_r')
+BONES = ('torso', 'upper_l', 'lower_l', 'thigh_l', 'shin_l', 'upper_r', 'lower_r', 'thigh_r', 'shin_r',
+         'finger_l', 'finger_r')
+# 몸체를 주지 않으면 이 뼈의 가중치를 붙이는 뼈 (add_person)
+PARENT = {'finger_l': 'lower_l', 'finger_r': 'lower_r'}
 # 토막: (이름, 시작 관절, 끝 관절, MakeHuman 시작 관절, MakeHuman 끝 관절)
 LIMBS = (('upper', 'shoulder', 'elbow', 'shoulder', 'elbow'), ('lower', 'elbow', 'wrist', 'elbow', 'hand'),
-         ('thigh', 'hip', 'knee', 'upper-leg', 'knee'), ('shin', 'knee', 'ankle', 'knee', 'ankle'))
+         ('thigh', 'hip', 'knee', 'upper-leg', 'knee'), ('shin', 'knee', 'ankle', 'knee', 'ankle'),
+         ('finger', 'knuckle', 'fingertip', 'knuckle', 'fingertip'))
 REGIONS = ('head', 'hair', 'chest', 'pelvis', 'upper_arm', 'forearm', 'hand', 'thigh', 'shin', 'foot')
 # 부위 (사람 카메라 검출용): 색 영역 → 부위. 팔다리는 쪽(_l, _r)이 붙는다.
 PART_OF = {'head': 'head', 'hair': 'head', 'chest': 'torso', 'pelvis': 'torso', 'upper_arm': 'arm',
@@ -85,10 +91,23 @@ def _rest_dir(seg, side):
     cfg, S = config.Human, side.upper()
     arm, leg = getattr(cfg, f'ARM_{S}_FROMTO_B'), getattr(cfg, f'LEG_{S}_FROMTO_B')
     elbow, knee = getattr(cfg, f'ELBOW_{S}_B'), getattr(cfg, f'KNEE_{S}_B')
-    start, end = {'upper': (arm[0], elbow), 'lower': (elbow, arm[1]),
+    start, end = {'upper': (arm[0], elbow), 'lower': (elbow, arm[1]), 'finger': (elbow, arm[1]),
                   'thigh': (leg[0], knee), 'shin': (knee, leg[1])}[seg]
     d = np.asarray(end, float) - np.asarray(start, float)
     return d / np.linalg.norm(d)
+
+
+def _retarget(points, a, b, A, B, k):
+    """MakeHuman 토막 a→b 주변 점들 → 시뮬레이터 토막 A→B 자리. 토막 방향 길이는 B−A 에 맞추고 (끝 너머는 그대로),
+    옆 방향은 굵기 비율 k 배."""
+    u = (b - a) / np.linalg.norm(b - a)
+    length, target = float(np.linalg.norm(b - a)), float(np.linalg.norm(B - A))
+    d = np.asarray(points, float) - a
+    t = d @ u
+    perp = d - np.multiply.outer(t, u)
+    t2 = np.where(t <= length, t * target / length, target + (t - length))
+    local = np.multiply.outer(t2, u) + k * perp
+    return A + local @ _align(u, (B - A) / target).T
 
 
 class Skeleton:
@@ -109,6 +128,10 @@ class Skeleton:
             for seg, start, end, mh_start, mh_end in LIMBS:
                 if start in ('shoulder', 'hip'):
                     self.joints[f'{start}_{side}'] = place(mh[f'{tag}-{mh_start}'])
+                elif seg == 'finger':   # 손가락 뿌리 = 아래팔(손 포함)을 맞춘 그대로의 자리
+                    self.joints[f'{start}_{side}'] = _retarget(
+                        place(mh[f'{tag}-{mh_start}']), place(mh[f'{tag}-elbow']), place(mh[f'{tag}-hand']),
+                        self.joints[f'elbow_{side}'], self.joints[f'wrist_{side}'], 1.)
                 length = float(np.linalg.norm(mh[f'{tag}-{mh_end}'] - mh[f'{tag}-{mh_start}'])) * scale
                 self.lengths[f'{seg}_{side}'] = length
                 self.joints[f'{end}_{side}'] = self.joints[f'{start}_{side}'] + length * _rest_dir(seg, side)
@@ -142,6 +165,23 @@ def skeleton(s=1.0):
     return Skeleton(round(float(s), 6))
 
 
+@functools.lru_cache(maxsize=None)
+def palm_normal(side, s=1.0):
+    """쉬는 자세 손바닥이 보는 방향 (몸 좌표 단위 벡터, 아래팔 방향에 수직).
+    네 손가락 꼭짓점을 아래팔에 수직인 면에 놓고 가장 얇은 방향 = 손바닥 면의 법선. 엄지가 있는 쪽이 손바닥 쪽."""
+    m, sk = mesh(REFERENCE, round(float(s), 6), 1.0, 'high'), skeleton(s)
+    d = _rest_dir('lower', side)
+    fingers = m.verts[m.weights[:, BONES.index(f'finger_{side}')] > .5]
+    q = fingers - fingers.mean(axis=0)
+    q -= np.outer(q @ d, d)
+    normal = np.linalg.svd(q, full_matrices=False)[2][1]
+    wrist = sk.joints[f'wrist_{side}']
+    hand = m.verts[(m.weights[:, BONES.index(f'lower_{side}')] > .5) & ((m.verts - wrist) @ d > .03 * s)] - wrist
+    across = hand - np.outer(hand @ d, d)
+    thumb = across[np.linalg.norm(across, axis=1).argsort()[-20:]].mean(axis=0)   # 아래팔 축에서 가장 먼 손 = 엄지
+    return normal if thumb @ normal > 0 else -normal
+
+
 def _align(a, b):
     """단위 벡터 a 를 b 로 돌리는 가장 작은 회전 행렬."""
     v, c = np.cross(a, b), float(np.dot(a, b))
@@ -166,7 +206,8 @@ class Mesh:
         k = g / s                                   # 굵기 비율 (몸통·팔다리만, 머리는 길이 비율만)
         placed = verts * scale + shift
         joints = {key: p * scale + shift for key, p in mh.items()}
-        cols = ('torso', 'head', 'upper+', 'lower+', 'thigh+', 'shin+', 'upper-', 'lower-', 'thigh-', 'shin-')
+        cols = ('torso', 'head', 'upper+', 'lower+', 'thigh+', 'shin+', 'upper-', 'lower-', 'thigh-', 'shin-',
+                'finger+', 'finger-')
         w = data[f'{lod}/weights'].astype(float)
         moved = np.zeros((len(cols),) + placed.shape)
         moved[cols.index('torso')] = placed * [1., k, k]
@@ -174,16 +215,11 @@ class Mesh:
         for side in ('l', 'r'):
             tag = _mh_tag(side)
             for seg, _start, _end, mh_start, mh_end in LIMBS:
-                a, b = joints[f'{tag}-{mh_start}'], joints[f'{tag}-{mh_end}']
-                A, B = sk.segment(seg, side)
-                u = (b - a) / np.linalg.norm(b - a)
-                length, target = float(np.linalg.norm(b - a)), float(np.linalg.norm(B - A))
-                d = placed - a
-                t = d @ u
-                perp = d - np.outer(t, u)
-                t2 = np.where(t <= length, t * target / length, target + (t - length))
-                local = np.outer(t2, u) + k * perp
-                moved[cols.index(_column(seg, side))] = A + local @ _align(u, (B - A) / target).T
+                # 손가락은 아래팔과 같은 방식으로 놓는다 (쉬는 자세에서 손이 예전 그대로)
+                base, mh_a, mh_b = ('lower', 'elbow', 'hand') if seg == 'finger' else (seg, mh_start, mh_end)
+                a, b = joints[f'{tag}-{mh_a}'], joints[f'{tag}-{mh_b}']
+                A, B = sk.segment(base, side)
+                moved[cols.index(_column(seg, side))] = _retarget(placed, a, b, A, B, k)
         self.verts = np.einsum('bn,bnj->nj', w.T, moved)
         self.faces = data[f'{lod}/faces'].astype(np.int32)
         # 뼈 가중치 (머리는 몸통 뼈에 붙는다)
@@ -226,8 +262,8 @@ class Mesh:
                 start, end = sk.segment(seg, sd)
                 along = float(np.dot(center[i] - start, (end - start) / np.linalg.norm(end - start)))
                 beyond = along > float(np.linalg.norm(end - start)) - .01 * s
-                label[i] = {'upper': 'upper_arm', 'lower': 'hand' if beyond else 'forearm', 'thigh': 'thigh',
-                            'shin': 'foot' if beyond else 'shin'}[seg]
+                label[i] = {'upper': 'upper_arm', 'lower': 'hand' if beyond else 'forearm', 'finger': 'hand',
+                            'thigh': 'thigh', 'shin': 'foot' if beyond else 'shin'}[seg]
         return np.array([REGIONS.index(x) for x in label]), side
 
 
@@ -252,7 +288,8 @@ def palette(top=None, bottom=None, *, skin=SKIN, hair=HAIR, shoes=None, legs='fu
 def add_person(spec, name, bones, colors, *, variant=REFERENCE, s=1.0, g=1.0, lod='high', eyes_on=None):
     """사람 한 명의 skin 들과 눈알을 만든다. 반환: 만든 skin 이름 목록.
 
-    bones: BONES → 몸체 이름. 몸체는 쉬는 자세에서 skeleton(s).bind(뼈) 자리·회전 0 이어야 한다
+    bones: BONES → 몸체 이름. 몸체는 쉬는 자세에서 skeleton(s).bind(뼈) 자리·회전 0 이어야 한다.
+           PARENT 의 뼈(손가락)는 빼도 된다: 그 가중치를 부모 뼈(아래팔)에 붙인다
            (bathers.solve 몸체, 또는 Struggle 이 옮기는 mocap 몸체).
     colors: palette() 결과. eyes_on: 눈알을 붙일 몸체 (기본 = 몸통 뼈).
     """
@@ -260,6 +297,11 @@ def add_person(spec, name, bones, colors, *, variant=REFERENCE, s=1.0, g=1.0, lo
 
     m = mesh(variant, s, g, lod)
     sk = skeleton(s)
+    weights = m.weights.copy()
+    for bone, parent in PARENT.items():
+        if bone not in bones:
+            weights[:, BONES.index(parent)] += weights[:, BONES.index(bone)]
+            weights[:, BONES.index(bone)] = 0.
     names = []
     groups = {}
     for f, (region, side) in enumerate(zip(m.regions, m.sides)):
@@ -279,7 +321,7 @@ def add_person(spec, name, bones, colors, *, variant=REFERENCE, s=1.0, g=1.0, lo
         skin.group = int(config.Groups.VISUAL)
         bodyname, bindpos, bindquat, vertid, vertweight = [], [], [], [], []
         for b, bone in enumerate(BONES):
-            weight = m.weights[used, b]
+            weight = weights[used, b]
             nz = np.nonzero(weight > 0)[0]
             if not len(nz):
                 continue
