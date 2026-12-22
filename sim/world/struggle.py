@@ -101,6 +101,8 @@ class Struggle:
     HOLD_HAND_GAP = .05
     # 2026-12-22 가영 (회의): 화면의 두 손은 홈 앞끝 가운데 빈 곳이 아니라 배 바깥 옆면 앞쪽 주황 고리 손잡이를 하나씩 쥔다.
     #   물리 잡는 점(Hull.GRIP_POINT_B)은 그대로 — 두 앞 손잡이의 가운데와 같은 x·y 라 견인 힘은 같다.
+    # 손목 → 손바닥 가운데 [m] (MakeHuman 손 메시 평균, 아래팔 방향, 2026-12-22 측정). 옆면 손잡이를 쥘 때 이 점을 막대에 둔다
+    HOLD_PALM = .088
     # 잡은 뒤 화면 팔을 늘일 수 있는 최대 배수 (MakeHuman 팔이 손잡이에 못 미칠 때만)
     HOLD_STRETCH = 1.15
     # 팔 쉬는 자세 (선 자세 몸 좌표 각도 [rad]): 옆으로 뻗어 수면 근처에서 약간 앞으로. 손 잡기 점이 여기 손끝에 온다.
@@ -552,17 +554,23 @@ class Struggle:
         d_fore = cls._direction(sign, lift - .3 * bend, swing + bend)
         return shoulder, elbow, elbow + fore * d_fore, d_fore
 
-    def _hold_arm(self, shoulder, sign, upper, fore, hand, pole=None):
+    def _hold_arm(self, shoulder, sign, upper, fore, hand, pole=None, palm=None):
         """손잡이를 쥔 팔 (팔꿈치, 손목, 아래팔 방향) [몸 좌표]. 손끝(손목 + 손 길이)이 hand 에 오도록
-        두 마디 팔을 푼다. 팔꿈치는 pole 쪽(기본 바깥·아래, 발 쪽)으로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다."""
+        두 마디 팔을 푼다. 팔꿈치는 pole 쪽(기본 바깥·아래, 발 쪽)으로 굽힌다. 닿지 않으면 그쪽으로 곧게 편다.
+        palm 을 주면 손을 아래팔의 연장(손목 + palm·아래팔 방향)으로 보고 그 점을 hand 에 정확히 맞춘다."""
         s = self.human.length_scale
         reach = hand - shoulder
         distance = float(np.linalg.norm(reach))
         direction = reach / max(distance, 1e-9)
-        wrist_distance = min(max(distance - .06 * s, 1e-6), (upper + fore) * .999)
+        if palm is None:
+            wrist_distance = min(max(distance - .06 * s, 1e-6), (upper + fore) * .999)
+            link = fore
+        else:   # 손이 아래팔과 한 몸: 아래팔 + 손바닥을 한 마디로 풀어 손바닥 가운데를 hand 에 둔다
+            link = fore + palm
+            wrist_distance = min(max(distance, 1e-6), (upper + link) * .999)
         wrist = shoulder + wrist_distance * direction
         # 팔꿈치 자리: 어깨-손목 선에서 바깥·아래(pole) 쪽으로 (두 마디 길이로 정해지는 만큼) 비켜남
-        along = (upper ** 2 - fore ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
+        along = (upper ** 2 - link ** 2 + wrist_distance ** 2) / (2 * wrist_distance)
         side = math.sqrt(max(upper ** 2 - along ** 2, 0.))
         pole = np.array([-.5, sign * 1., 0.]) if pole is None else np.array(pole, dtype=float)
         pole -= np.dot(pole, direction) * direction
@@ -570,6 +578,8 @@ class Struggle:
         elbow = shoulder + along * direction + side * pole
         d_fore = wrist - elbow
         d_fore /= max(np.linalg.norm(d_fore), 1e-9)
+        if palm is not None:
+            wrist = elbow + fore * d_fore
         return elbow, wrist, d_fore
 
     def limb_segments(self, data, k):
@@ -697,10 +707,14 @@ class Struggle:
                 upper, fore = np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)
                 g_shoulder = self._arm_points(side, s, lift, swing, bend, physics=True)[0]
                 shoulder = (1 - held_weight) * shoulder + held_weight * g_shoulder
-                need = np.linalg.norm(hands[sign] - shoulder) - .06 * s
-                stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
-                g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch, hands[sign],
-                                                            None if up is None else up + np.array([0., sign, 0.]))
+                if up is None:
+                    need = np.linalg.norm(hands[sign] - shoulder) - .06 * s
+                    stretch = 1 + held_weight * (min(max(need / (upper + fore), 1.), self.HOLD_STRETCH) - 1)
+                    g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper * stretch, fore * stretch,
+                                                              hands[sign])
+                else:   # 화면 MakeHuman 뼈는 길이가 고정이라 늘이지 않고 손바닥 가운데를 손잡이 막대에 맞춘다
+                    g_elbow, g_wrist, g_fore = self._hold_arm(shoulder, sign, upper, fore, hands[sign],
+                                                              up + np.array([0., sign, 0.]), self.HOLD_PALM * s)
                 elbow = (1 - held_weight) * elbow + held_weight * g_elbow
                 wrist = (1 - held_weight) * wrist + held_weight * g_wrist
                 d_fore = (1 - held_weight) * d_fore + held_weight * g_fore

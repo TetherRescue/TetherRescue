@@ -66,9 +66,8 @@ def test_person_is_pulled_in_on_the_slot_centre_line(held):
 
 def test_drawn_hands_reach_for_the_handle(held):
     """화면 두 손은 배 바깥 옆면 앞쪽 주황 고리 손잡이로 하나씩 뻗는다 (2026-12-22 회의: 가운데 빈 곳이 아니라 손잡이를 쥔다).
-    닿으면 10 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
-    2026-12-07 태수 MakeHuman 몸: 어깨가 낮고(x 0.39) 팔이 짧다. 그래서 잡는 동안은 어깨를 물리 어깨 자리로 올리고
-    팔을 HOLD_STRETCH 배까지 늘여 닿게 한다 (Struggle.limb_points)."""
+    닿으면 손바닥 가운데가 막대 2 cm 안, 못 닿으면 그쪽으로 팔을 끝까지 편다.
+    MakeHuman 뼈는 길이가 고정이라 늘이지 않는다 (예전 HOLD_STRETCH 로 늘인 팔은 화면에 반영되지 않아 손이 막대에 못 미쳤다)."""
     mission, struggle = held
     model, data = mission.world.model, mission.world.data
     human = struggle.human.body_id
@@ -79,23 +78,24 @@ def test_drawn_hands_reach_for_the_handle(held):
         others = model.geom(f"hull_visual_handle_{'r' if point['side'] == 'l' else 'l'}0_bar").id
         handles = sorted((rotation.T @ (data.geom_xpos[g] - origin) for g in (bar, others)), key=lambda p: p[1])
         grip = handles[1] if point['side'] == 'l' else handles[0]   # 몸 왼쪽 손잡이를 왼손이 쥔다
-        hand_tip = point['wrist'] + .06 * s * point['d_fore']
+        palm = point['wrist'] + struggle.HOLD_PALM * s * point['d_fore']   # 그려지는 손바닥 가운데
         upper = np.linalg.norm(point['elbow'] - point['shoulder'])
         fore = np.linalg.norm(point['wrist'] - point['elbow'])
-        # 화면 팔은 MakeHuman 팔. 손잡이에 닿게 늘여도 HOLD_STRETCH 배까지만
-        rest = mh_body.skeleton(s).lengths['upper_l']
-        assert rest - 1e-6 <= upper <= rest * struggle.HOLD_STRETCH + 1e-6
-        reach = upper + fore + .06 * s
+        # 화면 MakeHuman 뼈는 길이가 고정이라 옆면 손잡이를 쥘 때는 팔을 늘이지 않는다
+        bones = mh_body.skeleton(s).lengths
+        assert upper == pytest.approx(bones[f"upper_{point['side']}"], abs=1e-6)
+        assert fore == pytest.approx(bones[f"lower_{point['side']}"], abs=1e-6)
+        reach = upper + fore + struggle.HOLD_PALM * s
         need = np.linalg.norm(grip - point['shoulder'])
-        if need <= reach - .02:
-            assert np.linalg.norm(hand_tip - grip) < .1
+        if need <= reach - .01:
+            assert np.linalg.norm(palm - grip) < .02   # 손바닥 가운데가 손잡이 막대 위
         else:
-            # 팔을 편 채(어깨 → 손끝 거리 ≈ 팔 길이) 손잡이 쪽을 가리킨다
-            assert np.linalg.norm(hand_tip - point['shoulder']) == pytest.approx(reach, abs=.03)
+            # 팔을 편 채 손잡이 쪽을 가리킨다
+            assert np.linalg.norm(palm - point['shoulder']) == pytest.approx(reach, abs=.01)
             aim = (grip - point['shoulder']) / need
-            assert np.dot((hand_tip - point['shoulder']) / np.linalg.norm(hand_tip - point['shoulder']), aim) > .98
+            assert np.dot((palm - point['shoulder']) / np.linalg.norm(palm - point['shoulder']), aim) > .98
         # 손은 몸 가운데가 아니라 자기 쪽 옆면 손잡이에 있다
-        assert np.sign(hand_tip[1]) == (1 if point['side'] == 'l' else -1)
+        assert np.sign(palm[1]) == (1 if point['side'] == 'l' else -1)
 
 
 def test_release_restores_arm_contacts_once_away_from_the_handle(held):
