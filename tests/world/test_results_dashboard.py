@@ -150,6 +150,32 @@ def _fake(name, result='COMPLETE', steady=1., grab=10., tilt=5., **spec):
                                                                'progress': [0., .1], 'held': [False, True]})
 
 
+def _summary(series, grab=.2):
+    return rd._summarize(rd.RunResult(spec={}, result='COMPLETE', grab_time=grab, series=series))
+
+
+def test_summary_keeps_short_grip_spikes_and_head_dips_before_grab():
+    """2026-12-23 채연: 최대 잡기 힘은 표본 사이 매 스텝 최댓값(force_peak), 99% 는 표본으로 짧은 튐을 뺀 견인 부하.
+    잡기 전 머리 잠김은 min_head_before 로 따로 본다."""
+    series = {'time': [0., .1, .2, .3, .4], 'human_speed': [0.] * 5, 'tilt': [0.] * 5, 'progress': [0.] * 5,
+              'head': [.2, -.3, .1, .05, .08], 'force': [0., 0., 100., 120., 110.],
+              'force_peak': [0., 0., 100., 959., 110.], 'held': [False, False, True, True, True]}
+    result = _summary(series)
+    assert result.max_force == 959.        # 표본(120 N) 사이에 튄 값을 놓치지 않는다
+    assert result.force_p99 == pytest.approx(119.8)
+    assert result.min_head == .05          # 잡은 뒤
+    assert result.min_head_before == -.3   # 잡기 전
+
+
+def test_summary_reads_old_results_and_runs_that_never_grab():
+    old = {'time': [0., .1, .2], 'human_speed': [0.] * 3, 'tilt': [0.] * 3, 'progress': [0.] * 3,
+           'head': [.1, -.2, .1], 'force': [0., 80., 90.], 'held': [False, True, True]}
+    assert _summary(old).max_force == 90.   # force_peak 없는 예전 파일: 표본 최댓값
+    never = dict(old, held=[False] * 3)
+    result = _summary(never, grab=None)
+    assert result.min_head_before == -.2 and result.max_force is None   # 못 잡으면 전체 구간이 잡기 전
+
+
 def test_change_knows_which_direction_is_better():
     assert rd.change('steady_speed', 1.1, 1.0)[1] == 'better'
     assert rd.change('grab_time', 12., 10.)[1] == 'worse'        # 늦게 잡으면 나빠짐
