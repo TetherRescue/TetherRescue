@@ -165,7 +165,8 @@ class Collector:
         visual = self.model.vis.global_
         visual.offwidth = max(int(visual.offwidth), settings.width)
         visual.offheight = max(int(visual.offheight), settings.height)
-        self.renderer = mujoco.Renderer(self.model, settings.height, settings.width, max_geom=sim_gui.SCENE_GEOMS)
+        from sim.robot.camera_render import Renderer
+        self.renderer = Renderer(self.model, settings.height, settings.width, max_geom=sim_gui.SCENE_GEOMS)
         self.option = mujoco.MjvOption()
         from sim import config
         self.option.geomgroup[config.Groups.PHYSICS] = 1

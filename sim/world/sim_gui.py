@@ -87,7 +87,8 @@ class MainView:
         offscreen.offheight = max(int(offscreen.offheight), height)
         self.model = model
         self.width, self.height = width, height
-        self.renderer = mujoco.Renderer(model, height, width, max_geom=SCENE_GEOMS)
+        from sim.robot.camera_render import Renderer
+        self.renderer = Renderer(model, height, width, max_geom=SCENE_GEOMS)
         self.option = mujoco.MjvOption()
         self.option.geomgroup[config.Groups.PHYSICS] = 1
         self.option.geomgroup[config.Groups.VISUAL] = 1

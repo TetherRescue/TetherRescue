@@ -1233,7 +1233,8 @@ class BowCameraInset:
         self._pending_meshes, self._pending_hfields = set(), set()   # 아직 이 렌더러에 안 올린 형상
         if self.camera_id < 0:
             return
-        self.renderer = mujoco.Renderer(model, self.HEIGHT, self.WIDTH)
+        from sim.robot.camera_render import Renderer
+        self.renderer = Renderer(model, self.HEIGHT, self.WIDTH)
         self.option = mujoco.MjvOption()
         self.option.geomgroup[:] = 0
         self.option.geomgroup[config.Groups.PHYSICS] = 1

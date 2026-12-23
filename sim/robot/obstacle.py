@@ -112,7 +112,8 @@ class CameraObstacleSensor:
         self.settings = AvoidSettings() if settings is None else settings
         s, model = self.settings, world.model
         self.camera_id = robot.camera_id
-        self.renderer = mujoco.Renderer(model, int(s.image_height), int(s.image_width))
+        from sim.robot.camera_render import Renderer
+        self.renderer = Renderer(model, int(s.image_height), int(s.image_width))
         # 화면용(VISUAL)과 물리(PHYSICS) geom 을 모두 그린다 (하나개 암초는 PHYSICS 그룹)
         self._option = mujoco.MjvOption()
         self._option.geomgroup[:] = 0

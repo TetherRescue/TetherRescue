@@ -211,7 +211,8 @@ class GimbalCamera:
 
         self.model, self.robot, self.settings = world.model, robot, settings
         s = settings
-        self.renderer = mujoco.Renderer(self.model, int(s.image_height), int(s.image_width))
+        from sim.robot.camera_render import Renderer
+        self.renderer = Renderer(self.model, int(s.image_height), int(s.image_width))
         self._option = mujoco.MjvOption()
         self._option.geomgroup[:] = 0
         self._option.geomgroup[config.Groups.VISUAL] = 1

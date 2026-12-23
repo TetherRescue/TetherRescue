@@ -48,3 +48,37 @@ def test_one_pass_equals_two_passes():
         assert renderer.render().shape == (60, 80, 3)
     finally:
         renderer.close()
+
+
+@pytest.mark.parametrize('how', ['close', 'garbage'])
+def test_closing_another_renderer_does_not_break_this_one(how):
+    """다른 Renderer 를 닫거나 버려도 쓰던 Renderer 의 버퍼·GL 문맥이 그대로다 (구조 도중 IndexError 가 나던 것)."""
+    import gc
+
+    from sim.robot import camera_render
+
+    model = mujoco.MjModel.from_xml_string(SCENE)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    _renderer(model).close()   # OpenGL 이 없으면 여기서 건너뛴다
+    renderer = camera_render.Renderer(model, 60, 80)
+    try:
+        renderer.update_scene(data, 'eye')
+        segment, depth = render_segment_depth(renderer)
+        other = camera_render.Renderer(model, 60, 80)
+        other.update_scene(data, 'eye')
+        other.render()
+        renderer._gl_context.make_current()
+        if how == 'close':
+            other.close()
+        else:
+            other.itself = other   # 순환 참조: 가비지 수거만 치울 수 있다
+            del other
+            gc.collect()
+        # 문맥을 다시 잡지 않고 바로 읽어도 된다 (수거가 make_current 와 읽기 사이에 끼는 경우)
+        mujoco.mjr_render(renderer._rect, renderer.scene, renderer._mjr_context)
+        again_segment, again_depth = render_segment_depth(renderer)
+        assert np.array_equal(again_segment, segment)
+        assert np.array_equal(again_depth, depth)
+    finally:
+        renderer.close()
