@@ -91,13 +91,25 @@ def main():
     parser.add_argument('--skip-launch', action=argparse.BooleanOptionalAction, default=True,
                         help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작 (기본). '
                              '연출을 보려면 --no-skip-launch')
+    parser.add_argument('--record', metavar='MP4', help='하나개 headless: 추적 카메라 화면에 자세추정 결과를 그려 영상으로 저장')
+    parser.add_argument('--pose-model', metavar='PT', help='--record 에 쓸 자세추정 가중치 (.pt)')
     args = parser.parse_args()
+    if bool(args.record) != bool(args.pose_model) or (args.record and (not args.headless or args.map != 'hanagae')):
+        parser.error('--record 와 --pose-model 은 --headless --map hanagae 와 함께 둘 다 주어야 합니다.')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
     setup = SceneSetup(args.map, args.waves, args.tide, args.weather, args.skip_launch)
     if args.headless:
         try:
-            run_headless(open_session(setup, args), args.timeout)
+            session, recorder = open_session(setup, args), None
+            if args.record:
+                from sim.robot.pose_record import PoseRecorder
+                recorder = PoseRecorder(session, args.pose_model, args.record)
+            try:
+                run_headless(session, args.timeout, recorder)
+            finally:
+                if recorder is not None:
+                    recorder.close()
         except RuntimeError as error:
             parser.exit(1, f'{error}\n')
         return
@@ -474,10 +486,12 @@ def _apply_weather(session, name):
     return None
 
 
-def run_headless(session, timeout):
+def run_headless(session, timeout, recorder=None):
     world = session.world
     while world.data.time < timeout:
         done = session.step()
+        if recorder is not None:
+            recorder.update()
         if world.data.warning.number.any() or not all(
                 np.isfinite(s).all() for s in (world.data.qpos, world.data.qvel, world.data.qacc)):
             raise RuntimeError(f'{session.title}: 비정상 물리 상태가 발생했습니다.')

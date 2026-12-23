@@ -5,3 +5,4 @@
 torchvision==0.29.2       # torch==2.15.0 (requirements.txt) 과 짝. CPU 빌드
 ultralytics==8.4.253
 opencv-python==4.10.0.84
+imageio-ffmpeg==0.8.2   # run_sim --record 영상 저장 (sim/robot/pose_record.py)

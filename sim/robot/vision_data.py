@@ -21,6 +21,8 @@
 카메라 두 종류 (배 카메라와 높은 감시 카메라)
   boat   수면 위 0.3~0.9 m, 3~45 m 떨어져서 (배 회전대 카메라: 640×360, 시야각 30°)
   high   수면 위 2~10 m, 8~60 m (해변 감시탑·드론. 경보·GPS 찍기용 감시 카메라)
+  near   --near 일 때만: 배 추적 카메라 자리 그대로 (구조가 진행되는 동안) 또는 익수자 0.6~3 m 앞.
+         위 두 종류는 3 m 보다 가까운 장면이 없어서 배가 붙은 뒤 검출이 무너졌다 (2026-12-23, run_sim --record)
   보는 방향은 목표 사람 쪽에서 무작위로 조금 비튼다 → 사람이 화면 가운데에만 있지 않게.
   카메라는 땅(모래) 속에 두지 않는다.
 
@@ -57,6 +59,9 @@ class DataSettings:
     empty_share: float = .08          # 사람 없는 바다를 볼 확률 (오탐 줄이기)
     high_share: float = .3            # 높은 감시 카메라 비율
     jpeg_quality: int = 92
+    near: bool = False                # 가까운 장면만 (배 추적 카메라 + 익수자 바로 앞)
+    near_boat_share: float = .7       # near 중 배 추적 카메라 자리에서 찍는 비율
+    near_range: tuple = (.6, 3.)      # near 나머지: 익수자까지 거리 [m]
 
 
 def role_of(person):
@@ -143,18 +148,22 @@ def data_yaml(root):
 class Collector:
     """하나개 세션 하나를 돌리며 촬영한다."""
 
-    def __init__(self, settings, rng, victim_range, wave_height):
+    def __init__(self, settings, rng, victim_range, wave_height, session=None):
+        """session 을 주면 그 세션을 그대로 찍는다 (run_sim --record). 없으면 새로 만든다."""
         import mujoco
 
         from sim import run_sim
+        from sim.robot.camera_render import Renderer
         from sim.world import keypoints, sim_gui
 
         self.s, self.rng = settings, rng
         self.wave_height = wave_height
-        setup = run_sim.SceneSetup('hanagae', False, 'high', 'clear', True)
-        args = argparse.Namespace(launch_delay=3, victim_range=victim_range, timeout=1e9)
-        self.session = run_sim.open_session(setup, args)
-        run_sim.apply_controls(self.session, dict(wave_height=wave_height))
+        if session is None:
+            setup = run_sim.SceneSetup('hanagae', False, 'high', 'clear', True)
+            args = argparse.Namespace(launch_delay=3, victim_range=victim_range, timeout=1e9)
+            session = run_sim.open_session(setup, args)
+            run_sim.apply_controls(session, dict(wave_height=wave_height))
+        self.session = session
         self.world = self.session.world
         self.model, self.data = self.world.model, self.world.data
         self.water = self.session.sortie.water
@@ -165,7 +174,6 @@ class Collector:
         visual = self.model.vis.global_
         visual.offwidth = max(int(visual.offwidth), settings.width)
         visual.offheight = max(int(visual.offheight), settings.height)
-        from sim.robot.camera_render import Renderer
         self.renderer = Renderer(self.model, settings.height, settings.width, max_geom=sim_gui.SCENE_GEOMS)
         self.option = mujoco.MjvOption()
         from sim import config
@@ -250,6 +258,29 @@ class Collector:
             half_h = math.atan(math.tan(half_v) * self.s.width / self.s.height)
             look = turn(eye, target, rng.uniform(-.8, .8) * half_h, rng.uniform(-.6, .6) * half_v)
             return eye, look, fovy, 'high' if high else 'boat', target_person
+        return None
+
+    def sample_near_view(self, points):
+        """가까운 장면 하나 (sample_view 와 같은 형식). 배에 가려진 장면도 그대로 쓴다 (실제로 그렇게 보인다)."""
+        rng, s = self.rng, self.s
+        fovy = 30. if rng.random() < .7 else float(rng.uniform(30, 60))
+        half_v = math.radians(fovy) / 2
+        half_h = math.atan(math.tan(half_v) * s.width / s.height)
+        camera = self.session.sortie.person_camera
+        if camera is not None and rng.random() < s.near_boat_share:
+            pose = camera.gimbal.pose(self.data)
+            eye = pose.position + rng.uniform(-.08, .08, 3)
+            look = turn(eye, eye + pose.forward, rng.uniform(-.5, .5) * half_h, rng.uniform(-.5, .5) * half_v)
+            return eye, look, fovy, 'near_boat', 'human'
+        target = points['human'].mean(axis=0)
+        for _ in range(30):
+            az, dist = rng.uniform(0, 2 * math.pi), rng.uniform(*s.near_range)
+            eye = target + dist * np.array([math.cos(az), math.sin(az), 0.])
+            eye[2] = self.surface(eye[0], eye[1]) + rng.uniform(.2, .9)
+            if self._eye_ok(eye):
+                aim = np.array([target[0], target[1], self.surface(target[0], target[1])])
+                return (eye, turn(eye, aim, rng.uniform(-.7, .7) * half_h, rng.uniform(-.5, .5) * half_v), fovy,
+                        'near', 'human')
         return None
 
     def _clean_user_scene(self):
@@ -358,9 +389,11 @@ def run_episode(index, out, settings, seed, split):
         with open(partial, 'w') as meta:
             while t <= settings.seconds:
                 c.step_to(t)
+                if c.data.time < t - 1e-6:   # 구조가 먼저 끝나 시간이 멈췄다: 같은 장면을 되풀이해 찍지 않는다
+                    break
                 points = c.keypoints.all_world_points(c.world)
                 for v in range(settings.views):
-                    view = c.sample_view(points)
+                    view = c.sample_near_view(points) if settings.near else c.sample_view(points)
                     if view is None:
                         continue
                     eye, look, fovy, kind, target = view
@@ -418,8 +451,11 @@ def main(argv=None):
     p.add_argument('--seconds', type=float, default=DataSettings.seconds)
     p.add_argument('--views', type=int, default=DataSettings.views)
     p.add_argument('--val-every', type=int, default=5, help='장면 번호가 이 수의 배수면 val (장면 단위로 나눔)')
+    p.add_argument('--near', action='store_true', help='3 m 안쪽·배 추적 카메라 장면만 (익수자 20~60 m, --seconds 50 권장)')
     a = p.parse_args(argv)
     settings = DataSettings(seconds=a.seconds, views=a.views)
+    if a.near:
+        settings = dataclasses.replace(settings, near=True, victim_range=(20., 60.))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'data.yaml').write_text(data_yaml(out))
