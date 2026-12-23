@@ -233,6 +233,18 @@ def test_wave_slider_moves_the_drawn_surface_on_every_map(name, waves):
         assert after != pytest.approx(before)
 
 
+def test_wolmido_sea_keeps_moving_after_the_mission_ends():
+    """구조가 끝나도(완료·실패) 시간이 흘러 파도가 계속 출렁인다. 배는 명령 0."""
+    session = open_session(SceneSetup('wolmido', waves=True, skip_launch=True), _args())
+    from sim.world.hold_mission import HoldStage
+    session.mission.stage = HoldStage.COMPLETE
+    before_t, before = float(session.world.data.time), _surface_range(session)
+    for _ in range(25):
+        assert session.step()
+    assert session.world.data.time > before_t
+    assert _surface_range(session) != pytest.approx(before)
+
+
 def test_wolmido_uses_the_irregular_sea_with_hs_on_the_slider():
     """월미도도 하나개와 같은 불규칙 파도 (미현 님 Sea). 부력과 화면이 같은 바다를 쓰고, 슬라이더 값 = 유의파고."""
     from sim.water.water import Water
