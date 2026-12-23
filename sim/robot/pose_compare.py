@@ -102,9 +102,10 @@ def summarize(rows, predictions):
 def train(a):
     from ultralytics import YOLO
 
-    model = YOLO(f'{a.model}.pt')   # COCO 사전학습 가중치 (처음 한 번 내려받음)
-    model.train(data=str(Path(a.data) / 'data.yaml'), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device='cpu',
-                workers=a.workers, project=str(Path(a.project).resolve()), name=a.name or a.model, exist_ok=True,
+    # 이름이면 COCO 사전학습 가중치 (처음 한 번 내려받음), .pt 경로면 그 가중치에서 이어 학습 (예: CPU 에서 만든 best.pt)
+    model = YOLO(a.model if a.model.endswith('.pt') else f'{a.model}.pt')
+    model.train(data=str(Path(a.data) / 'data.yaml'), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device=a.device,
+                workers=a.workers, project=str(Path(a.project).resolve()), name=a.name or Path(a.model).stem, exist_ok=True,
                 fliplr=.5, mosaic=1.0, seed=0, deterministic=True, plots=True, patience=max(a.epochs // 2, 3),
                 fraction=a.fraction)
 
@@ -120,17 +121,21 @@ def evaluate(a):
         name = Path(weights).parent.parent.name if Path(weights).parent.name == 'weights' else Path(weights).stem
         val = model.val(data=str(root / 'data.yaml'), split='val', imgsz=a.imgsz, batch=8, device='cpu',
                         plots=False, verbose=False)
-        predictions, seconds = {}, []
-        for r in rows:
+        confs = sorted(a.conf)
+        boxes, scores, seconds = {}, {}, []
+        for r in rows:   # 가장 낮은 기준으로 한 번만 추론하고, 높은 기준은 점수로 걸러 낸다
             start = time.perf_counter()
-            result = model.predict(str(root / r['image']), imgsz=a.imgsz, conf=CONF, device='cpu', verbose=False)[0]
+            result = model.predict(str(root / r['image']), imgsz=a.imgsz, conf=confs[0], device='cpu', verbose=False)[0]
             seconds.append(time.perf_counter() - start)
-            predictions[r['image']] = result.boxes.xyxy.cpu().numpy()
-        row = dict(model=name, pose_map50=float(val.pose.map50), pose_map=float(val.pose.map),
-                   box_map50=float(val.box.map50), ms_per_image=1000 * float(np.median(seconds[5:] or seconds)),
-                   **summarize(rows, predictions))
-        table.append(row)
-        print(json.dumps(row, ensure_ascii=False), flush=True)
+            boxes[r['image']] = result.boxes.xyxy.cpu().numpy()
+            scores[r['image']] = result.boxes.conf.cpu().numpy()
+        for conf in confs:
+            predictions = {k: v[scores[k] >= conf] for k, v in boxes.items()}
+            row = dict(model=name if len(confs) == 1 and conf == CONF else f'{name}@{conf:g}', conf=conf,
+                       pose_map50=float(val.pose.map50), pose_map=float(val.pose.map), box_map50=float(val.box.map50),
+                       ms_per_image=1000 * float(np.median(seconds[5:] or seconds)), **summarize(rows, predictions))
+            table.append(row)
+            print(json.dumps(row, ensure_ascii=False), flush=True)
     out = Path(a.out) if a.out else root / 'compare.json'
     out.write_text(json.dumps(table, ensure_ascii=False, indent=1))
     print(markdown(table))
@@ -163,10 +168,12 @@ def main(argv=None):
     t.add_argument('--workers', type=int, default=4)
     t.add_argument('--fraction', type=float, default=1.0, help='train 영상 중 쓸 비율 (빠른 시험용)')
     t.add_argument('--project', default='results/vision_models')
+    t.add_argument('--device', default='cpu', help="'cpu' 또는 GPU 번호 ('0', '0,1')")
     e = sub.add_parser('eval')
     e.add_argument('--data', required=True)
     e.add_argument('--imgsz', type=int, default=640)
     e.add_argument('--out')
+    e.add_argument('--conf', type=float, nargs='+', default=[CONF], help='검출 확신도 기준 (여러 개면 각각 표 한 줄)')
     e.add_argument('weights', nargs='+')
     a = p.parse_args(argv)
     train(a) if a.command == 'train' else evaluate(a)
