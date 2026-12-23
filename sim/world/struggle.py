@@ -190,10 +190,10 @@ class Struggle:
             return self.facing
         if self._after_grab == 'prone' and self._held(data):
             # 잡은 뒤엔 홈 축을 본다 (2026-12-21 채연). 손잡이 쪽을 보면 손잡이를 축으로 비스듬한 채 남아,
-            #   파도에 배가 돌면 몸통이 홈 입구 다리 모서리에 끼고 잡기 weld 와 접촉이 맞버텨 잡기 힘이 튄다
-            #   (빈 바다 파도 0.5 m: 왼쪽 다리 선미 모서리에 끼어 959 N → 이 값 281 N. 12/21 규칙 파도 월미도는 배와 14°
-            #   틀어진 채 0.13 s 동안 4000~5157 N 이었고 이 값으로 430 N, 불규칙 파도로 바뀐 뒤엔 둘 다 약 470 N). 홈 폭 0.50 m 에
-            #   몸통 폭 0.38 m 라 손잡이 축으로 약 7° 넘게 틀어지면 입구에서 다리에 걸린다
+            #   파도에 배가 돌면 몸통이 홈 입구 다리 모서리에 부딪히거나 끼어 잡기 힘이 튄다 (홈 폭 0.50 m, 몸통 폭 0.38 m)
+            #   (빈 바다 파도 0.5 m: 왼쪽 다리에 0.07 s 부딪혀 959 N → 이 값 다리에 안 닿고 281 N. 12/21 사인파 월미도는 배와
+            #   14° 틀어진 채 오른쪽 다리에 0.13 s 끼어 4000~5157 N 이었고 이 값으로 430 N. #73 불규칙 파도 뒤 월미도는 둘 다
+            #   다리에 안 닿고 약 470 N). 몇 도부터 걸리는지는 배와의 거리·파도에 따라 달라 정해진 각도가 없다
             rotation = data.xmat[self.grasp.target_body_id].reshape(3, 3)
             return math.atan2(rotation[1, 0], rotation[0, 0])
         if not (self._after_grab == 'prone' or (self._after_grab == 'supine' and not self._held(data))):
