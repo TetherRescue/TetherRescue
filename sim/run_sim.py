@@ -262,6 +262,12 @@ class WolmidoSession:
             return False
         if not self.mission.failed and not self.mission.arrived:
             self.mission.step()
+        else:
+            # 완료·실패 뒤: 하나개(RescueSortie)처럼 배는 멈추고 물리만 흐른다.
+            # 예전엔 시간이 멈춰 파도도 멈췄고, 파도 높이 슬라이더를 움직여도 출렁이지 않았다 (2026-12-23 가영).
+            from sim.world.world import advance_world
+            self.mission.robot.set_command(0, 0)
+            advance_world(self.world)
         return self.mission.arrived or self.mission.failed
 
     def sync_visuals(self, viewer, surface=True):
