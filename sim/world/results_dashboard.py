@@ -23,7 +23,8 @@
   시나리오별 그래프 PNG (화면과 같은 모습), 시간별/ 시나리오별 CSV.
   python -m sim.world.results_dashboard --export /mnt/c/Users/<이름>/Desktop   # 가장 최근 결과를 윈도우 바탕화면에
 
-창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이·최대 잡기 힘),
+창 구성: 위 = 시나리오별 요약 표 (맵·결과·전체 시간·잡은 시각·평균/정속 견인 속도·최대 배 기울기·최저 머리 높이(잡은 뒤 / 잡기 전)·
+최대·99% 잡기 힘),
 [▶ 시연 보기] 버튼은 2026-12-08 가영 결정으로 뺐다: 대시보드는 맵 창 옆 GUI 창(python -m sim.world.live_panel)에서
   열고, 시연은 그 맵 창에서 본다. 창 없이 시연만 보려면 --play (빈 바다 재생 화면은 --play-spec).
 아래 왼쪽 = 시나리오별 정속 견인 속도 막대 (색 = 결과, 점선 = 견인 목표), 아래 오른쪽 = 표에서 고른 시나리오의 시간별 그래프
@@ -245,7 +246,9 @@ class RunResult:
     steady_speed: float = None  # 잡은 뒤 사람 속도의 STEADY_SECONDS 이동 평균 최댓값 [m/s] (정속 견인 속도)
     max_tilt: float = None      # 잡은 뒤 배 최대 기울기 [deg]
     min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 그 자리 수면 위 [m] (2026-12-08 부터 파도 반영)
-    max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N]
+    min_head_before: float = None   # 잡기 전 머리 중심 최저 높이 [m] (2026-12-24, 못 잡았으면 전체 구간)
+    max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N] (끼임·충돌 순간값 포함)
+    force_p99: float = None     # 잡은 뒤 잡기 힘 99백분위 [N]: 순간값을 뺀 견인 부하 (2026-12-24)
     step_ms: float = None       # 물리 한 단계(session.step) 평균 실제 시간 [ms] — 렉 지표 (2026-12-08 가영).
                                 # 화면 그리기는 빼고 잰 값. 동시 실행이면 CPU 를 나눠 써서 조금 크게 나온다 (비교는 같은 방식끼리)
     grip_losses: int = None     # 견인 중 손 놓친 횟수 (2026-12-10 가영, 12-10 전 결과 파일은 None)
@@ -256,8 +259,9 @@ class RunResult:
 
     SUMMARY = (('result', '결과'), ('total_time', '전체 [s]'), ('grab_time', '잡은 시각 [s]'),
                ('tow_speed', '평균 견인 [m/s]'), ('steady_speed', '정속 견인 [m/s]'), ('max_tilt', '최대 기울기 [°]'),
-               ('min_head', '최저 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'), ('grip_losses', '놓침 [회]'),
-               ('regrab_seconds', '다시 잡기 [s]'), ('step_ms', '물리 1단계 [ms]'))
+               ('min_head', '최저 머리 [m]'), ('min_head_before', '잡기 전 머리 [m]'), ('max_force', '최대 잡기 힘 [N]'),
+               ('force_p99', '잡기 힘 99% [N]'), ('grip_losses', '놓침 [회]'), ('regrab_seconds', '다시 잡기 [s]'),
+               ('step_ms', '물리 1단계 [ms]'))
 
     @property
     def run_spec(self):
@@ -432,9 +436,12 @@ def _linear_velocity(model, data, body):
 
 
 def _summarize(result):
-    """시간별 기록에서 잡은 뒤 요약값을 채운다."""
+    """시간별 기록에서 요약값을 채운다 (잡기 전 머리 높이 말고는 모두 잡은 뒤)."""
     s = result.series
     held = [i for i, h in enumerate(s['held']) if h]
+    before = s['head'][:held[0]] if held else s['head']
+    if before:
+        result.min_head_before = round(min(before), 3)
     if not held or result.grab_time is None:
         return result
     i0 = held[0]
@@ -448,6 +455,7 @@ def _summarize(result):
     result.max_tilt = round(max(s['tilt'][i0:]), 1)
     result.min_head = round(min(s['head'][i0:]), 3)
     result.max_force = round(max(s['force'][i0:]), 1)
+    result.force_p99 = round(float(np.percentile(s['force'][i0:], 99)), 1)
     return result
 
 
@@ -546,7 +554,7 @@ def save_results(results, path=None):
 def load_results(path):
     with open(path, encoding='utf-8') as file:
         payload = json.load(file)
-    return [RunResult(**run) for run in payload['runs']]
+    return [_summarize(RunResult(**run)) for run in payload['runs']]   # 예전 파일에 없는 요약값도 기록에서 채움
 
 
 def latest_results_path():
@@ -560,7 +568,7 @@ def latest_results_path():
 # ── 이전 결과와 비교 (2026-12-08 가영) ───────────────────────
 # 요약값마다 어느 쪽이 나은지: +1 = 클수록 좋음, -1 = 작을수록 좋음, 0 = 좋고 나쁨 없음 (변화만 보임)
 BETTER = {'total_time': -1, 'grab_time': -1, 'tow_speed': 1, 'steady_speed': 1, 'max_tilt': -1, 'min_head': 1,
-          'max_force': 0, 'grip_losses': -1, 'regrab_seconds': -1, 'step_ms': -1}
+          'min_head_before': 1, 'max_force': 0, 'force_p99': 0, 'grip_losses': -1, 'regrab_seconds': -1, 'step_ms': -1}
 
 
 def _spec_key(spec):
@@ -887,6 +895,9 @@ class Dashboard:
         scroll = ttk.Scrollbar(card, orient='vertical', command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
+        across = ttk.Scrollbar(card, orient='horizontal', command=self.table.xview)   # 열 합계가 창보다 넓다
+        self.table.configure(xscrollcommand=across.set)
+        across.pack(side='bottom', fill='x')
         self.table.pack(fill='x', padx=1, pady=1)
         self.table.bind('<<TreeviewSelect>>', lambda _event: self.draw_selected())
         self.detail = tk.StringVar(value='')
