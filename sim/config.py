@@ -826,6 +826,37 @@ class RescueWater:
 
 
 # ─────────────────────────────────────────────────────────────
+# 5-2. 해류 (태수, 2026-12-21) — sim/water/current.py 가 읽는다
+# ─────────────────────────────────────────────────────────────
+# 해류 = 기본 해류(base) + 바람이 만든 흐름(wind_current). 전 영역 같은 값 (CFD·전향력·대륙 영향 계산 없음).
+# 좌표는 월드 ENU (x 동, y 북) [m/s], 바람은 불어 가는 방향 (sim.water.wind 와 같음).
+# 기본으로 켜져 있다: 기본 해류는 시나리오 값(없으면 0), 바람이 불면 그 바람에 따라 흐름이 더해진다.
+#   기본 해류 0·바람 0 이면 해류도 0 이라 예전 결과와 같다.
+# ENABLED = False 는 해류 없던 예전 결과와 비교할 때만 쓴다: Current.attach 가 아무것도 연결하지 않는다
+#   (물 저항은 예전 상수 WaterParams.WATER_VELOCITY_W, 사람 몸 바람 힘·발버둥 제자리 유지도 예전 그대로).
+class CurrentParams:
+    # 해류 켜기/끄기 (기본 켬). 끄면 시나리오의 해류(RunSpec.current)를 줄 수 없다.          [태수 / 제안]
+    ENABLED = True
+    # 바람과 무관한 기본 해류 (월드 x, y) [m/s]. 시나리오마다 RunSpec.current·current_dir 로 바꾼다 (세기 0~1 m/s).
+    BASE_W = (0.0, 0.0)
+    BASE_SPEED_MAX = 1.0
+    # 바람이 만든 흐름의 목표값 = 바람 × WIND_FACTOR 를 불어 가는 방향 오른쪽(시계 방향)으로 WIND_TURN_DEG 돌린 것.
+    #   흐름은 목표값을 시간 상수 WIND_TAU [s] 로 따라간다: 매 스텝 w += (목표 − w) · dt / τ. 처음 값 = 목표값.
+    #   dt 가 τ 보다 충분히 작아야 한다 (Current.attach 가 τ ≥ TAU_MIN_STEPS × timestep 인지 확인).
+    WIND_FACTOR = 0.02
+    WIND_TURN_DEG = 20.0
+    WIND_TAU = 3600.0
+    TAU_MIN_STEPS = 100
+    # 조난자가 바람에 직접 밀리는 몫 (leeway): 조난자 속도 = 해류 + 바람 × VICTIM_WIND_FACTOR.
+    #   해류를 켜면 사람 몸의 바람 힘(sim.water.wind WINDAGE)은 끄고 이 몫으로 대신한다 (바람이 두 번 들어가지 않게).
+    VICTIM_WIND_FACTOR = 0.02
+    # 발버둥 제자리 기준점이 파도에 밀려가는 몫(스토크스 표류, water.stokes_drift)으로도 흘러가게 (2026-12-24).
+    #   떠 있는 몸은 물 저항(WAVE_ORBITAL_FLOW)으로 이미 파도에 밀려가서 물 속도에는 더하지 않는다 (두 번 들어감).
+    #   이것이 없으면 제자리 유지 힘(Struggle.HOLD_*)이 파도에 밀리는 것을 붙잡아 익수자가 제자리에 있었다.
+    WAVE_DRIFT = True
+
+
+# ─────────────────────────────────────────────────────────────
 # 6. 소유권 — 같은 힘을 두 번 넣지 않기 위한 약속
 # ─────────────────────────────────────────────────────────────
 # 확정 (노션 06):
@@ -846,6 +877,8 @@ class Owner:
     # 이유: 저항 계산("물에 대한 배 속도") 안에 들어가는 값. PoC 도 물(hull.py)이 처리
     # 2026-12-10: 해류 값·모양(조류, 바람에 밀리는 수면 물 등)은 태수 님 담당. 바람(WIND)처럼 힘은 물 모듈 안에서
     #   들어가므로 값은 WATER 그대로 둔다. 위치·시간마다 달라지면 water.py 연결은 미현.
+    # 2026-12-21: 해류 모델(기본 해류 + 바람이 만든 흐름)은 sim/water/current.py, 설정은 CurrentParams.
+    #   켜면 물 저항이 WATER_VELOCITY_W 대신 Current.get_current 를 쓴다 (Water.current).
     CURRENT = WATER
     # 무엇: 저항 계수 값(WaterParams.DRAG_* 등)을 누가 정하나
     # 이유: 계산식이 물 코드에 있으니 계수도 같은 곳에서 관리.

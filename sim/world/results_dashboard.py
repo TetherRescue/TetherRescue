@@ -68,7 +68,10 @@ class RunSpec:
     슬라이더와 같은 뜻이다. 맵은 run_sim._apply_wave_height 를 그대로 부르고, 빈 바다는 WAVES_THREE(너울·풍랑·잔물결,
     미현)를 그 높이로 키운다. 하나개는 슬라이더 값이 유의파고라 뜻이 달라 이 묶음에 넣지 않는다.
     손 놓침 (2026-12-10): grip_drop = 견인 시작 뒤 이 시간 [s] 에 강제로 한 번 놓침 (HoldMission.request_grip_loss),
-    grip_limit = 놓치는 잡기 힘 한계 [N] (HoldSettings.grip_break_force, None = 기본 250 N)."""
+    grip_limit = 놓치는 잡기 힘 한계 [N] (HoldSettings.grip_break_force, None = 기본 250 N).
+    해류 (2026-12-21 태수): current = 기본 해류 세기 [m/s] (0~CurrentParams.BASE_SPEED_MAX), current_dir = 흘러가는 방향
+    [°, 월드 x 축에서 반시계]. 바람이 만든 흐름은 바람 값에서 계산한다 (sim.water.current). config.CurrentParams.ENABLED
+    가 꺼져 있으면 해류를 붙이지 않고, current > 0 인 시나리오는 실행할 때 오류를 낸다."""
     # supine 은 예전 결과 파일을 읽으려고만 남김 (2026-12-07 동경: 홈 안까지 헤엄쳐 와 잡는 방식과 안 맞아 실행 묶음에서 뺌,
     #   hold_mission.HoldSettings 가 받지 않음)
     AFTER_GRAB = ('prone', 'supine', 'free', 'stand')
@@ -85,6 +88,8 @@ class RunSpec:
     wave_height: float = 0.
     grip_drop: float = None
     grip_limit: float = None
+    current: float = 0.
+    current_dir: float = 0.
 
     def __post_init__(self):
         from sim.water.wind import SPEED_MAX
@@ -100,6 +105,9 @@ class RunSpec:
             raise ValueError(f'size 는 {tuple(config.Human.SIZES)} 중 하나 (지금 {self.size!r})')
         if not (math.isfinite(self.wind) and 0. <= self.wind <= SPEED_MAX and math.isfinite(self.wind_dir)):
             raise ValueError(f'wind 는 0~{SPEED_MAX:g} m/s, wind_dir 는 유한한 각도 [°]')
+        if not (math.isfinite(self.current) and 0. <= self.current <= config.CurrentParams.BASE_SPEED_MAX
+                and math.isfinite(self.current_dir)):
+            raise ValueError(f'current 는 0~{config.CurrentParams.BASE_SPEED_MAX:g} m/s, current_dir 는 유한한 각도 [°]')
         if self.map not in MAPS:
             raise ValueError(f'map 은 {tuple(MAPS)} 중 하나 (지금 {self.map!r})')
         if self.waves not in WAVES:
@@ -127,6 +135,8 @@ class RunSpec:
             parts.append('간조' if self.tide == 'low' else '만조')
         if self.wind > 0:
             parts.append(f'바람 {self.wind:g} m/s {wind_name(self.wind_dir)}')
+        if self.current > 0:
+            parts.append(f'해류 {self.current:g} m/s {self.current_dir % 360:g}°')
         if self.size != 'medium':
             parts.append(SIZE_NAMES[self.size])
         if self.grip_drop is not None:
@@ -159,6 +169,17 @@ def person_size(size):
         yield
     finally:
         config.Human.SIZE = before
+
+
+def attach_current(spec, world):
+    """해류를 세계에 붙인다 (바람을 붙인 뒤에 부른다). 해류가 꺼져 있으면 None, current > 0 이면 오류."""
+    if not config.CurrentParams.ENABLED:
+        if spec.current > 0:
+            raise ValueError(f'{spec.name}: 해류가 꺼져 있다 (config.CurrentParams.ENABLED = False)')
+        return None
+    from sim.water.current import Current, base_vector
+
+    return Current(base_vector(spec.current, math.radians(spec.current_dir))).attach(world)
 
 
 def wind_name(direction_deg):
@@ -290,6 +311,9 @@ class _Scene:
             self.wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(self.world)
             if self.session is not None:
                 self.session.wind = self.wind   # run_sim 화면·글자가 찾는 자리와 같게
+        self.current = attach_current(spec, self.world)
+        if self.session is not None:
+            self.session.current = self.current   # run_sim._apply_wind 가 해류를 또 붙이지 않게
         self._grip_set = spec.grip_drop is None and spec.grip_limit is None
         self._set_grip()
 
@@ -691,6 +715,7 @@ def play_scenario(spec, *, speed=2., no_shadow=False):
         from sim.water.wind import Wind
 
         wind = Wind(spec.wind, math.radians(spec.wind_dir)).attach(world)
+    attach_current(spec, world)
     label = f'empty sea  start ({spec.start[0]:g}, {spec.start[1]:g})  pose {spec.after_grab}  waves {spec.waves}'
 
     with mujoco.viewer.launch_passive(world.model, world.data) as viewer:

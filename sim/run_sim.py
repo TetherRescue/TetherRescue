@@ -438,9 +438,31 @@ def _apply_wind(session, speed, direction_deg):
     wind = getattr(session, 'wind', None)
     if wind is None:
         wind = session.wind = Wind().attach(session.world)
-    wind.speed = float(np.clip(speed, 0.0, SPEED_MAX))
-    wind.direction = math.radians(float(direction_deg))
+    if getattr(session, 'current', None) is None:
+        # 해류 (sim.water.current): 기본 해류 CurrentParams.BASE_W + 이 바람이 만든 흐름. 꺼져 있으면 붙지 않는다
+        from sim.water.current import Current
+        session.current = Current(wind=wind).attach(session.world)
+    _set_draw_bounds(session, wind)
+    speed, direction = float(np.clip(speed, 0.0, SPEED_MAX)), math.radians(float(direction_deg))
+    if (speed, direction) != (wind.speed, wind.direction) and session.current is not None:
+        session.current.restart_wind()   # 슬라이더를 바꾸면 바람이 만든 해류도 새 바람에 바로 맞춘다
+    wind.speed, wind.direction = speed, direction
     return wind
+
+
+def _set_draw_bounds(session, wind):
+    """바람 줄은 맵 안, 해류 줄은 바다 위에만 그린다 (화면 전용). 하나개는 하늘 배경이 없어 맵 밖 허공의 줄이
+    짙은 점선으로 보였다 (2026-12-24 태수). 월미도는 하늘이 있어 바람은 그대로, 해류만 방파제 앞 바다로."""
+    current = getattr(session, 'current', None)
+    if session.setup.map == 'hanagae':
+        from sim.world.coast_map import LAND_EAST, SEA_BOUNDS
+        edge = 20.0   # 가장자리 바로 위 허공의 줄도 하늘을 배경으로 보여서 조금 안쪽까지만
+        wind.bounds = (SEA_BOUNDS[0] + edge, LAND_EAST - edge, SEA_BOUNDS[2] + edge, SEA_BOUNDS[3] - edge)
+        sea = SEA_BOUNDS
+    else:
+        sea = (-1e9, config.Wolmido.WALL_FACE_X, -1e9, 1e9)
+    if current is not None:
+        current.bounds = sea
 
 
 def _draw_wake(session, viewer, water, robot):
@@ -458,6 +480,10 @@ def _draw_wind(session, viewer):
     if wind is not None:
         wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,
                   float(viewer.cam.distance))
+    current = getattr(session, 'current', None)   # 해류 줄·익수자 떠내려가는 화살표 (sim.water.current)
+    if current is not None:
+        current.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,
+                     float(viewer.cam.distance))
 
 
 def _apply_weather(session, name):

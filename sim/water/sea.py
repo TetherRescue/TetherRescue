@@ -229,6 +229,22 @@ class Sea:
             velocity[2] += np.sum(-amplitude * np.cos(theta), axis=0)
         return velocity
 
+    def stokes(self, x, y, z, t):
+        """(x, y, z) 의 스토크스 표류 (u, v) [m/s] (2026-12-24 태수). 물 입자가 한 주기 돌고 나서 파도 진행 방향으로
+        조금 나아가는 평균 흐름. 성분마다 ω·k·a²·e^(2k·d), d = 수면에서 잰 깊이 (orbital 과 같은 늘이기), a = 그 자리 진폭.
+        출처: Dean & Dalrymple (1991) 7장, 선형 깊은 물 파도의 질량 수송."""
+        x, y, z = (np.asarray(v, float) for v in (x, y, z))
+        depth = np.minimum(z - self.eta(x, y, t), 0.0)
+        sh = (-1,) + (1,) * x.ndim
+        drift = np.zeros((2,) + x.shape)
+        for gi, (_, amp, kx, ky, omega, phase, _) in enumerate(self.groups):
+            k = np.hypot(kx, ky)
+            a = self._static(gi, x, y)
+            speed = omega.reshape(sh) * k.reshape(sh) * a * a * np.exp(2 * k.reshape(sh) * depth)
+            drift[0] += np.sum(speed * (kx / k).reshape(sh), axis=0)
+            drift[1] += np.sum(speed * (ky / k).reshape(sh), axis=0)
+        return drift
+
     def eta(self, x, y, t):
         """수면 높이 [m]. wave_height(x, y, t) 와 인자 순서가 같다."""
         return self._sum(x, t, y, False)

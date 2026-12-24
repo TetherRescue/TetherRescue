@@ -101,6 +101,14 @@ class SortieSettings:
     #   몸 방향을 잡는다 (person_camera.BodyPrior.yaw_from_arms). 하나개 40·60·120·200 m 잔잔, 40·120·200 m 파도 0.2 m
     #   모두 COMPLETE. 구명환이 떨어진 곳 → 손: 잔잔 0.15~0.19 m, 파도 0.69~1.36 m (파도에 밀려 와서 잡음)
     aim: str = 'camera'
+    # 익수자 따라가기 (2026-12-24 태수, 해류): 익수자는 바람·해류에 떠내려가는데 GPS 는 출항 때 한 번만 찍는다.
+    #   배가 익수자에서 follow_range [m] 안이고, 보이는 자리(aim 'camera' 는 카메라 추정, 'truth' 는 정답)가 항해 목표에서
+    #   follow_shift [m] 넘게 벗어나면 목표를 그 자리로 옮긴다. 구조 시작 거리(rescue_range)도 그 목표로 잰다.
+    #   안 옮기면 배 쪽으로 떠내려온 사람에게 4.5 m 안까지 붙은 채 구조를 시작해 접근 경로 검사에서 멈췄다.
+    #   카메라 추정은 먼 거리(50 m 넘게)에서 떠내려가는 사람을 15~30 m 틀리고 40 m 안에서는 0.2 m 안 (바람 8 m/s 측정).
+    #   바람이 없으면 추정과 GPS 차이가 1.2 m 안이라 목표가 바뀌지 않는다 (예전 그대로).
+    follow_range: float = 40.0
+    follow_shift: float = 3.0
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
@@ -113,6 +121,9 @@ class SortieSettings:
             raise ValueError("aim은 'camera' 또는 'truth'입니다.")
         if not isinstance(self.rescue, bool):
             raise ValueError('rescue는 True/False여야 합니다.')
+        if not (math.isfinite(self.follow_range) and self.follow_range > 0
+                and math.isfinite(self.follow_shift) and self.follow_shift > 0):
+            raise ValueError('follow_range·follow_shift는 양수여야 합니다.')
         if not math.isfinite(self.rescue_range) or self.rescue_range <= 6.0:
             raise ValueError('rescue_range는 6 m보다 커야 합니다 (사람 둘레 접근 경로 밖에서 넘긴다).')
 
@@ -192,6 +203,7 @@ class RescueSortie:
         if self.stage == SortieStage.TRANSIT:
             self.controller.step()
             self.person_camera.update(world.data)
+            self._follow_victim()
             if self.settings.rescue:
                 if self.controller.readings()['distance'] <= self.settings.rescue_range:
                     self._start_rescue()
@@ -217,6 +229,21 @@ class RescueSortie:
         self.robot.set_command(0, 0)
         advance_world(world)
         return True
+
+    def _follow_victim(self):
+        """익수자가 항해 목표에서 떠내려갔으면 목표를 지금 보이는 자리로 옮긴다 (SortieSettings.follow_range 설명)."""
+        settings = self.settings
+        if settings.aim == 'truth':
+            seen = self.world.data.xpos[self.human.body_id, :2]
+        elif self.person_camera is not None and self.person_camera.seen:
+            seen = np.asarray(self.person_camera.estimate(), dtype=float)[:2]
+        else:
+            return
+        boat = self.world.data.xipos[self.robot.body_id, :2]
+        if np.linalg.norm(seen - boat) > settings.follow_range:
+            return
+        if np.linalg.norm(seen - self.controller.target_xy) > settings.follow_shift:
+            self.controller.target_xy[:] = seen
 
     def _start_rescue(self):
         """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
