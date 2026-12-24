@@ -50,7 +50,11 @@ class WolmidoWeather:
     SKY_TEXTURE = f"{config.Names.WOLMIDO_PREFIX}_sky"
     RAIN_BOX = (30.0, 30.0, 12.0)   # 카메라 중심 둘레 빗줄기 영역 (x, y 너비, 높이) [m]
     DROP_LENGTH = .5                # 빗줄기 하나 길이 [m]
-    FOG_NEAR = 4.0                  # 카메라에서 안개가 시작되는 거리 [m]
+    FOG_NEAR = 4.0                  # 카메라에서 안개가 시작되는 가장 가까운 거리 [m]
+    # 보는 곳(카메라 lookat) 앞 이 거리부터 안개가 시작된다 [m]. 2026-12-22 가영: 안개를 카메라 기준으로 두니 월미도 기본
+    #   시점(보는 곳까지 72 m)에서 가시거리 45 m 안개가 사람을 99% 덮어 구조 장면이 안 보였다 → 보는 곳 기준으로 옮겨
+    #   화면 가운데(배·사람)는 옅게 (안개 약 25 %, 비 약 11 %), 그 뒤 방파제·하늘은 예전처럼 뿌옇게
+    FOG_LOOK_MARGIN = 4.0
     FOG_LAYERS = 50                 # 안개 막 수. 적으면 막이 수면과 만나는 줄이 보인다 (뒤에 완전히 덮는 막 하나 더)
     MIST_BOX = 50.0                 # 물안개가 흘러 다니는 카메라 둘레 영역 너비 [m]
     MIST_DRIFT = (.6, .25)          # 물안개가 흘러가는 속도 (x, y) [m/s]
@@ -150,14 +154,16 @@ class WolmidoWeather:
         return True
 
     def fog_layers(self, camera):
-        """카메라(MjvCamera: lookat·distance·azimuth·elevation) 앞 안개 막 [(거리 m, 진하기)]. 안개 없으면 []."""
+        """카메라(MjvCamera: lookat·distance·azimuth·elevation) 앞 안개 막 [(거리 m, 진하기)]. 안개 없으면 [].
+        안개는 보는 곳 FOG_LOOK_MARGIN 앞(가까우면 FOG_NEAR)에서 시작하고, 거기서 가시거리만큼 더 가면 95% 덮인다."""
         visibility = self.setting['visibility']
         if visibility is None:
             return []
-        # 안개 시작부터 가시거리의 1.5배까지 막을 고르게 세운다. 막 한 장이 간격(step) 만큼의 안개를 맡으면
-        #   거리 d까지 겹친 막이 1 - exp(-k (d - FOG_NEAR)) 만큼 덮는다. k는 가시거리에서 95%가 되게 3 / (V - near).
-        near, far = self.FOG_NEAR, 1.5 * visibility
-        k = 3. / (visibility - near)
+        # 안개 시작부터 (시작 + 가시거리의 1.5배)까지 막을 고르게 세운다. 막 한 장이 간격(step) 만큼의 안개를 맡으면
+        #   거리 d까지 겹친 막이 1 - exp(-k (d - near)) 만큼 덮는다. k는 시작 + 가시거리에서 95%가 되게 (짙기는 예전과 같다)
+        near = max(self.FOG_NEAR, float(camera.distance) - self.FOG_LOOK_MARGIN)
+        far = near + 1.5 * visibility - self.FOG_NEAR
+        k = 3. / (visibility - self.FOG_NEAR)
         distances = np.linspace(near, far, self.FOG_LAYERS)
         alpha = 1. - math.exp(-k * (distances[1] - distances[0]))
         return [(float(d), alpha) for d in distances] + [(far + 1., 1.)]
