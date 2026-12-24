@@ -388,6 +388,20 @@ def test_step_time_is_recorded_and_lower_is_better(result):
     assert old.step_ms is None
 
 
+def test_summary_splits_head_before_grab_and_ignores_a_force_spike(tmp_path):
+    n = 200
+    run = rd.RunResult(spec=rd.asdict(rd.RunSpec('x')), result='COMPLETE', grab_time=1., series={
+        'time': [i * .1 for i in range(n + 10)], 'head': [.1] * 5 + [-.2] * 5 + [.07] * n,
+        'force': [0.] * 10 + [100.] * (n - 1) + [3338.], 'held': [False] * 10 + [True] * n,
+        **{key: [0.] * (n + 10) for key in ('boat_speed', 'human_speed', 'tilt', 'progress')}})
+    loaded = rd.load_results(rd.save_results([run], str(tmp_path / 'old.json')))[0]   # 새 칸이 빈 예전 파일도 채워진다
+    assert loaded.min_head_before == -.2 and loaded.min_head == .07
+    assert loaded.max_force == 3338. and loaded.force_p99 == 100.
+    run.grab_time, run.series['held'] = None, [False] * (n + 10)   # 끝까지 못 잡음
+    rd._summarize(run)
+    assert run.min_head_before == -.2 and run.min_head is None and run.force_p99 is None
+
+
 def test_grip_spec_checks_values_and_describes_itself():
     with pytest.raises(ValueError):
         rd.RunSpec('x', grip_drop=-1.)
