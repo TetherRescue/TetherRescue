@@ -116,13 +116,15 @@ def main():
     _flush_and_exit(0)
 
 
-def open_session(setup, args):
+def open_session(setup, args, gps_mode='auto'):
     """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 wave_height_on).
+
+    gps_mode: 하나개 익수자 GPS (SortieSettings.gps_mode). GUI 는 클릭으로 찍으므로 'manual' 로 부른다.
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
     if setup.map == 'hanagae':
-        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range)
+        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode)
         session = HanagaeSession(setup, RescueSortie(
             waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
     else:

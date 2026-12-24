@@ -1,4 +1,6 @@
-"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 자동 표기 → 항해 → 사람이 배를 잡음 → 견인.
+"""하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 찍기 → 항해 → 사람이 배를 잡음 → 견인.
+
+GPS 는 set_gps(x, y) 로 넣는다. 안 넣으면 익수자 실제 좌표를 자동으로 쓰고(gps_mode='auto', 기본), 'manual' 이면 넣을 때까지 기다린다.
 
 2026-12-02 동경: 도착 뒤 월미도와 같은 구조 흐름을 잇는다. 견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지.
 견인 중에도 배 카메라로 암초를 돌아간다.
@@ -16,8 +18,8 @@ from sim.robot.obstacle import AvoidSettings
 from sim.robot.person_camera import PersonCamera, PersonCameraSettings
 from sim.robot.phase_manager import ApproachSettings, PhaseManager
 from sim.world.coast_map import (
-    FLAT_WIDTH, SHORE_X, VICTIM_RANGE, build_hanagae_world, sand_toe_z, sand_top_xz,
-    water_launch_pose, _set_boat_pose,
+    FLAT_WIDTH, SEA_BOUNDS, SHORE_X, VICTIM_RANGE, build_hanagae_world, sand_toe_z, sand_top_xz,
+    sand_waterline_x, water_launch_pose, _set_boat_pose,
 )
 from sim.world.shore_call import ShoreCall
 
@@ -101,6 +103,8 @@ class SortieSettings:
     #   몸 방향을 잡는다 (person_camera.BodyPrior.yaw_from_arms). 하나개 40·60·120·200 m 잔잔, 40·120·200 m 파도 0.2 m
     #   모두 COMPLETE. 구명환이 떨어진 곳 → 손: 잔잔 0.15~0.19 m, 파도 0.69~1.36 m (파도에 밀려 와서 잡음)
     aim: str = 'camera'
+    # 익수자 GPS: 'auto' = 안 찍었으면 익수자 실제 좌표를 쓴다, 'manual' = set_gps 로 찍을 때까지 물 위에서 기다린다
+    gps_mode: str = 'auto'
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
@@ -111,6 +115,8 @@ class SortieSettings:
             raise ValueError('victim_range는 유한한 양수여야 합니다.')
         if self.aim not in ('camera', 'truth'):
             raise ValueError("aim은 'camera' 또는 'truth'입니다.")
+        if self.gps_mode not in ('auto', 'manual'):
+            raise ValueError("gps_mode는 'auto' 또는 'manual'입니다.")
         if not isinstance(self.rescue, bool):
             raise ValueError('rescue는 True/False여야 합니다.')
         if not math.isfinite(self.rescue_range) or self.rescue_range <= 6.0:
@@ -118,7 +124,7 @@ class SortieSettings:
 
 
 class RescueSortie:
-    """전체 틀의 한 에피소드. GPS 입력은 생략하고 익수자 좌표를 자동으로 찍는다."""
+    """전체 틀의 한 에피소드. 익수자 GPS 는 set_gps 로 찍거나 자동으로 정한다 (SortieSettings.gps_mode)."""
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
         self.settings = SortieSettings() if settings is None else settings
@@ -151,6 +157,31 @@ class RescueSortie:
         if not self.settings.rescue:
             return self.stage == SortieStage.ARRIVED
         return self.stage in (SortieStage.COMPLETE, SortieStage.FAILED)
+
+    @property
+    def can_set_gps(self):
+        """GPS 를 찍을 수 있는 때인지 (항해를 시작하기 전)."""
+        return self.stage in (SortieStage.STOWED, SortieStage.LAUNCHING)
+
+    @property
+    def waiting_for_gps(self):
+        """배는 떠서 출발할 준비가 됐는데 GPS 를 아직 안 찍어 기다리는 중인지 (gps_mode='manual')."""
+        return (self.settings.gps_mode == 'manual' and self.gps_fix is None
+                and self.stage == SortieStage.LAUNCHING and self._launch_settled())
+
+    def set_gps(self, x, y):
+        """익수자 위치를 찍는다 (월드 좌표 [m], +x 해안·+y 북). 항해를 시작하기 전까지는 다시 찍을 수 있다.
+
+        배가 뜨기 전에 찍으면 저장해 두었다가 쓴다. 바다 밖 좌표는 ValueError, 출발한 뒤에는 RuntimeError."""
+        if not self.can_set_gps:
+            raise RuntimeError('이미 출발해서 GPS를 바꿀 수 없습니다.')
+        x, y = float(x), float(y)
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError('GPS 좌표는 유한한 숫자여야 합니다.')
+        west, _, south, north = SEA_BOUNDS
+        if not (west <= x < sand_waterline_x() and south <= y <= north):
+            raise ValueError(f'GPS 좌표 ({x:.1f}, {y:.1f})는 바다 밖입니다.')
+        self.gps_fix = np.array([x, y])
 
     def readings(self):
         boat = self.world.data.xpos[self.robot.body_id]
@@ -185,8 +216,8 @@ class RescueSortie:
             advance_world(world)
             if self._afloat_since is None:
                 self._afloat_since = float(world.data.time)
-            if world.data.time - self._afloat_since + 1e-12 >= self.settings.launch_hold:
-                self._mark_gps_and_transit()
+            if self._launch_settled() and not self.waiting_for_gps:
+                self._start_transit()
             return True
 
         if self.stage == SortieStage.TRANSIT:
@@ -274,16 +305,22 @@ class RescueSortie:
         self.stage = SortieStage.LAUNCHING
         self._afloat_since = float(self.world.data.time)
 
-    def _mark_gps_and_transit(self):
-        """GPS 수동 입력 생략: 현재 익수자 수평 좌표를 목표로 찍는다."""
-        victim = self.world.data.xpos[self.human.body_id, :2].copy()
-        self.gps_fix = victim
+    def _launch_settled(self):
+        """물에 뜬 뒤 launch_hold 가 지났는지."""
+        return (self._afloat_since is not None
+                and self.world.data.time - self._afloat_since + 1e-12 >= self.settings.launch_hold)
+
+    def _start_transit(self):
+        """찍은 GPS 로 항해를 시작한다. 안 찍었으면(auto) 지금 익수자 수평 좌표를 쓴다."""
+        if self.gps_fix is None:
+            self.gps_fix = self.world.data.xpos[self.human.body_id, :2].copy()
+        target = self.gps_fix.copy()   # 기록용 gps_fix 와 제어 목표를 따로 둔다
         boat = self.world.data.xpos[self.robot.body_id, :2]
-        heading = math.atan2(victim[1] - boat[1], victim[0] - boat[0])
+        heading = math.atan2(target[1] - boat[1], target[0] - boat[0])
         self.controller = PhaseManager(
-            self.world, self.robot, victim, target_heading=heading, settings=self.settings.approach,
+            self.world, self.robot, target, target_heading=heading, settings=self.settings.approach,
             avoid=self.settings.avoid)
         if self.person_camera is None:
             self.person_camera = PersonCamera(self.world, self.robot, settings=self.settings.person_camera,
-                                              initial_guess=victim)
+                                              initial_guess=target)
         self.stage = SortieStage.TRANSIT

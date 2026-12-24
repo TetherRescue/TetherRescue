@@ -287,3 +287,10 @@ def test_wave_scaling_keeps_steepness_above_base():
     assert big[0][0] / big[0][1] == pytest.approx(base[0][0] / base[0][1])
     small = scale_wave_components(base, .5)
     assert [c[1] for c in small] == pytest.approx([12., 5.])
+
+
+def test_gps_is_marked_automatically_unless_the_scene_is_opened_for_clicks():
+    """--viewer·--headless·결과 대시보드는 클릭할 화면이 없어 익수자 좌표를 자동으로 쓴다 (GUI 만 'manual')."""
+    setup = SceneSetup('hanagae', waves=False)
+    assert open_session(setup, _args()).sortie.settings.gps_mode == 'auto'
+    assert open_session(setup, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
