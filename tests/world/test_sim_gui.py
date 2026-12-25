@@ -416,6 +416,17 @@ def test_hanagae_boat_waits_until_the_victim_is_clicked():
         root.destroy()
 
 
+def test_gps_notice_tells_searching_and_not_found():
+    from types import SimpleNamespace
+    window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
+    window._gps_error, window.marking = '', False
+    text = lambda stage, failure=None: window._gps_text(SimpleNamespace(
+        gps_fix=(-40., 20.), can_set_gps=False, stage=SimpleNamespace(value=stage), failure=failure))
+    assert '둘러보는 중' in text('SEARCH')
+    assert '찾지 못했습니다' in text('FAILED', failure=object()) and '처음부터' in text('FAILED', failure=object())
+    assert '찾지 못했습니다' not in text('FAILED')   # 구조를 시작한 뒤의 실패는 다른 이유다
+
+
 def test_gui_opens_scenes_with_manual_gps(monkeypatch):
     tk = pytest.importorskip('tkinter')
     try:

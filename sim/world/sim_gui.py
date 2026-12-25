@@ -590,6 +590,10 @@ class SimWindow:
 
     def _gps_text(self, sortie):
         marked = '' if sortie.gps_fix is None else 'GPS ({:.0f}, {:.0f}) m 를 찍었습니다.'.format(*sortie.gps_fix)
+        if sortie.stage.value == 'SEARCH':
+            return f'{marked} 익수자가 안 보여 GPS 근처에서 둘러보는 중입니다.'
+        if sortie.failure is not None:
+            return f'{marked} 근처에서 익수자를 찾지 못했습니다. 다시 찍으려면 [처음부터]를 누르세요.'
         if not sortie.can_set_gps:
             return f'{marked} 다시 찍으려면 [처음부터]를 누르세요.'
         if self._gps_error:
