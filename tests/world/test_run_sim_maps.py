@@ -294,3 +294,21 @@ def test_gps_is_marked_automatically_unless_the_scene_is_opened_for_clicks():
     setup = SceneSetup('hanagae', waves=False)
     assert open_session(setup, _args()).sortie.settings.gps_mode == 'auto'
     assert open_session(setup, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
+
+
+def test_failed_search_is_named_on_the_status_text_monitor_and_dashboard():
+    """익수자를 못 찾고 끝나면 상태 글자·모니터·결과 대시보드에 단계 이름과 이유가 나온다."""
+    from sim.world.monitor import STAGE_TEXT
+    from sim.world.results_dashboard import _Scene
+    from sim.world.sortie import SortieStage
+    from sim.world.watchdog import Failure, FailureCode
+    session = open_session(SceneSetup('hanagae', waves=False), _args())
+    sortie = session.sortie
+    sortie.stage = SortieStage.SEARCH
+    assert 'searching' in session.lines() and STAGE_TEXT['SEARCH'] == '수색'
+    sortie.stage = SortieStage.FAILED
+    sortie.failure = Failure(FailureCode.STAGE_TIMEOUT, 'SEARCH', 50., '익수자를 찾지 못했습니다')
+    assert 'person not found' in session.lines()
+    scene = _Scene.__new__(_Scene)
+    scene.session = session
+    assert scene.outcome() == ('FAILED', 'STAGE_TIMEOUT: 익수자를 찾지 못했습니다')

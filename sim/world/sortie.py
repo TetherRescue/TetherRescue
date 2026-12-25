@@ -28,6 +28,7 @@ class SortieStage(str, Enum):
     STOWED = 'STOWED'          # 지상에 대기
     LAUNCHING = 'LAUNCHING'    # 사람이 배를 물에 띄움
     TRANSIT = 'TRANSIT'        # GPS 목표로 항해
+    SEARCH = 'SEARCH'       # GPS 에 다 왔는데 익수자를 못 찾아 둘러보는 중
     ARRIVED = 'ARRIVED'        # 익수자 근처 도착 (구조 장비가 없으면 여기서 끝)
     RESCUE = 'RESCUE'          # 잡기 구조 (HoldMission: 접근·후진 → 사람이 배를 잡음 → 견인)
     COMPLETE = 'COMPLETE'      # 얕은 물까지 견인 완료
@@ -79,6 +80,21 @@ def _long_range_approach():
     )
 
 
+# 항해 중 카메라가 익수자를 이만큼 연속으로 찾으면 GPS 대신 그쪽으로 간다 (초당 5장이면 0.6초) [시험값]
+SIGHTING_FRAMES = 3
+SIGHTING_ERROR = 20.0      # 위치 오차 σ 가 이 값 [m] 이하일 때만 그쪽으로 간다 (80 m 에서 한 장이면 약 20)
+RESCUE_ERROR = 2.0         # 위치 오차 σ 가 이 값 [m] 이하일 때만 구조를 시작한다 (12 m 에서 약 0.5)
+RESCUE_MIN_GAP = 6.0       # 구조를 시작하는 가장 가까운 거리 [m] (접근 경로 반지름 4.5 m + 여유)
+SEARCH_POINTS = 8          # 둘레 수색: 원을 나누는 자리 수
+SEARCH_REACHED = 12.0      # 이 거리 [m] 안에 오면 다음 자리로 (목표 가까이서 줄어드는 속도를 피한다)
+SEARCH_POINT_SECONDS = 30.0   # 한 자리에 이보다 오래 걸리면 건너뛴다 (자리가 돌섬 위일 때) [s]
+SEARCH_MARGIN = 10.0       # 바다 끝에서 이만큼 [m] 안쪽으로만 돈다
+# 둘레를 돌 때 카메라 회전 [도/s] = 한 바퀴 4 초. 익수자가 가까운 때가 짧으니 놓친 뒤 훑기(40, 한 바퀴 9 초)보다 빨리
+#   돌려 여러 번 본다 [시험값]. 시야 52 도, 초당 5 장이라 한 바퀴에 두세 장 찍힌다
+SEARCH_CIRCLE_RATE = 90.0
+SEARCH_LOOK = 40.0   # 둘러볼 때 카메라가 겨누는 수면까지 거리 [m] (내려다보는 각도만 정한다)
+
+
 @dataclass(frozen=True)
 class SortieSettings:
     launch_delay: float = 3.0       # 지상 대기 [s]
@@ -92,6 +108,14 @@ class SortieSettings:
     # 익수자 GPS 까지 이 거리 [m] 안에 들어오면 발사 구조로 넘긴다. 구조 접근은 사람 둘레 경로(반지름 4.5 m)
     #   밖에서 시작해야 해서, 항해 도착(5 m 안 정지)까지 기다리지 않는다
     rescue_range: float = 12.0
+    # GPS 근처까지 왔는데 익수자를 못 찾았을 때 (SEARCH) [시험값]: 먼저 GPS 자리에서 카메라를 두 바퀴(한 바퀴 9 초) 돌리고,
+    #   그래도 없으면 GPS 둘레를 이 반지름 [m] 으로 한 바퀴 돈다. 카메라가 한 장에서 찾을 확률 (2026-12-25
+    #   측정): 잔잔한 물 50 m 대 100 %, 60~70 m 대 57 %, 파도 1 m 30 m 대 48~61 %, 40~50 m 대 0~21 %, 60 m 밖 거의 0.
+    #   GPS 가 100 m 넘게 빗나가면 잔잔한 물 2번은 찾고 파도 1 m 5번은 못 찾았다 (61 m 까지는 8번 모두 찾음).
+    #   화면 없이 돌리면 카메라가 평평한 수면을 봐서 더 잘 찾는다: 파도 성능은 수면을 올리는 GUI 조건으로 잴 것
+    search_look_seconds: float = 18.0
+    search_radius: float = 60.0
+    search_timeout: float = 240.0   # 둘레를 다 돌거나 이 시간 [s] 을 넘기면 FAILED
     # 견인 중 암초 돌아가기. 사람이 줄 끝에서 안쪽으로 따라오므로 항해(1.6 m)보다 넓게 비켜 간다 [시험값]
     #   견인은 약 0.5 m/s 라 0.5 초에 25 cm 움직인다 → 초당 2번만 본다 (10번이면 계산 시간의 약 1/3 이 카메라)
     tow_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(clearance=4.0, scan_hz=2.0))
@@ -115,6 +139,9 @@ class SortieSettings:
             raise ValueError('victim_range는 유한한 양수여야 합니다.')
         if self.aim not in ('camera', 'truth'):
             raise ValueError("aim은 'camera' 또는 'truth'입니다.")
+        for name in ('search_look_seconds', 'search_radius', 'search_timeout'):
+            if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
+                raise ValueError(f'{name}은 유한한 양수여야 합니다.')
         if self.gps_mode not in ('auto', 'manual'):
             raise ValueError("gps_mode는 'auto' 또는 'manual'입니다.")
         if not isinstance(self.rescue, bool):
@@ -136,6 +163,13 @@ class RescueSortie:
         self.controller = None
         self.mission = None
         self.person_camera = None   # 항해 시작 때 켠다
+        self._transit_since = None   # 항해를 시작한 시각 [s]
+        self._search_since = self._look_since = None   # 첫 수색·이번 둘러보기를 시작한 시각 [s]
+        self._search_center = self._search_pan = None   # 수색 중심 (월드 xy), 카메라를 돌리는 방향 [rad]
+        self._search_route = self._search_leg_since = None   # 둘레 수색에서 남은 자리들, 지금 자리로 떠난 시각 [s]
+        self.failure = None   # 구조를 시작하기 전에 실패한 이유 (Failure). 구조 중 실패는 mission.failure
+        self._sighted = False   # 항해 목표를 찾은 익수자로 옮겼는지
+        self._sightings = self._seen_frames = 0   # 익수자를 연속으로 찾은 장 수, 지난번까지 찾은 장 수
         self.tow_goal = None   # 견인할 거리 [m] (구조 시작 때 정함)
         self.shore = next((part for part in self.world.parts if isinstance(part, ShoreCall)), None)
         if self.shore is None:
@@ -222,12 +256,20 @@ class RescueSortie:
 
         if self.stage == SortieStage.TRANSIT:
             self.controller.step()
-            self.person_camera.update(world.data)
+            self._sweep_until_seen()
+            self._follow_sighting(self.person_camera.update(world.data))
             if self.settings.rescue:
-                if self.controller.readings()['distance'] <= self.settings.rescue_range:
+                if self._person_in_range():
                     self._start_rescue()
+                elif (self.controller.readings()['distance'] <= self.settings.rescue_range
+                      and not self._recently_seen()):
+                    self._start_search()
             elif self.controller.arrived:
                 self.stage = SortieStage.ARRIVED
+            return True
+
+        if self.stage == SortieStage.SEARCH:
+            self._search_step()
             return True
 
         if self.stage == SortieStage.RESCUE:
@@ -249,6 +291,134 @@ class RescueSortie:
         advance_world(world)
         return True
 
+    def _start_search(self):
+        """목표 근처까지 왔는데 익수자가 안 보임: 그 자리에 멈추면서 카메라를 한쪽으로 계속 돌려 사방을 본다.
+
+        목표 = 찍은 GPS, 또는 멀리서 본 자리 (멀면 거리 오차가 커서 가 보면 없을 수 있다)."""
+        now = float(self.world.data.time)
+        if self._search_since is None:
+            self._search_since = now   # 제한 시간은 첫 수색부터 잰다 (본 자리를 헛걸음해도 끝없이 되풀이하지 않게)
+        self._look_since = now
+        self._search_center = self.controller.target_xy.copy()
+        self._search_route = None
+        self._forget_sighting()
+        self.stage = SortieStage.SEARCH
+
+    def _forget_sighting(self):
+        """지금까지의 추적을 버리고 카메라가 보던 쪽부터 다시 돌린다."""
+        from sim.robot.person_camera import PersonTracker
+        camera = self.person_camera
+        camera.tracker = PersonTracker(camera.settings)
+        self._search_pan = camera.gimbal.pan
+        self._sighted, self._sightings = False, 0
+
+    def _search_step(self):
+        """제자리에서 둘러보고, 없으면 둘레를 돈다. 찾으면 그쪽으로 다시 항해하고, 다 돌아도 없으면 실패로 끝낸다."""
+        camera, now = self.person_camera, float(self.world.data.time)
+        circled = now - self._look_since >= self.settings.search_look_seconds and not self._next_search_point()
+        self.controller.step()
+        if camera.seen and not self._recently_seen():
+            self._forget_sighting()   # 언뜻 보고 놓침: 그쪽만 훑지 말고 계속 돌린다
+        if not camera.seen:
+            rate = camera.settings.search_rate_deg if self._search_route is None else SEARCH_CIRCLE_RATE
+            self._search_pan += math.radians(rate) * float(self.world.model.opt.timestep)
+            mount = camera.gimbal.mount(self.world.data)[:2]
+            camera.initial_guess = mount + SEARCH_LOOK * np.array([math.cos(self._search_pan), math.sin(self._search_pan)])
+        self._follow_sighting(camera.update(self.world.data))
+        if self._sighted:
+            self.controller.reset()   # 멈춰 있던 시간을 '갇힘'으로 보고 후진하지 않게 접근을 새로 시작한다
+            self.stage = SortieStage.TRANSIT
+        elif circled or now - self._search_since >= self.settings.search_timeout:
+            from sim.world.watchdog import Failure, FailureCode
+            self.failure = Failure(FailureCode.STAGE_TIMEOUT, SortieStage.SEARCH.value, now,
+                                   f'GPS 근처에서 {now - self._search_since:.0f}초 동안 익수자를 찾지 못했습니다')
+            self.stage = SortieStage.FAILED
+
+    def _circle_route(self):
+        """수색 중심 둘레를 한 바퀴 도는 자리들 (월드 xy). 바다 밖으로 나가는 자리는 안쪽으로 당긴다. 뱃머리 쪽부터 돈다."""
+        rotation = self.world.data.xmat[self.robot.body_id].reshape(3, 3)
+        start = math.atan2(rotation[1, 0], rotation[0, 0])
+        angles = start + 2 * math.pi * np.arange(SEARCH_POINTS + 1) / SEARCH_POINTS   # 처음 자리로 돌아와 끝난다
+        points = self._search_center + self.settings.search_radius * np.column_stack([np.cos(angles), np.sin(angles)])
+        west, _, south, north = SEA_BOUNDS
+        low = west + SEARCH_MARGIN, south + SEARCH_MARGIN
+        high = float(self._launch_pos[0]), north - SEARCH_MARGIN   # 해안 쪽은 배를 띄운 자리까지만
+        return list(np.clip(points, low, high))
+
+    def _next_search_point(self):
+        """둘레 수색 목표를 필요하면 다음 자리로 옮긴다. 다 돌았으면 False."""
+        now = float(self.world.data.time)
+        if self._search_route is None:
+            self._search_route = self._circle_route()
+            self.controller.reset()   # 멈춰 둘러본 시간을 '갇힘'으로 보지 않게
+        elif (self.controller.readings()['distance'] > SEARCH_REACHED
+              and now - self._search_leg_since < SEARCH_POINT_SECONDS):
+            return True
+        if not self._search_route:
+            return False
+        self.controller.target_xy[:] = self._search_route.pop(0)
+        self._search_leg_since = now
+        return True
+
+    def _sweep_until_seen(self):
+        """익수자를 한 번도 못 찾은 동안 카메라가 볼 곳을 GPS 방향 좌우로 훑는다 (폭·빠르기는 카메라의 놓친 뒤 훑기와 같다).
+
+        GPS 쪽만 보면 시야(좌우 26도) 밖의 익수자를 끝까지 못 찾는다. 찾은 뒤에는 카메라가 스스로 따라간다."""
+        camera = self.person_camera
+        if camera.seen:
+            return
+        width = math.radians(camera.settings.search_half_width_deg)
+        rate = math.radians(camera.settings.search_rate_deg)
+        angle = width * math.sin(rate / width * (self.world.data.time - self._transit_since))
+        boat = self.world.data.xpos[self.robot.body_id, :2]
+        east, north = self.gps_fix - boat
+        camera.initial_guess = boat + (east * math.cos(angle) - north * math.sin(angle),
+                                       east * math.sin(angle) + north * math.cos(angle))
+
+    def _recently_seen(self):
+        """카메라가 익수자를 방금(놓침 판정 시간 안에) 봤는지."""
+        camera = self.person_camera
+        return camera.seen and (float(self.world.data.time) - camera.tracker.last_seen
+                                <= camera.settings.search_after_seconds)
+
+    def _sighting_error(self):
+        """추적한 익수자 위치의 오차 σ [m]. 거리 오차는 거리 제곱에 비례한다 (12 m 에서 약 0.5, 80 m 20, 165 m 84)."""
+        return math.sqrt(float(np.linalg.eigvalsh(self.person_camera.tracker.covariance[:2, :2])[-1]))
+
+    def _follow_sighting(self, rendered):
+        """항해 중 카메라가 익수자를 SIGHTING_FRAMES 장 연속으로 찾으면 항해 목표를 그 자리로 옮긴다.
+
+        찍은 gps_fix 는 기록으로 남긴다. 놓치면 마지막으로 본 자리로 계속 간다. rendered: 이번 스텝에 새 장을 그렸는지."""
+        if not rendered:
+            return
+        camera = self.person_camera
+        found = camera.seen_frames > self._seen_frames   # 화면에 있어도 거리를 못 재면 세지 않는다
+        self._seen_frames = camera.seen_frames
+        self._sightings = self._sightings + 1 if found else 0
+        if self._sightings >= SIGHTING_FRAMES and self._sighting_error() <= SIGHTING_ERROR:
+            self.controller.target_xy[:] = camera.estimate()
+            self._sighted = True
+
+    def _person_in_range(self):
+        """구조를 시작할 수 있게 익수자 앞(rescue_range 안)에 왔는지.
+
+        찍은 GPS 만 보면 익수자 너머를 찍었을 때 사람 바로 옆에서야 넘어가 접근 경로(반지름 4.5 m)를 못 만들고 멈춘다.
+        카메라로 볼 때는 방금 봤고 위치가 정확할 때만 믿는다: 2026-12-25 측정에서 165 m 밖의 사람을 한 장 보고
+        0.3 m 앞으로 재거나, 멀리서 잘못 잰 자리에 도착해 82 m 떨어진 채 구조를 시작했다."""
+        if self.settings.aim == 'truth':
+            person = self.world.data.xpos[self.human.body_id, :2]
+        elif self._recently_seen() and self._sighting_error() <= RESCUE_ERROR:
+            person = self.person_camera.estimate()
+        else:
+            return False
+        offset = self.world.data.xpos[self.robot.body_id, :2] - person
+        gap = float(np.linalg.norm(offset))
+        if gap < RESCUE_MIN_GAP:   # 늦게 찾아 이미 너무 가까움: 접근 경로를 만들 만큼 물러난 뒤 시작한다
+            away = offset / gap if gap > .1 else np.array([1., 0.])
+            self.controller.target_xy[:] = person + self.settings.rescue_range * away
+            return False
+        return gap <= self.settings.rescue_range
+
     def _start_rescue(self):
         """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
 
@@ -266,6 +436,9 @@ class RescueSortie:
         watchdog = WatchdogSettings(attach_timeout=40., tow_timeout=600., mission_timeout=900.)
         tow = RescueMissionSettings(tow_distance=self.tow_goal, tow_speed=TOW_SPEED)
         camera = self.person_camera if self.settings.aim == 'camera' else None
+        if camera is not None and camera.seen:
+            # HoldMission 이 카메라 추적을 초기화한다. 찾은 위치를 넘기지 않으면 빗나간 GPS 를 다시 목표로 삼는다
+            camera.initial_guess = camera.estimate()
         self.mission = HoldMission(
             self.world, self.robot, grasp, tow_heading=0., settings=tow, watchdog_settings=watchdog,
             tow_avoid=self.settings.tow_avoid, person_camera=camera)
@@ -323,4 +496,5 @@ class RescueSortie:
         if self.person_camera is None:
             self.person_camera = PersonCamera(self.world, self.robot, settings=self.settings.person_camera,
                                               initial_guess=target)
+        self._transit_since = float(self.world.data.time)
         self.stage = SortieStage.TRANSIT

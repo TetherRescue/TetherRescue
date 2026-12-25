@@ -127,6 +127,195 @@ def test_bad_gps_is_rejected_and_keeps_previous_mark():
     sortie.close()
 
 
+@pytest.mark.parametrize('aim', ['camera', 'truth'])
+def test_gps_beyond_the_victim_starts_rescue_before_passing_them(aim):
+    """익수자보다 10 m 먼 바다를 찍어도 사람 둘레 접근 경로(4.5 m) 밖에서 구조로 넘어간다 (예전엔 ValueError)."""
+    sortie = RescueSortie(settings=SortieSettings(launch_hold=.05, victim_range=30., gps_mode='manual', aim=aim),
+                          skip_intro=True)
+    try:
+        victim = sortie.world.data.xpos[sortie.human.body_id, :2].copy()
+        sortie.set_gps(victim[0] - 10., victim[1])
+        while sortie.stage != SortieStage.RESCUE:
+            sortie.step()
+            assert sortie.world.data.time < 30.
+        gap = np.linalg.norm(sortie.world.data.xpos[sortie.robot.body_id, :2] - sortie.readings()['victim_xy'])
+        assert 10. < gap <= sortie.settings.rescue_range + 2.   # 카메라 추정 오차만큼 여유 (2026-12-25 측정 13.1 m)
+        # 구조 목표는 찍은 GPS 가 아니라 찾은 익수자
+        assert np.linalg.norm(sortie.mission.approach.target_point() - sortie.readings()['victim_xy']) < 2.
+    finally:   # 실패해도 닫는다: 남은 렌더러가 다음 테스트 그림을 망친다
+        sortie.close()
+
+
+@pytest.mark.parametrize('victim_range, side', [(60., 20.), (60., 40.), (200., 40.)])   # (60, 40) 은 시야 밖: 훑어야 보인다
+def test_boat_turns_to_the_victim_seen_on_the_way_when_gps_is_off_to_the_side(victim_range, side):
+    """GPS 가 옆으로 빗나가도 가는 길에 카메라가 익수자를 찾으면 그쪽으로 간다. 찍은 gps_fix 는 그대로 남는다."""
+    sortie = RescueSortie(settings=SortieSettings(launch_hold=.05, victim_range=victim_range, gps_mode='manual'),
+                          skip_intro=True)
+    try:
+        data = sortie.world.data
+        victim = data.xpos[sortie.human.body_id, :2].copy()
+        marked = victim + (0., side)
+        sortie.set_gps(*marked)
+        while sortie.controller is None or np.allclose(sortie.controller.target_xy, marked):
+            sortie.step()
+            assert sortie.stage != SortieStage.RESCUE and data.time < 60.
+        assert np.linalg.norm(data.xpos[sortie.robot.body_id, :2] - victim) > 30.   # 멀리서부터 방향을 바꾼다
+        _run(sortie, 2.)   # 멀리서 잰 거리 오차가 줄 때까지
+        assert np.linalg.norm(sortie.controller.target_xy - victim) < side / 4
+        np.testing.assert_allclose(sortie.gps_fix, marked)
+    finally:   # 실패해도 닫는다: 남은 렌더러가 다음 테스트 그림을 망친다
+        sortie.close()
+
+
+def _sail_to(gps, victim_range, until, **settings):
+    """gps 를 찍고 until 단계가 될 때까지 돌린다. (시나리오, 지나온 단계들)"""
+    sortie = RescueSortie(settings=SortieSettings(launch_hold=.05, victim_range=victim_range, gps_mode='manual',
+                                                  **settings), skip_intro=True)
+    sortie.set_gps(*gps)
+    stages = [sortie.stage]
+    try:
+        while stages[-1] != until:
+            sortie.step()
+            if sortie.stage != stages[-1]:
+                stages.append(sortie.stage)
+            assert sortie.world.data.time < 200.
+            assert sortie.stage not in {SortieStage.COMPLETE, SortieStage.FAILED} - {until}, sortie.failure
+    except BaseException:
+        sortie.close()   # 실패해도 닫는다: 남은 렌더러가 다음 테스트 그림을 망친다
+        raise
+    return sortie, stages
+
+
+def test_search_at_the_gps_finds_the_victim_behind_the_boat():
+    """가는 길에 훑어도 안 보이는 옆 뒤쪽 익수자를 GPS 근처에서 한 바퀴 둘러 찾고, 그쪽으로 가서 구조를 시작한다."""
+    sortie, stages = _sail_to((-15., 50.), 50., SortieStage.RESCUE)   # 익수자 (-50, 0): 출발 때 82도 옆
+    try:
+        assert stages == [SortieStage.LAUNCHING, SortieStage.TRANSIT, SortieStage.SEARCH, SortieStage.TRANSIT,
+                          SortieStage.RESCUE]
+        gap = np.linalg.norm(sortie.world.data.xpos[sortie.robot.body_id, :2] - sortie.readings()['victim_xy'])
+        assert 10. < gap <= sortie.settings.rescue_range + 2.
+        assert sortie.failure is None
+    finally:
+        sortie.close()
+
+
+def test_search_gives_up_with_a_reason_when_nobody_is_near_the_gps():
+    """GPS 근처 카메라 거리 안에 익수자가 없으면 구조를 시작하지 않고 이유를 남기며 끝난다."""
+    sortie, stages = _sail_to((-40., 20.), 200., SortieStage.FAILED, search_timeout=10.)
+    try:
+        assert stages[-2:] == [SortieStage.SEARCH, SortieStage.FAILED]
+        assert sortie.done and sortie.mission is None
+        assert sortie.failure.stage == 'SEARCH' and '찾지 못했습니다' in sortie.failure.message
+        sortie.step()   # 실패 뒤에도 물리는 계속 흐른다
+        assert sortie.stage == SortieStage.FAILED
+    finally:
+        sortie.close()
+
+
+@pytest.mark.parametrize('name', ['search_look_seconds', 'search_radius', 'search_timeout'])
+@pytest.mark.parametrize('value', [0., -1., np.inf])
+def test_search_settings_must_be_positive_and_finite(name, value):
+    with pytest.raises(ValueError):
+        SortieSettings(**{name: value})
+
+
+def test_rescue_starts_only_from_a_fresh_accurate_sighting_in_range():
+    from types import SimpleNamespace
+    sortie = _afloat_sortie(gps_mode='manual')
+    try:
+        boat = sortie.world.data.xpos[sortie.robot.body_id, :2].copy()
+        now, person = float(sortie.world.data.time), boat - (10., 0.)
+        sortie.controller = SimpleNamespace(target_xy=boat - (50., 0.), camera=None)
+
+        def sight(offset, sigma, ago=0.):
+            person[:] = boat - (offset, 0.)
+            sortie.person_camera = SimpleNamespace(
+                seen=True, estimate=lambda: person, settings=sortie.settings.person_camera, close=lambda: None,
+                tracker=SimpleNamespace(last_seen=now - ago, covariance=np.eye(4) * sigma ** 2))
+            return sortie._person_in_range()
+
+        assert sight(10., .5)
+        assert not sight(10., .5, ago=3.)   # 놓친 지 오래됨
+        assert not sight(10., 84.)          # 165 m 밖을 한 장 본 것 같은 흐릿한 위치
+        assert not sight(20., .5)           # 아직 멀다
+        np.testing.assert_allclose(sortie.controller.target_xy, boat - (50., 0.))
+        assert not sight(3., .5)            # 너무 가까우면 사람에게서 12 m 자리로 물러난다
+        np.testing.assert_allclose(sortie.controller.target_xy, boat + (9., 0.))
+    finally:
+        sortie.close()
+
+
+def test_circling_the_gps_finds_a_victim_too_far_to_see_from_it():
+    """GPS 자리에서는 카메라 거리(80 m) 밖인 익수자를, 둘레를 돌다가 찾는다."""
+    sortie, stages = _sail_to((-40., 50.), 140., SortieStage.RESCUE, search_look_seconds=2.)   # 익수자까지 112 m
+    try:
+        assert SortieStage.SEARCH in stages and sortie._search_route is not None   # 둘레를 돌기 시작한 뒤에 찾았다
+        assert sortie.failure is None
+    finally:
+        sortie.close()
+
+
+def test_circle_stays_in_the_sea_and_skips_points_it_cannot_reach():
+    from types import SimpleNamespace
+    from sim.world.coast_map import SEA_BOUNDS
+    from sim.world.sortie import SEARCH_POINT_SECONDS, SEARCH_POINTS
+    sortie = _afloat_sortie(gps_mode='manual')
+    try:
+        for gps in ((-20., 75.), (-250., -75.), (-110., 0.)):
+            sortie._search_center = np.array(gps)
+            route = np.array(sortie._circle_route())
+            west, _, south, north = SEA_BOUNDS
+            assert len(route) == SEARCH_POINTS + 1
+            assert (route[:, 0] > west).all() and (route[:, 0] < SHORE_X - 3.).all()
+            assert (route[:, 1] > south).all() and (route[:, 1] < north).all()
+        np.testing.assert_allclose(np.linalg.norm(route - sortie._search_center, axis=1), sortie.settings.search_radius)   # 넓은 바다에서는 원 그대로
+        # 못 가는 자리는 제한 시간 뒤 건너뛰고, 다 돌면 끝난다
+        distance = [100.]
+        sortie.controller = SimpleNamespace(target_xy=np.zeros(2), reset=lambda: None, camera=None,
+                                            readings=lambda: dict(distance=distance[0]))
+        assert sortie._next_search_point()
+        np.testing.assert_allclose(sortie.controller.target_xy, route[0])
+        assert sortie._next_search_point()
+        np.testing.assert_allclose(sortie.controller.target_xy, route[0])   # 아직 가는 중
+        sortie.world.data.time += SEARCH_POINT_SECONDS
+        assert sortie._next_search_point()
+        np.testing.assert_allclose(sortie.controller.target_xy, route[1])
+        distance[0] = 1.
+        assert [sortie._next_search_point() for _ in range(SEARCH_POINTS)] == [True] * (SEARCH_POINTS - 1) + [False]
+    finally:
+        sortie.close()
+
+
+def test_target_moves_only_after_consecutive_sightings_and_stays_when_lost():
+    from types import SimpleNamespace
+    from sim.world.sortie import SIGHTING_FRAMES
+    sortie = RescueSortie.__new__(RescueSortie)
+    sortie._sightings = sortie._seen_frames = 0
+    error = [1.]
+    sortie._sighting_error = lambda: error[0]
+    sortie.controller = SimpleNamespace(target_xy=np.array([-60., 20.]))
+    spot = np.array([-60., 0.])
+    sortie.person_camera = camera = SimpleNamespace(seen_frames=0, estimate=lambda: spot)
+
+    def frame(seen):
+        camera.seen_frames += seen
+        sortie._follow_sighting(True)
+        sortie._follow_sighting(False)   # 새 장이 없는 스텝은 세지도 끊지도 않는다
+
+    for seen in [1] * (SIGHTING_FRAMES - 1) + [0] + [1] * (SIGHTING_FRAMES - 1):   # 중간에 끊김
+        frame(seen)
+    np.testing.assert_allclose(sortie.controller.target_xy, (-60., 20.))
+    error[0] = 80.   # 연속으로 봐도 위치가 흐릿하면 가지 않는다
+    frame(1)
+    np.testing.assert_allclose(sortie.controller.target_xy, (-60., 20.))
+    error[0] = 1.
+    frame(1)
+    np.testing.assert_allclose(sortie.controller.target_xy, (-60., 0.))
+    spot[:] = -90., 5.   # 못 본 동안의 추정은 따라가지 않는다
+    frame(0)
+    np.testing.assert_allclose(sortie.controller.target_xy, (-60., 0.))
+
+
 def test_gps_mode_must_be_known():
     with pytest.raises(ValueError):
         SortieSettings(gps_mode='click')

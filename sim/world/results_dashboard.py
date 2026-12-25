@@ -333,6 +333,8 @@ class _Scene:
             return 'COMPLETE', ''
         if mission is not None and mission.failed:
             return 'FAILED', f'{mission.failure.code.value}: {mission.failure.message}'
+        if sortie is not None and sortie.failure is not None:
+            return 'FAILED', f'{sortie.failure.code.value}: {sortie.failure.message}'
         if sortie is not None and sortie.stage.value == 'FAILED':
             return 'FAILED', f"출항·항해 중 실패 ({sortie.readings().get('stage')})"
         phase = mission.stage.value if mission is not None else (sortie.stage.value if sortie else '-')

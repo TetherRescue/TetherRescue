@@ -202,7 +202,7 @@ class HanagaeSession:
                     f"Time   {state['time']:.1f} s\n"
                     f"Boat   with the passerby")
         stage = {'STOWED': 'on the beach', 'LAUNCHING': 'entering water',
-                 'TRANSIT': 'heading out', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
+                 'TRANSIT': 'heading out', 'SEARCH': 'searching', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
                  'COMPLETE': 'COMPLETE', 'FAILED': 'FAILED'}.get(state['stage'], state['stage'])
         boat = state['boat_xy'][0]
         place = f'{-boat:.0f} m offshore' if boat < SHORE_X else f'{boat - SHORE_X:.0f} m inland'
@@ -210,6 +210,8 @@ class HanagaeSession:
             return (f"Stage  {stage} / {state['rescue_phase']}\nTime   {state['time']:.1f} s\nBoat   {place}\n"
                     f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
         goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
+        if self.sortie.failure is not None:   # 구조를 시작하기 전에 실패: 지금은 익수자를 못 찾은 경우뿐
+            goal = 'person not found near GPS'
         return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
 
     def _draw_gps(self, scene):
