@@ -416,6 +416,28 @@ def test_hanagae_boat_waits_until_the_victim_is_clicked():
         root.destroy()
 
 
+def test_gps_button_is_shown_only_on_hanagae():
+    from types import SimpleNamespace
+    tk = pytest.importorskip('tkinter')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    try:
+        window = sim_gui.SimWindow(root, {'setup': run_sim.SceneSetup('wolmido'), 'quit': False})
+        hanagae = SimpleNamespace(sortie=SimpleNamespace(
+            can_set_gps=True, gps_fix=None, failure=None, stage=SimpleNamespace(value='LAUNCHING')))
+        bar = window.gps_button.master
+        for session, shown in ((SimpleNamespace(), False), (hanagae, True), (SimpleNamespace(), False), (hanagae, True)):
+            window.session = session   # 맵을 바꿔도 같은 창을 쓴다
+            window._refresh_gps()
+            assert (window.gps_button in bar.pack_slaves()) is shown
+        order = bar.pack_slaves()
+        assert order.index(window.gps_button) == order.index(window.follow_button) - 1   # 원래 자리로 돌아온다
+    finally:
+        root.destroy()
+
+
 def test_gps_notice_tells_searching_and_not_found():
     from types import SimpleNamespace
     window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
