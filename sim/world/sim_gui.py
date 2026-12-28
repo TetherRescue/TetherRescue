@@ -612,9 +612,10 @@ class SimWindow:
             return '아직 신고가 없습니다. 지나가던 사람이 익수자를 발견하면 신고가 들어옵니다.'
         text, stage = f'신고: 신고자 자리에서 {sortie.report.text()}.', sortie.stage.value
         if sortie.failure is not None:
-            return f'{text} 근처에서 익수자를 찾지 못했습니다. [처음부터]를 누르면 신고를 새로 받습니다.'
+            return f'{text} 익수자를 찾지 못했습니다. [처음부터]를 누르면 신고를 새로 받습니다.'
         if stage == 'SEARCH':
-            return f'{text} 익수자가 안 보여 신고 위치 근처에서 둘러보는 중입니다.'
+            return (f'{text} 그 자리에 익수자가 안 보여 같은 방향으로 더 나아가며 찾는 중입니다.' if sortie.along_report
+                    else f'{text} 익수자가 안 보여 근처를 둘러보는 중입니다.')
         return f'{text} 그쪽으로 가면서 카메라로 익수자를 찾습니다.' if stage == 'TRANSIT' else text
 
     # ── 장면 하나 돌리기 ────────────────────────────────────
