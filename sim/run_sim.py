@@ -116,13 +116,15 @@ def main():
     _flush_and_exit(0)
 
 
-def open_session(setup, args):
+def open_session(setup, args, gps_mode='auto'):
     """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 wave_height_on).
+
+    gps_mode: 하나개 익수자 GPS (SortieSettings.gps_mode). GUI 는 클릭으로 찍으므로 'manual' 로 부른다.
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
     if setup.map == 'hanagae':
-        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range)
+        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode)
         session = HanagaeSession(setup, RescueSortie(
             waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
     else:
@@ -200,7 +202,7 @@ class HanagaeSession:
                     f"Time   {state['time']:.1f} s\n"
                     f"Boat   with the passerby")
         stage = {'STOWED': 'on the beach', 'LAUNCHING': 'entering water',
-                 'TRANSIT': 'heading out', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
+                 'TRANSIT': 'heading out', 'SEARCH': 'searching', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
                  'COMPLETE': 'COMPLETE', 'FAILED': 'FAILED'}.get(state['stage'], state['stage'])
         boat = state['boat_xy'][0]
         place = f'{-boat:.0f} m offshore' if boat < SHORE_X else f'{boat - SHORE_X:.0f} m inland'
@@ -208,6 +210,8 @@ class HanagaeSession:
             return (f"Stage  {stage} / {state['rescue_phase']}\nTime   {state['time']:.1f} s\nBoat   {place}\n"
                     f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
         goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
+        if self.sortie.failure is not None:   # 구조를 시작하기 전에 실패: 지금은 익수자를 못 찾은 경우뿐
+            goal = 'person not found near GPS'
         return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
 
     def _draw_gps(self, scene):

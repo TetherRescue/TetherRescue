@@ -35,7 +35,7 @@ LEVEL_COLOR = {NORMAL: '#3fb27f', WATCH: '#d9a441', DANGER: '#e5484d'}
 LEVEL_ORDER = {DANGER: 0, WATCH: 1, NORMAL: 2}
 JUDGE_SOURCE = '판정 입력: 시뮬 정답 관절점'
 
-STAGE_TEXT = {'STOWED': '신고·출동 준비', 'LAUNCHING': '입수', 'TRANSIT': '항해', 'ARRIVED': '도착',
+STAGE_TEXT = {'STOWED': '신고·출동 준비', 'LAUNCHING': '입수', 'TRANSIT': '항해', 'SEARCH': '수색', 'ARRIVED': '도착',
               'RESCUE': '구조', 'COMPLETE': '구조 완료', 'FAILED': '구조 실패'}
 
 
