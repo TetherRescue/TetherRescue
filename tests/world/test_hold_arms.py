@@ -201,7 +201,7 @@ def _grab_and_tow(after_grab, seconds=6.):
 
 def test_prone_faces_slot_axis_after_grab():
     """2026-12-21 채연: prone 은 잡은 뒤 배 앞 방향(홈 축)을 본다. 손잡이 쪽을 보면 비스듬한 채 남아
-    파도에 몸통이 홈 다리 모서리에 끼고 잡기 힘이 튄다 (파도 0.5 m 959 N, 12/21 월미도 파도 5157 N)."""
+    파도에 몸통이 홈 다리 모서리에 부딪히거나 끼어 잡기 힘이 튄다 (파도 0.5 m 959 N, 12/21 월미도 파도 5157 N)."""
     import math
 
     mission, struggle = _grab_and_tow('prone', seconds=1.)
