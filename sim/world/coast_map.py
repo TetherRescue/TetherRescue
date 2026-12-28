@@ -60,14 +60,18 @@ class CoastalMap:
         파도가 있을 때 수면은 Water(wave_visual=True, sea_bounds=SEA_BOUNDS) 가 한 겹으로 그린다
         (배 주변 파도 패치 + 둘레 평평한 바다를 메시 하나로). 맵 판까지 겹치면 "물 위에 물"처럼 보였다.
         surface_height(x, y, t): 헤엄치는 사람이 따라 뜨는 수면 높이. 생략하면 잔잔한 SURFACE_Z.
-        route: (출항 지점 xy, 익수자 xy). 주면 그 항로를 가로지르며 헤엄치는 사람을 둔다 (화면 전용, bathers._lap).
+        route: (출항 지점 xy, 익수자 xy). 주면 그 항로를 가로지르며 헤엄치는 사람을 두고 (화면 전용, bathers._lap),
+        물놀이 사람 일부를 항로 위로 옮긴다 (bathers.bathers_on_route). 익수자 바로 옆 작은 바위는 뺀다.
         """
         if scene != 'hanagae':
             raise ValueError('지원하는 장면은 hanagae뿐입니다.')
         self.scene = scene
         self.wave_amplitude = float(wave_amplitude)
-        from sim.world.bathers import Bathers, route_swimmer_layout
-        self.bathers = Bathers(surface_height=surface_height)
+        from sim.world.bathers import LAYOUT, Bathers, bathers_on_route, route_swimmer_layout
+        self.rocks = route_rocks(None if route is None else route[1])
+        people = LAYOUT if route is None else bathers_on_route(
+            *route, rocks=[(*REEF_CENTER, REEF_LENGTH / 2), *((x, y, ROUTE_ROCK_RADIUS) for x, y, _ in self.rocks)])
+        self.bathers = Bathers(people, surface_height=surface_height)
         layout = () if route is None else route_swimmer_layout(*route)
         self.route_swimmers = Bathers(layout, surface_height=surface_height, prefix='hanagae_route_swimmer')
 
@@ -135,6 +139,7 @@ class CoastalMap:
         self.bathers.build(spec)
         self.route_swimmers.build(spec)
         _add_reef(spec, surface)
+        _add_route_rocks(spec, surface, self.rocks)
 
     def bind(self, model):
         self.bathers.bind(model)
@@ -199,6 +204,39 @@ def _add_reef(spec, surface):
             name=f'hanagae_reef_{index}', type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
             pos=center, size=size, quat=quat, rgba=rgba, **solid,
         )
+
+
+# 항로의 작은 바위들 (2026-12-28 동경): (x, y, 돌리는 각 rad). 배가 여러 번 비켜 가도록 항로 좌우에 번갈아 둔다.
+#   돌섬처럼 부딪히는 바위지만, 파도가 바위에 부딪혀 바뀌는 것(swe_rock)은 돌섬만 계산한다
+ROUTE_ROCKS = ((-36.0, -2.5, .3), (-56.0, 2.5, 1.9), (-80.0, -2.0, 4.0), (-138.0, 2.5, 2.8), (-165.0, -2.5, 5.2))
+ROUTE_ROCK_PARTS = (   # (dx, dy, z, rx, ry, rz, 기울기, 색). z는 수면 기준
+    (0.0, 0.0, .1, 1.3, 1.0, 1.15, .3, (.44, .41, .37, 1)),
+    (-.9, .6, -.25, .9, .7, .75, -.45, (.37, .35, .32, 1)),
+    (.8, -.55, -.15, .85, .75, .7, .5, (.52, .48, .43, 1)),
+)
+ROUTE_ROCK_RADIUS = 1.9       # 바위 하나의 수평 반지름 [m] (배치 여유 계산용)
+ROUTE_ROCK_CLEAR = 9.0        # 익수자에서 이보다 [m] 가까운 작은 바위는 두지 않는다 (구조 접근 경로 반지름 4.5 m)
+
+
+def route_rocks(victim_xy=None):
+    """이 익수자 위치에서 두는 작은 바위들."""
+    if victim_xy is None:
+        return ROUTE_ROCKS
+    return tuple(rock for rock in ROUTE_ROCKS
+                 if math.hypot(rock[0] - victim_xy[0], rock[1] - victim_xy[1]) >= ROUTE_ROCK_CLEAR)
+
+
+def _add_route_rocks(spec, surface, rocks):
+    contacts = config.Contacts
+    for index, (x, y, yaw) in enumerate(rocks):
+        c, s = math.cos(yaw), math.sin(yaw)
+        for part, (dx, dy, z, rx, ry, rz, tilt, rgba) in enumerate(ROUTE_ROCK_PARTS):
+            spec.worldbody.add_geom(
+                name=f'hanagae_rock_{index}_{part}', type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
+                pos=(x + c * dx - s * dy, y + s * dx + c * dy, surface + z), size=(rx, ry, rz),
+                quat=_quat_mul(_axis_quat((0, 0, 1), yaw), _axis_quat(REEF_TILT_AXIS, tilt)), rgba=rgba,
+                group=config.Groups.PHYSICS, contype=contacts.ENV, conaffinity=contacts.ENV_AFFINITY,
+                solref=[.006, 1], solimp=[.95, .99, .001, .5, 2], priority=1)
 
 
 def _axis_quat(axis, angle):

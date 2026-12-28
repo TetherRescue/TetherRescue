@@ -161,3 +161,14 @@ def test_tow_forgets_a_stale_track_and_keeps_the_handle_as_home():
     assert np.allclose(d.camera.initial_guess, (12., 0.))
     d.mission.stage.value = 'GRAB'                    # 손이 풀리면 마지막 손잡이 자리에서 다시 찾는다
     assert np.allclose(d.home(), (12., 0.))
+
+
+def test_people_far_from_gps_are_ignored_until_the_gps_spot_was_searched():
+    from types import SimpleNamespace as N
+    d = Approach()
+    d.sortie = N(mission=None, person_camera=d.mission.person_camera, gps_fix=np.array([100., 0.]), _search_since=None,
+                 _search_center=np.array([100., 0.]), stage=N(value='TRANSIT'), settings=N(search_radius=60.))
+    swimmer, victim = solid((75., 0.), 'DANGER'), solid((98., 0.))
+    assert d._pick([swimmer], 'SAIL') is None and d._pick([swimmer, victim], 'SAIL') is victim
+    d.sortie._search_since, d.sortie.stage.value = 30., 'SEARCH'      # GPS 자리에 없었다 → 넓게 찾는다
+    assert d._pick([swimmer], 'SAIL') is swimmer

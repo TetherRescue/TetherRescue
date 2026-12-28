@@ -326,8 +326,9 @@ class Collector:
             keep += 1
         scn.ngeom = keep
 
-    def shoot(self, eye, look, fovy):
-        """(RGB, 사람 번호 영상 (H, W) 0 = 없음, 깊이 [m], 회전, 초점)."""
+    def shoot(self, eye, look, fovy, rotation=None):
+        """(RGB, 사람 번호 영상 (H, W) 0 = 없음, 깊이 [m], 회전, 초점). 구분 영상은 self.segment 에 남긴다.
+        rotation: 배에 붙은 카메라처럼 기울어진 화면이면 회전 행렬 (3, 3) (열 = 오른쪽·위·뒤). 없으면 화면은 수평."""
         import mujoco
 
         from sim.robot.camera_render import render_segment_depth
@@ -351,6 +352,9 @@ class Collector:
         clip.znear = NEAR_CLIP / float(self.model.stat.extent)
         try:
             r.update_scene(self.data, camera=cam, scene_option=self.option)
+            if rotation is not None:
+                for eye_camera in r.scene.camera:
+                    eye_camera.forward[:], eye_camera.up[:] = -rotation[:, 2], rotation[:, 1]
             first = r.scene.ngeom
             self._copy_geoms(self.screen.user_scn, r.scene)
             # 장식(물보라·거품 등)은 사람이 아니다. 일부는 segid 를 초기화하지 않고 만들어 쓰레기 값이 들어오고,
@@ -363,6 +367,7 @@ class Collector:
         finally:
             visual.fovy, clip.znear = saved
         image[(image == 0).all(axis=-1)] = self.run_sim.BowCameraInset.SKY
+        self.segment = segment
         ids, kinds = segment[..., 0], segment[..., 1]
         who = np.zeros(ids.shape, np.int32)
         geom = (kinds == int(mujoco.mjtObj.mjOBJ_GEOM)) & (ids >= 0)
@@ -370,7 +375,7 @@ class Collector:
         skin = (kinds == int(mujoco.mjtObj.mjOBJ_SKIN)) & (ids >= 0)
         who[skin] = self.skin_person[np.minimum(ids[skin], len(self.skin_person) - 1)]
         focal = (self.s.height / 2) / math.tan(math.radians(fovy) / 2)
-        return image, who, depth, camera_frame(eye, look), focal
+        return image, who, depth, camera_frame(eye, look) if rotation is None else rotation, focal
 
     def labels(self, points, eye, rotation, focal, who, depth):
         """[(사람, 상자, uv, flags)]."""

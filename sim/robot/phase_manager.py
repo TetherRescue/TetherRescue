@@ -151,8 +151,8 @@ class PhaseManager:
         # 장애물 피하기: settings.avoid_obstacles 가 켜져 있거나 avoid(AvoidSettings)를 주면 쓴다
         self.camera = self.memory = None
         if self.settings.avoid_obstacles or avoid is not None:
-            from sim.robot.obstacle import CameraObstacleSensor, ObstacleMemory
-            self.camera = CameraObstacleSensor(world, robot, avoid)
+            from sim.robot.obstacle import ObstacleMemory, make_sensor
+            self.camera = make_sensor(world, robot, avoid)
             self.memory = ObstacleMemory(self.camera.settings.memory_seconds)
         left, right = robot.site_ids
         self._lever = world.model.site_pos[left, 1] - world.model.site_pos[right, 1]
@@ -163,8 +163,9 @@ class PhaseManager:
                 raise ValueError("추진기 최대 추력은 유한한 양수여야 합니다.")
         self.reset()
 
-    def reset(self):
-        """월드 리셋 또는 새 접근 시험 시작 후 호출한다. 물리 상태는 바꾸지 않는다."""
+    def reset(self, keep_memory=False):
+        """월드 리셋 또는 새 접근 시험 시작 후 호출한다. 물리 상태는 바꾸지 않는다.
+        keep_memory: 이어지는 경유점으로 넘어갈 때 True (본 장애물을 잊지 않는다)."""
         self.phase = Phase.APPROACH
         self.arrival_seconds = 0.0
         self._recent = WindowMean(self.settings.average_seconds)   # (거리, vx, vy, 방향 오차, 회전 속도)
@@ -182,7 +183,7 @@ class PhaseManager:
         self._recover_until = None
         self._last_position = None       # 갇힘 판정: 진척 없는 동안 실제로 움직인 거리 [m]
         self._moved = 0.0
-        if self.memory is not None:
+        if self.memory is not None and not keep_memory:
             self.memory.clear()
         self.robot.set_command(0, 0)
 
@@ -321,7 +322,8 @@ class PhaseManager:
         now = float(data.time)
         position = data.xipos[self.robot.body_id, :2].copy()
         if now + 1e-12 >= self._next_scan_time:
-            self.memory.add(now, self.camera.points(data))
+            for points, seconds in self.camera.look(data):
+                self.memory.add(now, points, seconds)
             self._next_scan_time = now + 1 / avoid.scan_hz
         self.memory.forget(now)
         if self._recover_until is not None:

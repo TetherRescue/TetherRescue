@@ -101,8 +101,9 @@ class SortieSettings:
     launch_hold: float = 1.0        # 출항 후 GPS 찍기 전 수면 안정 [s]
     victim_range: float = VICTIM_RANGE
     approach: ApproachSettings = field(default_factory=_long_range_approach)
-    # 암초를 돌아갈 때도 감속하지 않는다 (full_speed)
-    avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(full_speed=True))
+    # 암초·수영하는 사람을 돌아갈 때도 감속하지 않는다 (full_speed). 4 m/s 로 달리므로 멀리 보고 넓게 비킨다
+    #   (2026-12-28 하나개 8 번: 12 m 앞·간격 1.6 m → 사람 8 번 부딪힘, 22 m·2.5 m → 3 번, 도착 시간은 비슷)
+    avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(full_speed=True, clearance=2.5, lookahead=22.0))
     # 도착 뒤 구명환 발사·견인까지 한다. False 면 구조 장비 없이 도착에서 끝난다
     rescue: bool = True
     # 익수자 GPS 까지 이 거리 [m] 안에 들어오면 발사 구조로 넘긴다. 구조 접근은 사람 둘레 경로(반지름 4.5 m)
@@ -118,7 +119,9 @@ class SortieSettings:
     search_timeout: float = 240.0   # 둘레를 다 돌거나 이 시간 [s] 을 넘기면 FAILED
     # 견인 중 암초 돌아가기. 사람이 줄 끝에서 안쪽으로 따라오므로 항해(1.6 m)보다 넓게 비켜 간다 [시험값]
     #   견인은 약 0.5 m/s 라 0.5 초에 25 cm 움직인다 → 초당 2번만 본다 (10번이면 계산 시간의 약 1/3 이 카메라)
-    tow_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(clearance=4.0, scan_hz=2.0))
+    tow_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(clearance=4.0, tight_clearance=4.0, scan_hz=2.0))
+    # 익수자 둘레 경로로 다가가는 동안 (2026-12-28 동경). 경유점이 바위 가까이일 수 있어 무시 거리를 줄인다 [시험값]
+    approach_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(scan_hz=5.0, ignore_near_goal=1.0))
     # 사람 추적 회전대 카메라 (person_camera.py). 항해 시작부터 GPS 쪽을 보고, 찾으면 계속 따라 고개를 돌린다.
     #   초당 5번 그린다 (10번이면 WSL 에서 눈에 띄게 느려진다)
     person_camera: PersonCameraSettings = field(default_factory=lambda: PersonCameraSettings(update_hz=5.0))
@@ -460,7 +463,7 @@ class RescueSortie:
             camera.initial_guess = camera.estimate()
         self.mission = HoldMission(
             self.world, self.robot, grasp, tow_heading=0., settings=tow, watchdog_settings=watchdog,
-            tow_avoid=self.settings.tow_avoid, person_camera=camera)
+            tow_avoid=self.settings.tow_avoid, approach_avoid=self.settings.approach_avoid, person_camera=camera)
         self.stage = SortieStage.RESCUE
 
     def close(self):
@@ -468,6 +471,10 @@ class RescueSortie:
         cameras = [self.person_camera]
         for controller in (self.controller, None if self.mission is None else self.mission.controller):
             cameras.append(None if controller is None else controller.camera)
+        parked = None if self.mission is None else self.mission._parked_camera
+        if parked is not None:
+            cameras.append(parked[0])
+            self.mission._parked_camera = None
         for camera in cameras:
             if camera is not None:
                 camera.close()

@@ -618,6 +618,39 @@ def body_style(b):
     colors = mh_body.palette(top, trunks, skin=_SKIN, legs='short', sleeves=not swimsuit)
     return variant, colors
 
+# 배 항로로 옮기는 물놀이 사람들 (2026-12-28 동경): 헤엄치거나 떠 있는 사람만 (모래를 딛고 선 사람은 깊은 곳에 못 간다).
+#   (LAYOUT 번호, 항로에서 옆으로 벗어난 거리 [m]). 출항 쪽부터 차례로 고르게 놓는다
+ON_ROUTE = ((12, 2.0), (2, -2.5), (9, 1.5), (3, -2.0), (5, 2.5), (13, -1.5), (4, 2.0))
+ON_ROUTE_START, ON_ROUTE_GOAL = 8.0, 12.0   # 출항 지점·익수자에서 적어도 이만큼 떨어뜨린다 [m]
+ON_ROUTE_GAP = 6.0                          # 옮긴 사람끼리 적어도 이만큼 띄운다 [m]. 짧은 항로에는 덜 옮긴다
+ON_ROUTE_CLEAR = 4.0                        # 바위 겉에서 적어도 이만큼 [m] (나란하면 배가 지나갈 틈이 없다)
+
+
+def bathers_on_route(start_xy, goal_xy, rocks=(), layout=LAYOUT):
+    """layout 에서 ON_ROUTE 사람들을 start → goal 항로 위로 옮긴 배치. 자리가 없는 사람은 원래 자리에 둔다.
+    rocks: 피할 바위 (x, y, 반지름) 목록."""
+    start, goal = np.asarray(start_xy, dtype=float)[:2], np.asarray(goal_xy, dtype=float)[:2]
+    length = float(np.linalg.norm(goal - start))
+    room = length - ON_ROUTE_START - ON_ROUTE_GOAL
+    if room <= 0:
+        return layout
+    along = (goal - start) / length
+    left = np.array([-along[1], along[0]])
+    count = min(len(ON_ROUTE), int(room // ON_ROUTE_GAP) + 1)
+    out = list(layout)
+    for k, (index, side) in enumerate(ON_ROUTE[:count]):
+        base = ON_ROUTE_START + room * (k + .5) / count
+        reach = layout[index].get('radius', 0.) + ON_ROUTE_CLEAR
+        slack = room / count / 2
+        for shift, sign in sorted(((d, e) for d in np.linspace(-slack, slack, 21) for e in (1, -1)),
+                                  key=lambda v: (abs(v[0]), -v[1])):
+            spot = start + along * (base + shift) + left * side * sign
+            if all(math.hypot(spot[0] - x, spot[1] - y) >= r + reach for x, y, r in rocks):
+                out[index] = dict(layout[index], x=float(spot[0]), y=float(spot[1]))
+                break
+    return tuple(out)
+
+
 # 항로 수영자 (2026-12-04 태수): 출항 지점 → 익수자 항로 위. 화면 전용 (배 회피는 나중에 카메라 학습으로 한다).
 ROUTE_SWIMMER_AT = .25        # 출항 지점에서 익수자까지 거리의 이 비율 지점에 둔다
 ROUTE_SWIMMER_CLEAR = 20.0    # 출항 지점·익수자에서 적어도 이만큼 떨어뜨린다 [m]. 안 되면 두지 않는다

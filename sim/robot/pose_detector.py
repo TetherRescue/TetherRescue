@@ -9,6 +9,8 @@
             정상으로 판단한 사람은 후보에서 뺀다. 남은 사람 중 추적 위치 (없으면 신고 위치·GPS) 에 가까운 사람.
             항해 중에는 한 장만 보여도 카메라를 멈춰 지켜보지만, 배는 confirmed 일 때만 그쪽으로 간다 (해변 사람을 보고
             익수자 앞을 떠났다, 2026-12-28 하나개 파도 1.5 m). 구조 접근 중에는 SOLID_FRAMES 장은 봐야 따라간다.
+            GPS 자리를 수색하기 전에는 GPS 근처 사람만 후보다 (_away). 항로에서 튜브로 물장구치는 사람을 위험으로 보고
+            GPS 에서 25 m 떨어진 그 사람을 구하러 갔다 (2026-12-28 하나개 100 m)
   되돌리기  항해 중 따라가던 사람이 정상이면 released 를 켜고, 항해 쪽(sortie)이 추적과 목표를 되돌린다.
             구조 접근 중에는 여기서 되돌린다: 정상이거나 LOST 초 넘게 못 보면 추적을 버리고 익수자가 있던 자리(home)로.
             (월미도 파도 1.5 m: 한 장 오검출을 쫓다 놓친 뒤 추정 자리가 50 m 넘게 흘러가, 다시 보인 익수자를 버렸다, 2026-12-28)
@@ -221,6 +223,11 @@ class YoloPersonDetector:
         mission = self.mission if self.sortie is None else self.sortie.mission
         return np.array(mission.world.data.site_xpos[mission.grasp.target_site][:2])
 
+    def _away(self, person):
+        """GPS 자리를 아직 수색하지 않았는데 GPS 에서 먼 사람인지 (신고된 익수자가 아니라고 본다)."""
+        return (self.stage == 'SAIL' and self.sortie._search_since is None
+                and float(np.linalg.norm(person.xy - self.sortie.gps_fix)) > GPS_GATE + person.sigma)
+
     def _restart(self):
         """구조 접근 중 추적을 버리고 home 을 다시 본다 (HoldMission 은 추적이 없으면 initial_guess 로 간다)."""
         from sim.robot.person_camera import PersonTracker
@@ -278,7 +285,7 @@ class YoloPersonDetector:
         self.stats['frames'] += 1
         self.stats['people'] += len(people)
         stage = self.stage
-        if self.target is not None and self.target.level == NORMAL and stage in ('SAIL', 'APPROACH'):
+        if self.target is not None and (self.target.level == NORMAL and stage in ('SAIL', 'APPROACH') or self._away(self.target)):
             self.stats['released'] += 1
             self.danger_xy = None
             if stage == 'SAIL':
@@ -303,6 +310,7 @@ class YoloPersonDetector:
 
     def _pick(self, people, stage):
         near = []
+        people = [p for p in people if not self._away(p)]
         if stage in ('GRAB', 'TOW'):
             near = [(float(np.linalg.norm(p.xy - self.home())), p.number, p) for p in people]
             near = [item for item in near if item[0] <= TRACK_GATE + item[2].sigma]

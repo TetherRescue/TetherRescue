@@ -1,9 +1,10 @@
 """장애물 피하기: 배 카메라 영상 → 최근 장애물 점 기억 → 지나갈 수 있는 방향 고르기.
 
 센서는 비전 카메라 하나다 (2026-11-27 팀 결정: 소나·열화상 안 함).
-장애물은 **고정된 충돌 물체**(월드에 붙은 충돌 geom, 예: 하나개 암초)만 본다.
-움직이는 물체(익수자·구명환·다른 배)는 장애물로 치지 않는다 → 익수자를 피하지 않는다.
-화면용 지형·물놀이 사람·수면은 충돌이 없으므로 장애물이 아니다 (대신 뒤를 가린다).
+장애물은 고정된 충돌 물체(월드에 붙은 충돌 geom, 예: 하나개 암초)와 물놀이 사람(2026-12-28)이다.
+익수자·다른 배는 장애물로 치지 않는다 → 익수자를 피하지 않는다. 사람은 움직이므로 PERSON_MEMORY 초만 기억한다.
+화면용 지형·수면은 장애물이 아니다 (대신 뒤를 가린다).
+찾는 방법은 둘이다: CameraObstacleSensor (시뮬레이터 정답 영상), obstacle_detector.YoloObstacleSensor (학습한 모델).
 
 장애물 정보는 "월드 xy 점 목록" 한 형식으로 다룬다. 나중에 카메라나 지도에서 온 장애물도
 같은 형식으로 `ObstacleMemory.add`에 넣으면 그대로 쓸 수 있다.
@@ -15,6 +16,16 @@ import math
 import numpy as np
 
 from sim import config
+
+
+PERSON_MEMORY = 1.5   # 헤엄치는 사람을 본 자리를 기억하는 시간 [s] (길면 지나간 자리까지 막힌다)
+SWIMMERS = ('hanagae_bather_', 'hanagae_route_swimmer_')   # 피할 사람 이름 앞부분
+
+
+def make_sensor(world, robot, settings=None):
+    """장애물 센서 하나. world.obstacle_sensor 를 넣어 두면 (run_sim --obstacle-model) 그것으로 만든다."""
+    make = getattr(world, 'obstacle_sensor', None)
+    return CameraObstacleSensor(world, robot, settings) if make is None else make(robot, settings)
 
 
 @dataclass(frozen=True)
@@ -33,6 +44,8 @@ class AvoidSettings:
     memory_seconds: float = 8.0
     # 지나갈 길과 장애물 점 사이에 남길 옆 간격 = 배 반폭 0.6 m + 여유 1.0 m
     clearance: float = config.Hull.BEAM / 2 + 1.0
+    # 좌우 90° 안에 clearance 만큼 빈 길이 없으면 이 간격으로 다시 찾는다 (clearance 이상이면 다시 찾지 않음)
+    tight_clearance: float = config.Hull.BEAM / 2 + 1.0
     # 고른 방향으로 이 거리까지 비어 있어야 한다
     lookahead: float = 12.0
     heading_step: float = math.radians(5)
@@ -74,9 +87,10 @@ class ObstacleMemory:
         self._times = np.zeros(0)
         self._points = np.zeros((0, 2))
 
-    def add(self, now, points_xy):
+    def add(self, now, points_xy, seconds=None):
+        """seconds: 이 점들만 기억할 시간 [s] (생략하면 self.seconds)."""
         points = np.asarray(points_xy, dtype=float).reshape(-1, 2)
-        self._times = np.concatenate([self._times, np.full(len(points), float(now))])
+        self._times = np.concatenate([self._times, np.full(len(points), float(now) - (0. if seconds is None else self.seconds - seconds))])
         self._points = np.concatenate([self._points, points])
         self.forget(now)
 
@@ -122,6 +136,11 @@ class CameraObstacleSensor:
         # 장애물 = 월드에 붙은(움직이지 않는) 충돌 geom. 익수자·구명환·배는 움직이므로 제외
         static = model.body_rootid[model.geom_bodyid] == 0
         self._obstacle_geom = static & (model.geom_contype != 0)
+        name = lambda kind, i: mujoco.mj_id2name(model, kind, i) or ''   # noqa: E731
+        obj = mujoco.mjtObj
+        self._swimmer_geom = np.array([name(obj.mjOBJ_BODY, model.geom_bodyid[i]).startswith(SWIMMERS)
+                                       for i in range(model.ngeom)], bool)
+        self._swimmer_skin = np.array([name(obj.mjOBJ_SKIN, i).startswith(SWIMMERS) for i in range(model.nskin)], bool)
         # 화소 → 카메라 좌표 방향 (MuJoCo 카메라: x 오른쪽, y 위, −z 앞)
         height, width = int(s.image_height), int(s.image_width)
         focal = (height / 2) / math.tan(math.radians(model.cam_fovy[self.camera_id]) / 2)
@@ -129,6 +148,10 @@ class CameraObstacleSensor:
         v = (np.arange(height) + .5 - height / 2) / focal
         self._ray_x, self._ray_y = np.meshgrid(u, -v)
         self.horizontal_fov = 2 * math.atan(width / 2 / focal)
+
+    def use(self, settings):
+        """단계가 바뀌면 (접근 ↔ 견인) 피하기 설정만 바꾼다. 영상 크기는 처음 만든 그대로다."""
+        self.settings = settings
 
     def images(self, data):
         """(깊이 [m], 구분 영상 (H, W, 2) = geom 번호·종류) 를 그린다."""
@@ -139,15 +162,25 @@ class CameraObstacleSensor:
         return depth, segment
 
     def points(self, data):
-        """이번에 본 장애물 점의 월드 xy (N, 2). 세로줄마다 가장 가까운 점 하나."""
+        """이번에 본 고정 장애물 점의 월드 xy (N, 2). 세로줄마다 가장 가까운 점 하나."""
+        return self.look(data)[0][0]
+
+    def look(self, data):
+        """[(점 (N, 2), 기억할 시간 [s] 또는 None)]: 고정 장애물, 물놀이 사람."""
         import mujoco
 
-        s = self.settings
         depth, segment = self.images(data)
         ids, kinds = segment[..., 0], segment[..., 1]
-        mask = (kinds == mujoco.mjtObj.mjOBJ_GEOM) & (ids >= 0)
-        mask[mask] = self._obstacle_geom[ids[mask]]
-        mask &= depth <= s.scan_range
+        geom = (kinds == mujoco.mjtObj.mjOBJ_GEOM) & (ids >= 0)
+        rock, person = geom.copy(), geom.copy()
+        rock[geom], person[geom] = self._obstacle_geom[ids[geom]], self._swimmer_geom[ids[geom]]
+        skin = (kinds == mujoco.mjtObj.mjOBJ_SKIN) & (ids >= 0)
+        person[skin] = self._swimmer_skin[ids[skin]]
+        return [(self._nearest(data, depth, rock), None), (self._nearest(data, depth, person), PERSON_MEMORY)]
+
+    def _nearest(self, data, depth, mask):
+        s = self.settings
+        mask = mask & (depth <= s.scan_range)
         if not mask.any():
             return np.zeros((0, 2))
         rotation = data.cam_xmat[self.camera_id].reshape(3, 3)
@@ -166,7 +199,7 @@ class CameraObstacleSensor:
         self.renderer.close()
 
 
-def blocked(position, heading, points, settings, reach):
+def blocked(position, heading, points, settings, reach, clearance=None):
     """position 에서 heading 방향으로 reach 까지 가는 길이 막혔으면 (True, 가장 가까운 앞 거리)."""
     if len(points) == 0:
         return False, math.inf
@@ -174,7 +207,7 @@ def blocked(position, heading, points, settings, reach):
     unit = np.array([math.cos(heading), math.sin(heading)])
     along = relative @ unit
     lateral = np.abs(relative[:, 0] * unit[1] - relative[:, 1] * unit[0])
-    hit = (along > 0) & (along < reach) & (lateral < settings.clearance)
+    hit = (along > 0) & (along < reach) & (lateral < (settings.clearance if clearance is None else clearance))
     return bool(hit.any()), float(along[hit].min()) if hit.any() else math.inf
 
 
@@ -197,10 +230,14 @@ def choose_heading(position, goal, points, settings, preferred_side=0):
         return goal_heading, math.inf, 0
     steps = int(math.pi / settings.heading_step)
     sides = (1, -1) if preferred_side >= 0 else (-1, 1)
-    for k in range(1, steps + 1):
-        for side in sides:
-            heading = goal_heading + side * k * settings.heading_step
-            side_blocked, _ = blocked(position, heading, points, settings, settings.lookahead)
-            if not side_blocked:
-                return math.atan2(math.sin(heading), math.cos(heading)), ahead, side
+    searches = [(settings.clearance, steps)]
+    if settings.tight_clearance < settings.clearance:
+        searches = [(settings.clearance, steps // 2), (settings.tight_clearance, steps)]
+    for clearance, count in searches:
+        for k in range(1, count + 1):
+            for side in sides:
+                heading = goal_heading + side * k * settings.heading_step
+                side_blocked, _ = blocked(position, heading, points, settings, settings.lookahead, clearance)
+                if not side_blocked:
+                    return math.atan2(math.sin(heading), math.cos(heading)), ahead, side
     return goal_heading, ahead, 0

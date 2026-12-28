@@ -299,13 +299,14 @@ class HoldMission:
     """구조 임무 겉모습 (옛 LaunchMission 과 같음) (step·readings·failed·arrived·stage·settings·controller·approach·watchdog).
 
     rope 는 None (줄 없음). person_camera: 사람 손 위치를 카메라 추정으로 쓴다 (접근). 잡았는지는 물리 정답.
-    tow_avoid: 견인 중에만 배 카메라로 고정 장애물을 돌아간다 (하나개 암초).
+    tow_avoid: 견인 중 배 카메라로 장애물(하나개 암초·물놀이 사람)을 돌아간다.
+    approach_avoid: 사람 둘레 경로로 다가가는 동안의 같은 설정 (2026-12-28). 선미 정렬·잡기 중에는 피하지 않는다.
     """
     rope = None
 
     def __init__(self, world, robot, grasp, *, tow_heading=0., settings=None, hold=None,
                  watchdog_settings=None, person_camera=None, tow_avoid=None, inference_settings=None,
-                 inference_clock=None):
+                 inference_clock=None, approach_avoid=None):
         import mujoco
 
         if grasp not in world.parts or grasp.target_body_id != robot.body_id:
@@ -320,7 +321,7 @@ class HoldMission:
         approach = RescueApproachSettings(staging_gap=self.hold.staging, connection_gap=self.hold.standoff,
                                           minimum_clearance=.03)
         self.person_camera = person_camera
-        self.tow_avoid = tow_avoid
+        self.tow_avoid, self.approach_avoid = tow_avoid, approach_avoid
         source = None if person_camera is None else self._camera_hand
         self.approach = HandleApproach(world, robot, tow_heading=tow_heading, settings=approach, navigation=navigation,
                                        target_site=grasp.hand_name, victim_bodies=(config.Names.HUMAN_BODY,),
@@ -432,13 +433,13 @@ class HoldMission:
         if self.person_camera is not None:
             self.person_camera.reset()
         self.approach.reset()
-        if self.tow_avoid is not None and self.controller.camera is not None:
+        if self.controller.camera is not None:
             self.controller.camera.close()
             self.controller.camera = self.controller.memory = None
         parked = getattr(self, '_parked_camera', None)
         if parked is not None:
             parked[0].close()
-        self._parked_camera = None   # 손을 놓친 동안 치워 둔 견인용 장애물 카메라 (camera, memory)
+        self._parked_camera = None   # 손을 놓친 동안 치워 둔 장애물 카메라 (camera, memory)
         self.stage = HoldStage.APPROACH
         self.clearance_holds = 0   # 닿을 뻔해 그 자리에 멈춘 횟수
         self._wait_xy = None   # 잡기를 기다리며 멈출 자리 (월드 xy, 무게중심)
@@ -592,6 +593,7 @@ class HoldMission:
     def _hold_here(self):
         """선체와 사람이 닿을 뻔함: 지금 자리에 멈춰 잡기 대기로 넘어간다 (사람이 헤엄쳐 와 잡는다)."""
         self.clearance_holds += 1
+        self._park_camera()
         self._wait_xy = self.world.data.xipos[self.robot.body_id, :2].copy()
         if self._wait_settings is None:
             self._wait_settings = self.controller.settings
@@ -627,17 +629,29 @@ class HoldMission:
             reapproach_radius=tolerance + self.hold.tow_reapproach_margin)
         self.controller.reset()
         if self.tow_avoid is not None:
-            from sim.robot.obstacle import CameraObstacleSensor, ObstacleMemory
-
-            if self._parked_camera is not None:   # 놓친 동안 치워 둔 카메라를 다시 단다
-                self.controller.camera, self.controller.memory = self._parked_camera
-                self._parked_camera = None
-            if self.controller.camera is None:
-                self.controller.camera = CameraObstacleSensor(self.world, self.robot, self.tow_avoid)
-                self.controller.memory = ObstacleMemory(self.tow_avoid.memory_seconds)
+            self._mount_camera(self.tow_avoid)
             self.controller.memory.clear()
         self._tow_recent.reset()
         self.stage = HoldStage.TOW
+
+    def _mount_camera(self, settings):
+        """장애물 카메라를 제어기에 단다 (치워 둔 것이 있으면 그것을)."""
+        from sim.robot.obstacle import ObstacleMemory, make_sensor
+
+        if self._parked_camera is not None:
+            self.controller.camera, self.controller.memory = self._parked_camera
+            self._parked_camera = None
+        if self.controller.camera is None:
+            self.controller.camera = make_sensor(self.world, self.robot, settings)
+            self.controller.memory = ObstacleMemory(settings.memory_seconds)
+        self.controller.camera.use(settings)
+
+    def _park_camera(self):
+        """장애물 카메라를 떼어 둔다 (정렬·잡기처럼 사람 바로 옆에서는 피하지 않는다)."""
+        if self.controller.camera is not None:
+            self._parked_camera = (self.controller.camera, self.controller.memory)
+            self.controller.camera = self.controller.memory = None
+            self.controller.avoiding = False   # 피하는 중에 떼면 제어기가 없는 카메라를 찾다 멈춘다 (2026-12-28)
 
     def request_grip_loss(self, after=0.):
         """시험·시연용 강제 손 놓침: 견인이 시작되고 after [s] 뒤에 사람이 손을 놓친다 (한 번).
@@ -687,9 +701,7 @@ class HoldMission:
                                f'Grip lost {len(self.grip_losses)} times during tow '
                                f'(max re-grabs {self.hold.max_regrabs:g})')
             return
-        if self.controller.camera is not None:   # 견인용 장애물 카메라는 다시 견인할 때까지 치워 둔다
-            self._parked_camera = (self.controller.camera, self.controller.memory)
-            self.controller.camera = self.controller.memory = None
+        self._park_camera()   # 다시 다가가거나 견인할 때까지 치워 둔다
         self._wait_xy = self._wait_settings = None
         if self.grasp.metrics(model, data)['distance'] <= self.hold.freeze_range:
             self.controller.settings = replace(self.approach.navigation, max_speed=self.approach.settings.docking_speed)
@@ -718,9 +730,15 @@ class HoldMission:
             near = (self.approach.stage == RescueStage.ALIGN_STERN
                     and self.grasp.metrics(model, data)['distance'] <= self.hold.freeze_range
                     and self._heading_error() <= self.hold.align_heading)
+            if self.approach_avoid is not None:
+                if self.approach.stage != RescueStage.TRANSIT:
+                    self._park_camera()
+                elif self.controller.camera is None:
+                    self._mount_camera(self.approach_avoid)
             if self.approach.stage not in (RescueStage.BACK_IN, RescueStage.READY) and not near:
                 self.approach.step()   # 안에서 controller.step() → 물리 한 스텝
                 return
+            self._park_camera()
             self.stage = HoldStage.GRAB
         if self.stage == HoldStage.GRAB:
             ready = (self.in_slot() or self.past_handle()) and (self._regrab_after is None or data.time >= self._regrab_after)

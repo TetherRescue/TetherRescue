@@ -96,12 +96,16 @@ def main():
     parser.add_argument('--record', metavar='MP4', help='하나개 headless: 추적 카메라 화면에 자세추정 결과를 그려 영상으로 저장')
     parser.add_argument('--detector', choices=('truth', 'yolo'), default='truth',
                         help='익수자를 찾는 방법. truth = 시뮬레이터 정답 (기본), yolo = --pose-model 자세추정 모델')
+    parser.add_argument('--obstacle-model', metavar='PT',
+                        help='하나개: 바위·물놀이 사람을 뱃머리 카메라와 이 학습 모델(.pt)로 찾아 피한다. 없으면 시뮬레이터 정답')
     parser.add_argument('--pose-model', metavar='PT', help='--record·--detector yolo 에 쓸 자세추정 가중치 (.pt)')
     args = parser.parse_args()
     if args.record and (not args.headless or args.map != 'hanagae'):
         parser.error('--record 는 --headless --map hanagae 와 함께 써야 합니다.')
     if bool(args.pose_model) != (bool(args.record) or args.detector == 'yolo'):
         parser.error('--pose-model 은 --record 또는 --detector yolo 와 함께 주어야 합니다.')
+    if args.obstacle_model and args.map != 'hanagae':
+        parser.error('--obstacle-model 은 하나개에서만 씁니다 (월미도는 장애물 피하기를 쓰지 않습니다).')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
     setup = SceneSetup(args.map, args.waves, args.tide, args.weather, args.skip_launch)
@@ -160,6 +164,9 @@ def open_session(setup, args, gps_mode='auto'):
             session.sortie.person_detector = detector
         else:
             session.mission.person_camera.detector = detector
+    if getattr(args, 'obstacle_model', None):
+        from sim.robot.obstacle_detector import YoloObstacles
+        session.world.obstacle_sensor = YoloObstacles(session, args.obstacle_model)
     return session
 
 

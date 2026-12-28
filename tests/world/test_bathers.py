@@ -281,3 +281,20 @@ def _qrot_np(q, v):
     out = np.zeros(3)
     mujoco.mju_rotVecQuat(out, np.asarray(v, float), np.asarray(q, float))
     return out
+
+
+@pytest.mark.parametrize('distance', (40., 60., 120., 200.))
+def test_swimmers_move_onto_the_route_without_blocking_it(distance):
+    from sim.world.bathers import ON_ROUTE, ON_ROUTE_CLEAR, bathers_on_route
+    from sim.world.coast_map import ROUTE_ROCK_CLEAR, ROUTE_ROCK_RADIUS, route_rocks
+    goal = (-distance, 0.)
+    rocks = [(x, y, ROUTE_ROCK_RADIUS) for x, y, _ in route_rocks(goal)]
+    assert all(math.dist(rock[:2], goal) >= ROUTE_ROCK_CLEAR for rock in rocks)
+    layout = bathers_on_route((-20., 0.), goal, rocks)
+    moved = [b for b, old in zip(layout, LAYOUT) if (b['x'], b['y']) != (old['x'], old['y'])]
+    assert len(layout) == len(LAYOUT) and all(b['kind'] not in STANDING + BEACH_KINDS for b in moved)
+    assert len(moved) == 0 if distance == 40. else len(moved) >= (3 if distance == 60. else 5)
+    assert len(moved) <= len(ON_ROUTE)
+    for b in moved:
+        assert -distance + 10. < b['x'] < -26. and abs(b['y']) < 5.
+        assert all(math.dist((b['x'], b['y']), (x, y)) >= r + ON_ROUTE_CLEAR for x, y, r in rocks)

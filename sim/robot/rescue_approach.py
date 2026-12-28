@@ -265,7 +265,7 @@ class RescueApproach:
                     self.stage = RescueStage.ALIGN_STERN
                     self.controller.settings = self.navigation
                 self._set_transit_speed()
-                self.controller.reset()
+                self.controller.reset(keep_memory=self.stage == RescueStage.TRANSIT)
         if self.stage == RescueStage.ALIGN_STERN:
             self.controller.target_xy[:] = self._body_target(self.settings.staging_gap)
             if self.controller.arrived:
