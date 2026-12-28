@@ -1,12 +1,13 @@
-"""월미도 GPS 출동: 발견 → 배를 물가에 띄움 → 익수자 GPS 찍기 → 이동 → 카메라로 찾기 → 사람이 배를 잡음 → 견인.
+"""월미도 GPS 출동: 발견·신고 → 배를 물가에 띄움 → 이동 → 카메라로 찾기 → 사람이 배를 잡음 → 견인.
 
-2026-12-28 미현: 월미도 배는 익수자의 실제 좌표를 읽어 바로 갔다. 하나개(sortie.RescueSortie)처럼 찍은 GPS 로 가면서
-배 카메라로 익수자를 찾게 한다. 흐름은 그대로 물려받고 맵마다 다른 것(조립·바다 범위·견인 방향)만 바꾼다.
+2026-12-28 미현: 월미도 배는 익수자의 실제 좌표를 읽어 바로 갔다. 하나개(sortie.RescueSortie)처럼 신고받거나 찍은
+GPS 로 가면서 배 카메라로 익수자를 찾게 한다. 흐름은 그대로 물려받고 맵마다 다른 것(조립·바다 범위·견인 방향)만 바꾼다.
 화면 없는 실행·결과 대시보드·view_wolmido 는 예전처럼 build_wolmido 를 쓴다 (팀 측정 기준을 바꾸지 않으려고).
 """
 
 from sim import config
 from sim.world.sortie import RescueSortie, SortieSettings, SortieStage
+from sim.world.victim_report import ReportSettings
 
 SEA_WEST, SEA_HALF_WIDTH = -50.0, 40.0   # 화면에 그려진 바다의 서쪽 끝 x, 남북 반폭 [m]
 SEARCH_EAST = -16.0      # 둘레 수색은 이 x [m] 보다 바다 쪽에서만 (선착장 서쪽 끝 −13, 사석 끝 −5)
@@ -15,10 +16,10 @@ SEARCH_RADIUS = 20.0     # 둘레 수색 반지름 [m]. 바다가 34 m × 80 m �
 
 
 class WolmidoSortie(RescueSortie):
-    def __init__(self, *, weather=None, waves=None, tide_drop=None, gps_mode='manual', skip_intro=False):
+    def __init__(self, *, weather=None, waves=None, tide_drop=None, gps_mode='manual', report=None, skip_intro=False):
         self._scene_options = dict(weather=weather, tide_drop=tide_drop)
         super().__init__(waves=waves, skip_intro=skip_intro, settings=SortieSettings(
-            launch_delay=0., gps_mode=gps_mode, search_radius=SEARCH_RADIUS))
+            launch_delay=0., gps_mode=gps_mode, report=report or ReportSettings(), search_radius=SEARCH_RADIUS))
         if not skip_intro:
             self.shore.arm(self.world, self.robot, None)   # 배를 모래 위로 옮겨 두고 발견 연출을 시작한다
 

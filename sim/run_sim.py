@@ -24,10 +24,12 @@ os.environ.setdefault('MUJOCO_GL', 'glfw')
 
 from sim import config
 from sim.world.sortie import CRUISE_SPEED, RescueSortie, SortieSettings
+from sim.world.victim_report import ReportSettings
 
 MAPS = ('hanagae', 'wolmido')
 TIDES = ('high', 'low')
 WEATHERS = ('clear', 'rain', 'fog')
+GPS_MODES = ('report', 'manual')   # GUI 가 익수자 위치를 받는 방법: 신고 / 직접 찍기 (sortie.SortieSettings.gps_mode)
 # 파도 높이 슬라이더 [m]. '출렁임'을 고르면 0일 때 wave_height_on(맵)으로 올린다.
 #   두 맵 모두 유의파고 Hs (미현 님 불규칙 파도).
 #   하나개: coast_map.hanagae_splash_sea. 기본 1.0 = my_lab 하나개 실험 맵 --hs 1.0.
@@ -67,6 +69,7 @@ class SceneSetup:
     tide: str = 'high'
     weather: str = 'clear'
     skip_launch: bool = True   # 기본은 출항 연출 생략 (2026-12-07)
+    gps: str = 'report'   # GUI 만 쓴다. 화면 없는 실행·MuJoCo 창·결과 대시보드는 open_session 의 기본 'auto'
 
     def __post_init__(self):
         if self.map not in MAPS:
@@ -75,6 +78,8 @@ class SceneSetup:
             raise ValueError(f'물때는 {TIDES} 중 하나여야 합니다.')
         if self.weather not in WEATHERS:
             raise ValueError(f'날씨는 {WEATHERS} 중 하나여야 합니다.')
+        if self.gps not in GPS_MODES:
+            raise ValueError(f'익수자 위치는 {GPS_MODES} 중 하나여야 합니다.')
 
 
 def main():
@@ -93,6 +98,8 @@ def main():
     parser.add_argument('--skip-launch', action=argparse.BooleanOptionalAction, default=True,
                         help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작 (기본). '
                              '연출을 보려면 --no-skip-launch')
+    parser.add_argument('--report-seed', type=int, default=None,
+                        help='GUI: 신고 오차를 뽑는 난수 번호. 같은 번호면 같은 신고 (기본: 할 때마다 다름)')
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
@@ -119,24 +126,27 @@ def main():
 def open_session(setup, args, gps_mode='auto'):
     """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 wave_height_on).
 
-    gps_mode: 익수자 GPS (SortieSettings.gps_mode). GUI 는 클릭으로 찍으므로 'manual' 로 부른다.
-      월미도는 'manual' 이면 하나개처럼 GPS 로 가서 카메라로 찾는다 (wolmido_sortie). 'auto' 는 예전처럼 익수자의
+    gps_mode: 익수자 GPS (SortieSettings.gps_mode). GUI 는 신고('report') 또는 클릭('manual')으로 부른다 (setup.gps).
+      월미도는 그 둘이면 하나개처럼 GPS 로 가서 카메라로 찾는다 (wolmido_sortie). 'auto' 는 예전처럼 익수자의
       실제 좌표로 바로 구조한다 (결과 대시보드·화면 없는 실행의 측정 기준을 그대로 두려고).
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
+    report = ReportSettings(seed=getattr(args, 'report_seed', None))
     if setup.map == 'hanagae':
-        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode)
+        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode,
+                                  report=report)
         session = HanagaeSession(setup, RescueSortie(
             waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
     else:
         from sim.world.view_wolmido import build_wolmido, wolmido_sea
         tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
         sea = wolmido_sea(WAVE_HEIGHT_MAX)
-        if gps_mode == 'manual':
+        if gps_mode != 'auto':
             from sim.world.wolmido_sortie import WolmidoSortie
             session = WolmidoSession(setup, sortie=WolmidoSortie(
-                weather=setup.weather, waves=sea, tide_drop=tide, gps_mode=gps_mode, skip_intro=setup.skip_launch))
+                weather=setup.weather, waves=sea, tide_drop=tide, gps_mode=gps_mode, report=report,
+                skip_intro=setup.skip_launch))
         else:
             mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True, wave_set=sea, tide_drop=tide)
             session = WolmidoSession(setup, mission)
@@ -228,7 +238,7 @@ def _sortie_lines(sortie, shore_x, intro_place):
 
 
 def _draw_gps(scene, gps):
-    """장식 장면을 비우고, 찍은 GPS 자리에 초록 화살표를 그린다."""
+    """장식 장면을 비우고, 신고받거나 찍은 GPS 자리에 초록 화살표를 그린다."""
     import mujoco
     scene.ngeom = 0
     if gps is None:
@@ -810,7 +820,8 @@ def _hover(widget, text):
     widget.bind('<Leave>', leave)
 
 
-def _build_panel(root, state):
+def _build_panel(root, state, gps_choice=False):
+    """설정 창을 만든다. gps_choice: 익수자 위치 받는 방법(신고·직접 찍기)도 고르게 한다 (클릭할 수 있는 GUI 만)."""
     _apply_korean_font(root)
     root.configure(bg='#efeae2')
     root.geometry('320x780')
@@ -821,13 +832,14 @@ def _build_panel(root, state):
         'tide': tk.StringVar(value=setup.tide),
         'weather': tk.StringVar(value=setup.weather),
         'skip_launch': tk.StringVar(value='skip' if setup.skip_launch else 'play'),
+        'gps': tk.StringVar(value=setup.gps),
     }
     choices = []
 
     def chosen():
         return SceneSetup(picks['map'].get(), picks['waves'].get() == 'on',
                           picks['tide'].get(), picks['weather'].get(),
-                          picks['skip_launch'].get() == 'skip')
+                          picks['skip_launch'].get() == 'skip', picks['gps'].get())
 
     def group(title, key, options, on_pick=None):
         frame = tk.Frame(root, bg='#efeae2')
@@ -1045,6 +1057,11 @@ def _build_panel(root, state):
         ('on', '출렁임', f'파도 높이를 올립니다 (하나개 유의파고 {WAVE_HEIGHT_ON_HANAGAE:g} m, 월미도 {WAVE_HEIGHT_ON:g} m). '
                        '하나개에서는 모래와 돌섬에 닿으면 물보라가 납니다.'),
     ), on_pick=pick_waves).pack(fill='x')
+    if gps_choice:
+        group('익수자 위치', 'gps', (
+            ('report', '신고', '익수자를 본 사람이 방향과 눈대중 거리를 알려 줍니다. 조금씩 틀려서 배가 가며 카메라로 찾습니다.'),
+            ('manual', '직접 찍기 (시험용)', '3D 화면 아래 [GPS 찍기]로 익수자 위치를 직접 찍습니다. 찍을 때까지 배가 기다립니다.'),
+        )).pack(fill='x')
     extra = [
         group('물때', 'tide', (
             ('high', '만조', '월미도만. 물이 방파제 높이까지 차 있습니다.'),
