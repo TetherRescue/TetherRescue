@@ -163,6 +163,7 @@ class RescueSortie:
         self.controller = None
         self.mission = None
         self.person_camera = None   # 항해 시작 때 켠다
+        self.person_detector = None   # 사람 검출기. None 이면 정답 검출기 (run_sim --detector yolo 가 넣는다)
         self._transit_since = None   # 항해를 시작한 시각 [s]
         self._search_since = self._look_since = None   # 첫 수색·이번 둘러보기를 시작한 시각 [s]
         self._search_center = self._search_pan = None   # 수색 중심 (월드 xy), 카메라를 돌리는 방향 [rad]
@@ -258,6 +259,7 @@ class RescueSortie:
             self.controller.step()
             self._sweep_until_seen()
             self._follow_sighting(self.person_camera.update(world.data))
+            self._drop_wrong_person()
             if self.settings.rescue:
                 if self._person_in_range():
                     self._start_rescue()
@@ -312,6 +314,17 @@ class RescueSortie:
         self._search_pan = camera.gimbal.pan
         self._sighted, self._sightings = False, 0
 
+    def _drop_wrong_person(self):
+        """검출기가 따라가던 사람을 정상으로 보고 놓았으면 (pose_detector) 추적을 버리고 가던 곳으로 되돌아간다."""
+        if not getattr(self.person_detector, 'released', False):
+            return
+        self.person_detector.released = False
+        moved = self._sighted
+        self._forget_sighting()
+        self.person_camera.keypoint_trackers = {}
+        if moved:
+            self.controller.target_xy[:] = self.gps_fix if self._search_center is None else self._search_center
+
     def _search_step(self):
         """제자리에서 둘러보고, 없으면 둘레를 돈다. 찾으면 그쪽으로 다시 항해하고, 다 돌아도 없으면 실패로 끝낸다."""
         camera, now = self.person_camera, float(self.world.data.time)
@@ -325,6 +338,7 @@ class RescueSortie:
             mount = camera.gimbal.mount(self.world.data)[:2]
             camera.initial_guess = mount + SEARCH_LOOK * np.array([math.cos(self._search_pan), math.sin(self._search_pan)])
         self._follow_sighting(camera.update(self.world.data))
+        self._drop_wrong_person()
         if self._sighted:
             self.controller.reset()   # 멈춰 있던 시간을 '갇힘'으로 보고 후진하지 않게 접근을 새로 시작한다
             self.stage = SortieStage.TRANSIT
@@ -406,9 +420,10 @@ class RescueSortie:
         카메라로 볼 때는 방금 봤고 위치가 정확할 때만 믿는다: 2026-12-25 측정에서 165 m 밖의 사람을 한 장 보고
         0.3 m 앞으로 재거나, 멀리서 잘못 잰 자리에 도착해 82 m 떨어진 채 구조를 시작했다."""
         if self.settings.aim == 'truth':
-            person = self.world.data.xpos[self.human.body_id, :2]
+            person, confirmed = self.world.data.xpos[self.human.body_id, :2], True
         elif self._recently_seen() and self._sighting_error() <= RESCUE_ERROR:
             person = self.person_camera.estimate()
+            confirmed = getattr(self.person_detector, 'confirmed', True)
         else:
             return False
         offset = self.world.data.xpos[self.robot.body_id, :2] - person
@@ -417,7 +432,7 @@ class RescueSortie:
             away = offset / gap if gap > .1 else np.array([1., 0.])
             self.controller.target_xy[:] = person + self.settings.rescue_range * away
             return False
-        return gap <= self.settings.rescue_range
+        return confirmed and gap <= self.settings.rescue_range
 
     def _start_rescue(self):
         """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
@@ -495,6 +510,6 @@ class RescueSortie:
             avoid=self.settings.avoid)
         if self.person_camera is None:
             self.person_camera = PersonCamera(self.world, self.robot, settings=self.settings.person_camera,
-                                              initial_guess=target)
+                                              initial_guess=target, detector=self.person_detector)
         self._transit_since = float(self.world.data.time)
         self.stage = SortieStage.TRANSIT

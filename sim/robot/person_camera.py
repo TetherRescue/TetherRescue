@@ -159,6 +159,7 @@ class PersonDetection:
     mask: np.ndarray = None   # (H, W) 사람 화소 (없으면 rows·cols 로 만든다)
     body_rows: np.ndarray = None   # 머리를 뺀 사람 화소 (몸 방향 맞추기용). 없으면 사람 화소 전체
     body_cols: np.ndarray = None
+    yaw: float = None              # 검출기가 관절점으로 구한 몸 방향 [rad] (pose_detector). 있으면 이 값을 쓴다
     parts: dict = None             # 관절점 이름 → 그 부위 화소 (rows, cols). 있으면 거리를 그 화소들로 잰다
 
     def person_mask(self, height, width):
@@ -768,7 +769,8 @@ class PersonCamera:
         if now + 1e-12 < self._next_time:
             return False
         self._next_time = now + 1.0 / self.settings.update_hz
-        segment, depth, pose = self.gimbal.render(data)
+        capture = getattr(self.detector, 'capture', None)   # 색 영상을 쓰는 검출기는 스스로 그린다 (pose_detector)
+        segment, depth, pose = self.gimbal.render(data) if capture is None else capture(self.gimbal, data)
         self.pose, self.frames = pose, self.frames + 1
         self.stereo.begin_frame()
         detection = self.detector.detect(segment, pose, data)
@@ -802,7 +804,7 @@ class PersonCamera:
         cols = detection.cols if detection.body_cols is None else detection.body_cols
         body = self.stereo.cloud(depth, pose, rows, cols)
         head_center = self.prior.head_center(head[:2], pose.position)
-        yaw = self.prior.fit_yaw(head_center, body[:, :2])
+        yaw = self.prior.fit_yaw(head_center, body[:, :2]) if detection.yaw is None else detection.yaw
         if yaw is None:   # 몸통·다리가 안 보이면 (물에 잠김) 머리 → 왼팔·오른팔 방향으로
             arms = {name: point[:2] for name, point in self.seen_points.items() if name.startswith("arm_")}
             yaw = self.prior.yaw_from_arms(head_center, arms)
@@ -847,3 +849,5 @@ class PersonCamera:
 
     def close(self):
         self.gimbal.close()
+        if hasattr(self.detector, 'close'):
+            self.detector.close()

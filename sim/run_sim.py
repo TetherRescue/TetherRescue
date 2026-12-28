@@ -94,10 +94,14 @@ def main():
                         help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작 (기본). '
                              '연출을 보려면 --no-skip-launch')
     parser.add_argument('--record', metavar='MP4', help='하나개 headless: 추적 카메라 화면에 자세추정 결과를 그려 영상으로 저장')
-    parser.add_argument('--pose-model', metavar='PT', help='--record 에 쓸 자세추정 가중치 (.pt)')
+    parser.add_argument('--detector', choices=('truth', 'yolo'), default='truth',
+                        help='익수자를 찾는 방법. truth = 시뮬레이터 정답 (기본), yolo = --pose-model 자세추정 모델')
+    parser.add_argument('--pose-model', metavar='PT', help='--record·--detector yolo 에 쓸 자세추정 가중치 (.pt)')
     args = parser.parse_args()
-    if bool(args.record) != bool(args.pose_model) or (args.record and (not args.headless or args.map != 'hanagae')):
-        parser.error('--record 와 --pose-model 은 --headless --map hanagae 와 함께 둘 다 주어야 합니다.')
+    if args.record and (not args.headless or args.map != 'hanagae'):
+        parser.error('--record 는 --headless --map hanagae 와 함께 써야 합니다.')
+    if bool(args.pose_model) != (bool(args.record) or args.detector == 'yolo'):
+        parser.error('--pose-model 은 --record 또는 --detector yolo 와 함께 주어야 합니다.')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout은 유한한 양수여야 합니다.')
     setup = SceneSetup(args.map, args.waves, args.tide, args.weather, args.skip_launch)
@@ -112,6 +116,8 @@ def main():
             finally:
                 if recorder is not None:
                     recorder.close()
+                if args.detector == 'yolo':
+                    print(session.person_detector.report())
         except RuntimeError as error:
             parser.exit(1, f'{error}\n')
         return
@@ -135,6 +141,7 @@ def open_session(setup, args, gps_mode='auto'):
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
+    yolo = getattr(args, 'detector', 'truth') == 'yolo'
     if setup.map == 'hanagae':
         settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode)
         session = HanagaeSession(setup, RescueSortie(
@@ -143,9 +150,16 @@ def open_session(setup, args, gps_mode='auto'):
         from sim.world.view_wolmido import build_wolmido, wolmido_sea
         tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
         mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
-                                      wave_set=wolmido_sea(WAVE_HEIGHT_MAX), tide_drop=tide)
+                                      wave_set=wolmido_sea(WAVE_HEIGHT_MAX), tide_drop=tide, camera=yolo)
         session = WolmidoSession(setup, mission)
     _apply_wave_height(session, wave_height_on(setup.map) if setup.waves else 0.0)
+    if yolo:
+        from sim.robot.pose_detector import YoloPersonDetector
+        detector = session.person_detector = YoloPersonDetector(session, args.pose_model)
+        if setup.map == 'hanagae':
+            session.sortie.person_detector = detector
+        else:
+            session.mission.person_camera.detector = detector
     return session
 
 

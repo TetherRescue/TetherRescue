@@ -611,6 +611,7 @@ class SimWindow:
         run_sim._set_view_range(model)
         self.session, self.model = session, model
         self.view = RenderThread(model)
+        session.view_idle = self.view.idle   # 검출기가 수면 메시를 고쳐 써도 되는지 (vision_data.Collector.shoot)
         self.screen = _Screen(model)
         self._pick_scene = None
         self.inset = run_sim.BowCameraInset(model)

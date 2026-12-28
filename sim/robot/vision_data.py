@@ -173,7 +173,8 @@ class Collector:
         self.session = session
         self.world = self.session.world
         self.model, self.data = self.world.model, self.world.data
-        self.water = self.session.sortie.water
+        from sim.water.water import Water
+        self.water = next(part for part in self.world.parts if isinstance(part, Water))
         self.people = keypoints.people(self.model)
         self.keypoints, self.run_sim = keypoints, run_sim
         self.screen = sim_gui._Screen(self.model)
@@ -333,7 +334,8 @@ class Collector:
         cam = self.screen.cam
         cam.lookat[:], cam.distance, cam.azimuth, cam.elevation = free_camera(eye, look)
         self.screen.user_scn.ngeom = 0
-        mesh_id, hfield = self.session.sync_visuals(self.screen)
+        idle = getattr(self.session, 'view_idle', None)   # GUI 가 뒤 스레드에서 수면 메시를 올리는 중이면 고쳐 쓰지 않는다
+        mesh_id, hfield = self.session.sync_visuals(self.screen, surface=idle is None or idle())
         self._clean_user_scene()
         r = self.renderer
         r._gl_context.make_current()
