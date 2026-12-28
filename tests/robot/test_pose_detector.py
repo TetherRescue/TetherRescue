@@ -106,6 +106,7 @@ class Approach:
             tracker.update(0., tracked, .1)
         camera = N(settings=settings, tracker=tracker, keypoint_trackers={}, initial_guess=np.zeros(2))
         camera.estimate = lambda: camera.tracker.position(0.)
+        d.settings = settings
         d.sortie, d.mission = None, N(person_camera=camera, stage=N(value='APPROACH'))
         d.target, d.danger_xy, d.reported = target, None, np.zeros(2)
         return d
@@ -132,3 +133,31 @@ def test_restart_returns_to_where_the_victim_was():
     d.danger_xy = np.array([2., 1.])
     d._restart()
     assert np.allclose(d.expected()[0], (2., 1.))
+
+
+def test_tow_only_follows_people_beside_the_handle():
+    victim, bather = solid((10., .5)), solid((25., 0.), 'DANGER')
+    d = Approach(target=bather, tracked=(25., 0.))
+    d.danger_xy = np.array([10., 0.])       # 견인 중 detect 가 손잡이 자리로 둔다
+    assert d._pick([bather], 'TOW') is None           # 익수자가 화면 밖이어도 해변 사람으로 넘어가지 않는다
+    assert d._pick([bather, victim], 'TOW') is victim
+
+
+def test_tow_forgets_a_stale_track_and_keeps_the_handle_as_home():
+    from types import SimpleNamespace as N
+    d = Approach(tracked=(25., 0.))
+    d.mission.stage.value = 'TOW'
+    d.mission.grasp = N(target_site=0)
+    d.mission.world = N(data=N(site_xpos=np.array([[10., 0., 0.]])))
+    d.people, d.stats = pd.People(), dict(frames=0, people=0)
+    d._predict = lambda image: ([], [])
+    pose = camera()
+    d.detect((None, None, None), pose, N(time=1.))
+    assert d.camera.tracker.started                   # 잠깐 안 보이는 것은 그대로 둔다
+    d.detect((None, None, None), pose, N(time=10.))
+    assert not d.camera.tracker.started and np.allclose(d.camera.initial_guess, (10., 0.))
+    d.mission.world.data.site_xpos[0, 0] = 12.        # 배가 움직이면 따라간다
+    d.detect((None, None, None), pose, N(time=10.2))
+    assert np.allclose(d.camera.initial_guess, (12., 0.))
+    d.mission.stage.value = 'GRAB'                    # 손이 풀리면 마지막 손잡이 자리에서 다시 찾는다
+    assert np.allclose(d.home(), (12., 0.))

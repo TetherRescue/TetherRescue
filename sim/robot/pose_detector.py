@@ -13,6 +13,8 @@
             구조 접근 중에는 여기서 되돌린다: 정상이거나 LOST 초 넘게 못 보면 추적을 버리고 익수자가 있던 자리(home)로.
             (월미도 파도 1.5 m: 한 장 오검출을 쫓다 놓친 뒤 추정 자리가 50 m 넘게 흘러가, 다시 보인 익수자를 버렸다, 2026-12-28)
             잡기 대기 중에는 못 볼 때만 home 으로 되돌리고, 판정으로는 놓지 않는다 (배를 잡고 조용해진 익수자).
+            견인 중에는 익수자가 손잡이를 잡고 있으므로 손잡이 둘레의 사람만 고르고, 못 보면 손잡이 자리를 home 으로 둔다
+            (배 옆이 화면 밖일 때 해변 사람으로 넘어가, 손이 풀리자 그쪽으로 갔다, 2026-12-28 하나개 파도 1.5 m).
   몸 방향   얼굴 5점·어깨 2점을 평균 체형에 맞춰 돌려 본다 (fit_yaw)
 정답(누구인지)은 stats 기록에만 쓰고 고르는 데는 쓰지 않는다.
 """
@@ -214,6 +216,11 @@ class YoloPersonDetector:
             self.reported = np.array(self.camera.initial_guess if self.sortie is None else self.sortie.gps_fix, float)
         return self.reported
 
+    def handle(self):
+        """배 손잡이 자리 (월드 xy). 견인 중 익수자의 손이 있는 곳."""
+        mission = self.mission if self.sortie is None else self.sortie.mission
+        return np.array(mission.world.data.site_xpos[mission.grasp.target_site][:2])
+
     def _restart(self):
         """구조 접근 중 추적을 버리고 home 을 다시 본다 (HoldMission 은 추적이 없으면 initial_guess 로 간다)."""
         from sim.robot.person_camera import PersonTracker
@@ -270,7 +277,7 @@ class YoloPersonDetector:
             person.see(now, box, joints, z, pose.focal, xy, sigma, pose.right[:2])
         self.stats['frames'] += 1
         self.stats['people'] += len(people)
-        stage, tracker = self.stage, self.camera.tracker
+        stage = self.stage
         if self.target is not None and self.target.level == NORMAL and stage in ('SAIL', 'APPROACH'):
             self.stats['released'] += 1
             self.danger_xy = None
@@ -278,8 +285,12 @@ class YoloPersonDetector:
                 self.target, self.released = None, True
                 return None
             self._restart()
-        elif stage in ('APPROACH', 'GRAB') and tracker.started and now - tracker.last_seen > LOST:
+        if stage == 'TOW':
+            self.danger_xy = self.handle()
+        if stage != 'SAIL' and self.camera.tracker.started and now - self.camera.tracker.last_seen > LOST:
             self._restart()
+        if stage == 'TOW' and not self.camera.tracker.started:
+            self.camera.initial_guess = self.danger_xy.copy()
         pick = self._pick(people, stage)
         if pick is None:
             return None
@@ -291,12 +302,15 @@ class YoloPersonDetector:
         return self._detection(depth, pose, box, joints, z, rows, cols)
 
     def _pick(self, people, stage):
+        near = []
+        if stage in ('GRAB', 'TOW'):
+            near = [(float(np.linalg.norm(p.xy - self.home())), p.number, p) for p in people]
+            near = [item for item in near if item[0] <= TRACK_GATE + item[2].sigma]
+        if stage == 'TOW':
+            people = [item[2] for item in near]
         if self.target in people and self.camera.tracker.started and (stage in ('GRAB', 'TOW') or self.target.level == DANGER):
             return self.target
         if stage in ('GRAB', 'TOW'):
-            center, gate = (self.home(), TRACK_GATE) if stage == 'GRAB' else self.expected()
-            near = [(float(np.linalg.norm(p.xy - center)), p.number, p) for p in people]
-            near = [item for item in near if item[0] <= gate + item[2].sigma]
             return min(near)[2] if near else None
         known = [p for p in people if p.solid or p is self.target or stage == 'SAIL']
         danger = [p for p in known if p.level == DANGER]
