@@ -445,8 +445,12 @@
   배는 해안 근처에서 익수자 쪽을 본다. 실측 좌표·밀물 수면 상승·배·육지 충돌은 후속 작업이다.
 - 실행: `python -m sim.world.view_hanagae`. 조립 검사는 `tests/world/test_coast_map.py`.
 - 전체 틀 실행은 `python -m sim.run_sim`이다. 배는 모래사장에서 시작하고, 출항 후 익수자
-  수평 좌표를 GPS 목표로 자동 표기한 뒤 `PhaseManager`로 항해한다. 육지 충돌이 없어 대기 중
+  GPS를 목표로 `PhaseManager`가 항해한다. 육지 충돌이 없어 대기 중
   배 자세는 시나리오가 붙잡는다. GPS 기기 입력·운반 연출은 후속이다.
+- 익수자 GPS는 `RescueSortie.set_gps(x, y)`로 넣는다 (월드 좌표 [m], +x 해안·+y 북, 2026-12-24).
+  항해를 시작하기 전(`can_set_gps`)까지 다시 넣을 수 있고, 그 뒤에는 `RuntimeError`, 바다 밖이거나 유한하지 않은 값은
+  `ValueError`다. `SortieSettings.gps_mode`가 `'auto'`(기본)면 넣지 않았을 때 익수자 수평 좌표를 쓰고, `'manual'`이면
+  넣을 때까지 물 위에서 기다린다. GUI(`sim_gui`)로 연 하나개만 `'manual'`이며 3D 화면 클릭으로 넣는다.
 
 ## 최신 main 선체 통합 (2026-11-13)
 
