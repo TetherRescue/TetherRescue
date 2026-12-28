@@ -1,6 +1,7 @@
 """하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 찍기 → 항해 → 사람이 배를 잡음 → 견인.
 
 GPS 는 set_gps(x, y) 로 넣는다. 안 넣으면 익수자 실제 좌표를 자동으로 쓰고(gps_mode='auto', 기본), 'manual' 이면 넣을 때까지 기다린다.
+2026-12-28 미현: 'report' 는 익수자를 본 사람의 신고(방향 + 눈대중 거리, victim_report.py)로 정한다. GUI 가 쓴다.
 
 2026-12-02 동경: 도착 뒤 월미도와 같은 구조 흐름을 잇는다. 견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지.
 견인 중에도 배 카메라로 암초를 돌아간다.
@@ -22,6 +23,7 @@ from sim.world.coast_map import (
     sand_waterline_x, water_launch_pose, _set_boat_pose,
 )
 from sim.world.shore_call import ShoreCall
+from sim.world.victim_report import ReportSettings, make_report
 
 
 class SortieStage(str, Enum):
@@ -127,8 +129,10 @@ class SortieSettings:
     #   몸 방향을 잡는다 (person_camera.BodyPrior.yaw_from_arms). 하나개 40·60·120·200 m 잔잔, 40·120·200 m 파도 0.2 m
     #   모두 COMPLETE. 구명환이 떨어진 곳 → 손: 잔잔 0.15~0.19 m, 파도 0.69~1.36 m (파도에 밀려 와서 잡음)
     aim: str = 'camera'
-    # 익수자 GPS: 'auto' = 안 찍었으면 익수자 실제 좌표를 쓴다, 'manual' = set_gps 로 찍을 때까지 물 위에서 기다린다
+    # 익수자 GPS: 'auto' = 안 찍었으면 익수자 실제 좌표를 쓴다, 'manual' = set_gps 로 찍을 때까지 물 위에서 기다린다,
+    #   'report' = 익수자를 본 사람의 신고로 정한다 (오차 크기는 report)
     gps_mode: str = 'auto'
+    report: ReportSettings = field(default_factory=ReportSettings)
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
@@ -142,8 +146,8 @@ class SortieSettings:
         for name in ('search_look_seconds', 'search_radius', 'search_timeout'):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f'{name}은 유한한 양수여야 합니다.')
-        if self.gps_mode not in ('auto', 'manual'):
-            raise ValueError("gps_mode는 'auto' 또는 'manual'입니다.")
+        if self.gps_mode not in ('auto', 'manual', 'report'):
+            raise ValueError("gps_mode는 'auto', 'manual', 'report' 중 하나입니다.")
         if not isinstance(self.rescue, bool):
             raise ValueError('rescue는 True/False여야 합니다.')
         if not math.isfinite(self.rescue_range) or self.rescue_range <= 6.0:
@@ -151,13 +155,14 @@ class SortieSettings:
 
 
 class RescueSortie:
-    """전체 틀의 한 에피소드. 익수자 GPS 는 set_gps 로 찍거나 자동으로 정한다 (SortieSettings.gps_mode)."""
+    """전체 틀의 한 에피소드. 익수자 GPS 는 신고로 받거나, set_gps 로 찍거나, 자동으로 정한다 (SortieSettings.gps_mode)."""
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
         self.settings = SortieSettings() if settings is None else settings
         self._assemble(waves, splash_sea)
         self.stage = SortieStage.STOWED
         self.gps_fix = None
+        self.report = None   # 신고자가 알려 준 방향·거리 (VictimReport, gps_mode='report')
         self.controller = None
         self.mission = None
         self.person_camera = None   # 항해 시작 때 켠다
@@ -236,6 +241,14 @@ class RescueSortie:
             raise ValueError(f'GPS 좌표 ({x:.1f}, {y:.1f})는 바다 밖입니다.')
         self.gps_fix = np.array([x, y])
 
+    def _take_report(self):
+        """발견 연출의 사람이 익수자를 가리키고 나면 그 자리에서 한 신고를 받는다. 연출을 건너뛰면 처음에 받는다."""
+        if self.settings.gps_mode != 'report' or self.gps_fix is not None or self.shore.phase_name() in ('walk', 'spot'):
+            return
+        caller = next(beat['p1'] for beat in self.shore.route.beats if beat['name'] == 'spot')
+        self.report = make_report(caller[:2], self.world.data.xpos[self.human.body_id, :2], self.settings.report)
+        self.gps_fix = self.report.point_within(*self._search_limits())   # 눈대중이 길어도 배가 갈 수 있는 바다 안으로
+
     def readings(self):
         boat = self.world.data.xpos[self.robot.body_id]
         victim = self.world.data.xpos[self.human.body_id]
@@ -258,6 +271,8 @@ class RescueSortie:
 
     def step(self):
         world = self.world
+        if self.can_set_gps:
+            self._take_report()
         if self.stage == SortieStage.STOWED:
             finished = self.shore.play_step(world, self.robot)
             if finished:
@@ -499,7 +514,7 @@ class RescueSortie:
                 and self.world.data.time - self._afloat_since + 1e-12 >= self.settings.launch_hold)
 
     def _start_transit(self):
-        """찍은 GPS 로 항해를 시작한다. 안 찍었으면(auto) 지금 익수자 수평 좌표를 쓴다."""
+        """신고받거나 찍은 GPS 로 항해를 시작한다. 없으면(auto) 지금 익수자 수평 좌표를 쓴다."""
         if self.gps_fix is None:
             self.gps_fix = self.world.data.xpos[self.human.body_id, :2].copy()
         target = self.gps_fix.copy()   # 기록용 gps_fix 와 제어 목표를 따로 둔다

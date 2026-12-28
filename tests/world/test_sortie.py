@@ -6,6 +6,7 @@ mujoco = pytest.importorskip('mujoco')
 
 from sim.world.coast_map import SHORE_X
 from sim.world.sortie import RescueSortie, SortieSettings, SortieStage
+from sim.world.victim_report import ReportSettings, make_report
 
 
 def test_boat_starts_on_land_then_auto_marks_victim_gps():
@@ -314,6 +315,42 @@ def test_target_moves_only_after_consecutive_sightings_and_stays_when_lost():
     spot[:] = -90., 5.   # 못 본 동안의 추정은 따라가지 않는다
     frame(0)
     np.testing.assert_allclose(sortie.controller.target_xy, (-60., 0.))
+
+
+def test_report_sends_the_boat_without_a_click_to_the_reported_spot():
+    report = ReportSettings(seed=5)
+    sortie = _afloat_sortie(gps_mode='report', report=report)
+    victim = sortie.world.data.xpos[sortie.human.body_id, :2].copy()
+    _run(sortie, .2)
+    assert sortie.stage == SortieStage.TRANSIT and not sortie.waiting_for_gps
+    spot = next(beat['p1'] for beat in sortie.shore.route.beats if beat['name'] == 'spot')[:2]   # 신고자가 선 자리
+    assert sortie.report == make_report(spot, victim, report)
+    np.testing.assert_allclose(sortie.gps_fix, sortie.report.point_within(*sortie._search_limits()))
+    np.testing.assert_allclose(sortie.controller.target_xy, sortie.gps_fix)
+    assert np.linalg.norm(sortie.gps_fix - victim) > 1.   # 배는 실제 좌표를 받지 않는다
+    sortie.close()
+
+
+def test_report_comes_only_after_the_passerby_has_pointed_at_the_victim():
+    sortie = RescueSortie(settings=SortieSettings(launch_delay=.05, victim_range=40., rescue=False, gps_mode='report'))
+    seen = []
+    while sortie.report is None:
+        assert sortie.stage == SortieStage.STOWED and sortie.gps_fix is None
+        seen.append(sortie.shore.phase_name())
+        sortie.step()
+    assert {'walk', 'spot'} <= set(seen) and 'push' not in seen
+    first = sortie.report
+    _run(sortie, .1)
+    assert sortie.report is first   # 신고는 한 번만 받는다
+    sortie.close()
+
+
+def test_auto_and_manual_get_no_report():
+    for mode in ('auto', 'manual'):
+        sortie = _afloat_sortie(gps_mode=mode)
+        _run(sortie, .1)
+        assert sortie.report is None
+        sortie.close()
 
 
 def test_gps_mode_must_be_known():
