@@ -340,14 +340,15 @@ def test_only_a_click_without_drag_marks_gps():
     assert marks == [(100, 100)] and azimuth() != before
 
 
-def test_hanagae_boat_waits_until_the_victim_is_clicked():
+@pytest.mark.parametrize('name', run_sim.MAPS)
+def test_boat_waits_until_the_victim_is_clicked(name):
     tk = pytest.importorskip('tkinter')
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip('display 없음')
-    setup = run_sim.SceneSetup('hanagae', waves=True)
-    state = {'setup': setup, 'quit': False, 'wave_height': run_sim.WAVE_HEIGHT_ON_HANAGAE}
+    setup = run_sim.SceneSetup(name, waves=True)
+    state = {'setup': setup, 'quit': False, 'wave_height': run_sim.wave_height_on(name)}
     session, seen, failures = None, {}, []
     try:
         window = sim_gui.SimWindow(root, state)
@@ -413,28 +414,6 @@ def test_hanagae_boat_waits_until_the_victim_is_clicked():
     finally:
         if session is not None:
             session.sortie.close()
-        root.destroy()
-
-
-def test_gps_button_is_shown_only_on_hanagae():
-    from types import SimpleNamespace
-    tk = pytest.importorskip('tkinter')
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip('display 없음')
-    try:
-        window = sim_gui.SimWindow(root, {'setup': run_sim.SceneSetup('wolmido'), 'quit': False})
-        hanagae = SimpleNamespace(sortie=SimpleNamespace(
-            can_set_gps=True, gps_fix=None, failure=None, stage=SimpleNamespace(value='LAUNCHING')))
-        bar = window.gps_button.master
-        for session, shown in ((SimpleNamespace(), False), (hanagae, True), (SimpleNamespace(), False), (hanagae, True)):
-            window.session = session   # 맵을 바꿔도 같은 창을 쓴다
-            window._refresh_gps()
-            assert (window.gps_button in bar.pack_slaves()) is shown
-        order = bar.pack_slaves()
-        assert order.index(window.gps_button) == order.index(window.follow_button) - 1   # 원래 자리로 돌아온다
-    finally:
         root.destroy()
 
 

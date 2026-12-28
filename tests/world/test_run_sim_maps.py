@@ -294,6 +294,10 @@ def test_gps_is_marked_automatically_unless_the_scene_is_opened_for_clicks():
     setup = SceneSetup('hanagae', waves=False)
     assert open_session(setup, _args()).sortie.settings.gps_mode == 'auto'
     assert open_session(setup, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
+    wolmido = SceneSetup('wolmido', waves=False)
+    automatic = open_session(wolmido, _args())   # 월미도 'auto' 는 예전처럼 바로 구조한다 (측정 기준 유지)
+    assert automatic.sortie is None and automatic.mission is not None
+    assert open_session(wolmido, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
 
 
 def test_failed_search_is_named_on_the_status_text_monitor_and_dashboard():
