@@ -287,3 +287,32 @@ def test_wave_scaling_keeps_steepness_above_base():
     assert big[0][0] / big[0][1] == pytest.approx(base[0][0] / base[0][1])
     small = scale_wave_components(base, .5)
     assert [c[1] for c in small] == pytest.approx([12., 5.])
+
+
+def test_gps_is_marked_automatically_unless_the_scene_is_opened_for_clicks():
+    """--viewer·--headless·결과 대시보드는 클릭할 화면이 없어 익수자 좌표를 자동으로 쓴다 (GUI 만 'manual')."""
+    setup = SceneSetup('hanagae', waves=False)
+    assert open_session(setup, _args()).sortie.settings.gps_mode == 'auto'
+    assert open_session(setup, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
+    wolmido = SceneSetup('wolmido', waves=False)
+    automatic = open_session(wolmido, _args())   # 월미도 'auto' 는 예전처럼 바로 구조한다 (측정 기준 유지)
+    assert automatic.sortie is None and automatic.mission is not None
+    assert open_session(wolmido, _args(), gps_mode='manual').sortie.settings.gps_mode == 'manual'
+
+
+def test_failed_search_is_named_on_the_status_text_monitor_and_dashboard():
+    """익수자를 못 찾고 끝나면 상태 글자·모니터·결과 대시보드에 단계 이름과 이유가 나온다."""
+    from sim.world.monitor import STAGE_TEXT
+    from sim.world.results_dashboard import _Scene
+    from sim.world.sortie import SortieStage
+    from sim.world.watchdog import Failure, FailureCode
+    session = open_session(SceneSetup('hanagae', waves=False), _args())
+    sortie = session.sortie
+    sortie.stage = SortieStage.SEARCH
+    assert 'searching' in session.lines() and STAGE_TEXT['SEARCH'] == '수색'
+    sortie.stage = SortieStage.FAILED
+    sortie.failure = Failure(FailureCode.STAGE_TIMEOUT, 'SEARCH', 50., '익수자를 찾지 못했습니다')
+    assert 'person not found' in session.lines()
+    scene = _Scene.__new__(_Scene)
+    scene.session = session
+    assert scene.outcome() == ('FAILED', 'STAGE_TIMEOUT: 익수자를 찾지 못했습니다')

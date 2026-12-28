@@ -116,21 +116,30 @@ def main():
     _flush_and_exit(0)
 
 
-def open_session(setup, args):
+def open_session(setup, args, gps_mode='auto'):
     """맵을 조립한다. 파도는 항상 넣고, 처음 높이만 setup.waves로 정한다 (잔잔 0, 출렁임 wave_height_on).
+
+    gps_mode: 익수자 GPS (SortieSettings.gps_mode). GUI 는 클릭으로 찍으므로 'manual' 로 부른다.
+      월미도는 'manual' 이면 하나개처럼 GPS 로 가서 카메라로 찾는다 (wolmido_sortie). 'auto' 는 예전처럼 익수자의
+      실제 좌표로 바로 구조한다 (결과 대시보드·화면 없는 실행의 측정 기준을 그대로 두려고).
 
     파도가 없는 세계는 출렁이는 수면 형상이 아예 없어서, 나중에 슬라이더를 올려도 배만 흔들리고 화면은 평평했다.
     """
     if setup.map == 'hanagae':
-        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range)
+        settings = SortieSettings(launch_delay=args.launch_delay, victim_range=args.victim_range, gps_mode=gps_mode)
         session = HanagaeSession(setup, RescueSortie(
             waves=(), settings=settings, splash_sea=True, skip_intro=setup.skip_launch))
     else:
         from sim.world.view_wolmido import build_wolmido, wolmido_sea
         tide = 0.0 if setup.tide == 'high' else config.Wolmido.LOW_TIDE_DROP
-        mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True,
-                                      wave_set=wolmido_sea(WAVE_HEIGHT_MAX), tide_drop=tide)
-        session = WolmidoSession(setup, mission)
+        sea = wolmido_sea(WAVE_HEIGHT_MAX)
+        if gps_mode == 'manual':
+            from sim.world.wolmido_sortie import WolmidoSortie
+            session = WolmidoSession(setup, sortie=WolmidoSortie(
+                weather=setup.weather, waves=sea, tide_drop=tide, gps_mode=gps_mode, skip_intro=setup.skip_launch))
+        else:
+            mission, _map = build_wolmido('calm', weather=setup.weather, struggle=True, wave_set=sea, tide_drop=tide)
+            session = WolmidoSession(setup, mission)
     _apply_wave_height(session, wave_height_on(setup.map) if setup.waves else 0.0)
     return session
 
@@ -167,7 +176,7 @@ class HanagaeSession:
         impact = getattr(water, 'impact', None)
         if impact is not None:
             impact.update(now)
-        self._draw_gps(viewer.user_scn)
+        _draw_gps(viewer.user_scn, self.sortie.gps_fix)
         struggle = next((part for part in self.world.parts if isinstance(part, Struggle)), None)
         if struggle is not None:
             struggle.draw(viewer.user_scn, self.world.model, self.world.data)
@@ -194,50 +203,64 @@ class HanagaeSession:
 
     def lines(self):
         from sim.world.coast_map import SHORE_X
-        state = self.sortie.readings()
-        if not self.sortie.shore.done:
-            return (f"Now    {self.sortie.shore.label()}\n"
-                    f"Time   {state['time']:.1f} s\n"
-                    f"Boat   with the passerby")
-        stage = {'STOWED': 'on the beach', 'LAUNCHING': 'entering water',
-                 'TRANSIT': 'heading out', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
-                 'COMPLETE': 'COMPLETE', 'FAILED': 'FAILED'}.get(state['stage'], state['stage'])
-        boat = state['boat_xy'][0]
-        place = f'{-boat:.0f} m offshore' if boat < SHORE_X else f'{boat - SHORE_X:.0f} m inland'
-        if 'rescue_phase' in state:
-            return (f"Stage  {stage} / {state['rescue_phase']}\nTime   {state['time']:.1f} s\nBoat   {place}\n"
-                    f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
-        goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
-        return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
+        return _sortie_lines(self.sortie, SHORE_X, 'with the passerby')
 
-    def _draw_gps(self, scene):
-        import mujoco
-        scene.ngeom = 0
-        gps = self.sortie.gps_fix
-        if gps is None:
-            return
-        start = np.array([*gps, config.WaterParams.SURFACE_Z + .4])
-        end = start + np.array([0, 0, 1.2])
-        geom = scene.geoms[0]
-        mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_ARROW, np.zeros(3), np.zeros(3),
-                            np.eye(3).ravel(), [.2, 1., .3, 1.])
-        mujoco.mjv_connector(geom, mujoco.mjtGeom.mjGEOM_ARROW, .08, start, end)
-        scene.ngeom = 1
+
+def _sortie_lines(sortie, shore_x, intro_place):
+    """GPS 출동(RescueSortie)의 상태 글자. shore_x: 앞바다 거리를 재는 물가 x, intro_place: 발견 연출 동안 배가 있는 곳."""
+    state = sortie.readings()
+    if not sortie.shore.done:
+        return (f"Now    {sortie.shore.label()}\n"
+                f"Time   {state['time']:.1f} s\n"
+                f"Boat   {intro_place}")
+    stage = {'STOWED': 'on the beach', 'LAUNCHING': 'entering water',
+             'TRANSIT': 'heading out', 'SEARCH': 'searching', 'ARRIVED': 'at the person', 'RESCUE': 'rescue',
+             'COMPLETE': 'COMPLETE', 'FAILED': 'FAILED'}.get(state['stage'], state['stage'])
+    boat = state['boat_xy'][0]
+    place = f'{shore_x - boat:.0f} m offshore' if boat < shore_x else f'{boat - shore_x:.0f} m inland'
+    if 'rescue_phase' in state:
+        return (f"Stage  {stage} / {state['rescue_phase']}\nTime   {state['time']:.1f} s\nBoat   {place}\n"
+                f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
+    goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
+    if sortie.failure is not None:   # 구조를 시작하기 전에 실패: 지금은 익수자를 못 찾은 경우뿐
+        goal = 'person not found near GPS'
+    return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
+
+
+def _draw_gps(scene, gps):
+    """장식 장면을 비우고, 찍은 GPS 자리에 초록 화살표를 그린다."""
+    import mujoco
+    scene.ngeom = 0
+    if gps is None:
+        return
+    start = np.array([*gps, config.WaterParams.SURFACE_Z + .4])
+    end = start + np.array([0, 0, 1.2])
+    geom = scene.geoms[0]
+    mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_ARROW, np.zeros(3), np.zeros(3),
+                        np.eye(3).ravel(), [.2, 1., .3, 1.])
+    mujoco.mjv_connector(geom, mujoco.mjtGeom.mjGEOM_ARROW, .08, start, end)
+    scene.ngeom = 1
 
 
 class WolmidoSession:
-    def __init__(self, setup, mission):
+    """sortie 를 주면 GPS 로 찾아가는 출동 (wolmido_sortie), mission 을 주면 익수자의 실제 좌표로 바로 구조."""
+
+    def __init__(self, setup, mission=None, sortie=None):
         from sim.world.shore_call import ShoreCall
         from sim.world.weather_wolmido import WolmidoWeather
         self.setup = setup
         self.title = 'WOLMIDO'
-        self.mission = mission
-        self.world = mission.world
+        self.sortie = sortie
+        self._mission = mission
+        self.world = (mission if sortie is None else sortie).world
+        self.robot = (mission if sortie is None else sortie).robot
         self.cruise = 2.0
-        self.sky = next((part for part in mission.world.parts if isinstance(part, WolmidoWeather)), None)
+        self.sky = next((part for part in self.world.parts if isinstance(part, WolmidoWeather)), None)
         self.foggy = bool(self.sky and self.sky.foggy)
-        self.shore = next((part for part in mission.world.parts if isinstance(part, ShoreCall)), None)
-        if self.shore is not None and setup.skip_launch:
+        self.shore = next((part for part in self.world.parts if isinstance(part, ShoreCall)), None)
+        if sortie is not None:
+            pass   # 발견 연출은 sortie 가 스스로 켜거나 건너뛴다
+        elif self.shore is not None and setup.skip_launch:
             import mujoco
             self.shore.elapsed = self.shore.duration
             self.shore.done = True
@@ -245,10 +268,15 @@ class WolmidoSession:
             self.shore.write(self.world.model, self.world.data)
             mujoco.mj_forward(self.world.model, self.world.data)
         elif self.shore is not None:
-            self.shore.arm(self.world, mission.robot, mission)
+            self.shore.arm(self.world, self.robot, mission)
         # 방파제·해변·앞바다가 같이 들어오는 고정 시점.
         self.look = np.array([-16.0, 8.0, 1.5])
         self.distance = 72.0
+
+    @property
+    def mission(self):
+        """잡기 구조 (HoldMission). GPS 출동은 익수자를 찾은 뒤에 생기고 그전에는 None."""
+        return self._mission if self.sortie is None else self.sortie.mission
 
     @property
     def speed(self):
@@ -257,6 +285,9 @@ class WolmidoSession:
         return self.cruise
 
     def step(self):
+        if self.sortie is not None:
+            self.sortie.step()
+            return self.sortie.done
         if self.shore is not None and not self.shore.done:
             self.shore.play_step(self.world, self.mission.robot)
             return False
@@ -274,7 +305,7 @@ class WolmidoSession:
         from sim.world.struggle import Struggle
         from sim.world.wave_visual import WaveSurface
         world = self.world
-        viewer.user_scn.ngeom = 0
+        _draw_gps(viewer.user_scn, None if self.sortie is None else self.sortie.gps_fix)
         struggle = next((part for part in world.parts if isinstance(part, Struggle)), None)
         wave = next((part for part in world.parts if isinstance(part, WaveSurface)), None)
         if struggle is not None:
@@ -284,7 +315,7 @@ class WolmidoSession:
         from sim.water.water import Water
         water = next((part for part in world.parts if isinstance(part, Water)), None)
         if water is not None:
-            _draw_wake(self, viewer, water, self.mission.robot)
+            _draw_wake(self, viewer, water, self.robot)
         if self.sky is not None:
             self.sky.draw_fog(viewer.user_scn, viewer.cam, world.data.time)
             self.sky.draw_rain(viewer.user_scn, viewer.cam.lookat, world.data.time)
@@ -295,6 +326,8 @@ class WolmidoSession:
         return None, None
 
     def lines(self):
+        if self.sortie is not None:
+            return _sortie_lines(self.sortie, config.Wolmido.WALL_FACE_X, 'on the sand')
         if self.shore is not None and not self.shore.done:
             return (f"Now    {self.shore.label()}\n"
                     f"Time   {self.world.data.time:.1f} s\n"
@@ -387,7 +420,7 @@ def scale_wave_components(base, scale):
 
 
 def _apply_boat_speed(session, speed):
-    """슬라이더 배 속도 [m/s]. 하나개는 사람 쪽으로 가는 항해 속도, 월미도는 사람을 끌고 오는 견인 속도다.
+    """슬라이더 배 속도 [m/s]. GPS 로 가는 동안(하나개, GUI 월미도)은 항해 속도, 사람을 끌고 오는 동안은 견인 속도다.
 
     실제 속도는 추진기 힘이 정한다. 하나개 잔잔한 물에서 약 4 m/s가 한계이고(config.Thruster),
     월미도 견인은 사람을 끄는 저항 때문에 그보다 훨씬 느리다.
@@ -1368,29 +1401,36 @@ class TrackingInset:
         self.label = ''
         self._camera = None
         self._last_time = 0.0
-        self._pending = set()          # 아직 회전대 렌더러에 안 올린 수면 메시
+        self._pending = set()          # 아직 회전대 렌더러에 안 올린 수면 메시 (하나개)
+        self._pending_hfields = set()  # 아직 안 올린 수면 높이맵 (월미도)
         self._uploaded_time = None
 
-    def update(self, data, camera, mesh_id=None, render=True):
+    def update(self, data, camera, mesh_id=None, render=True, hfield_id=None):
         import mujoco
         now = float(data.time)
         if camera is None:
             self._pending.clear()
+            self._pending_hfields.clear()
             self.image, self.label, self._camera = None, '', None
             return
         # 회전대 렌더러에도 출렁이는 수면을 올린다 (검출 영상도 같은 수면을 보게). 매 프레임이 아니라
         # 이 작은 화면을 그릴 때와 사람 검출 주기 (settings.update_hz) 마다만: 검출 영상의 수면은 그 주기만큼 늦을 수 있다
         self._pending.update(_mesh_ids(mesh_id))
+        if hfield_id is not None:
+            self._pending_hfields.add(int(hfield_id))
         render_due = render and not (camera is self._camera and self.image is not None
                                      and 0.0 <= now - self._last_time < 1.0 / self.HZ)
         detect_due = (self._uploaded_time is None
                       or not 0.0 <= now - self._uploaded_time < 1.0 / camera.settings.update_hz)
-        if self._pending and (render_due or detect_due):
+        if (self._pending or self._pending_hfields) and (render_due or detect_due):
             renderer = camera.gimbal.renderer
             renderer._gl_context.make_current()
             for mesh in sorted(self._pending):
                 mujoco.mjr_uploadMesh(camera.world.model, renderer._mjr_context, mesh)
+            for hfield in sorted(self._pending_hfields):
+                mujoco.mjr_uploadHField(camera.world.model, renderer._mjr_context, hfield)
             self._pending.clear()
+            self._pending_hfields.clear()
             self._uploaded_time = now
         if not render:
             self.image, self.label, self._camera = None, '', None
