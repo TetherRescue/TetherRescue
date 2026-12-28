@@ -23,6 +23,8 @@
   high   수면 위 2~10 m, 8~60 m (해변 감시탑·드론. 경보·GPS 찍기용 감시 카메라)
   near   --near 일 때만: 배 추적 카메라 자리 그대로 (구조가 진행되는 동안) 또는 익수자 0.6~3 m 앞.
          위 두 종류는 3 m 보다 가까운 장면이 없어서 배가 붙은 뒤 검출이 무너졌다 (2026-12-23, run_sim --record)
+  far    --far 일 때만: 배가 다가가는 동안의 추적 카메라 자리, 또는 위 boat·high 를 20~90 m 떨어져서.
+         가까운 장면을 더한 뒤 25~50 m 익수자 검출이 83% → 75% 로 떨어져서 넣었다 (2026-12-23)
   보는 방향은 목표 사람 쪽에서 무작위로 조금 비튼다 → 사람이 화면 가운데에만 있지 않게.
   카메라는 땅(모래) 속에 두지 않는다.
 
@@ -59,6 +61,11 @@ class DataSettings:
     empty_share: float = .08          # 사람 없는 바다를 볼 확률 (오탐 줄이기)
     high_share: float = .3            # 높은 감시 카메라 비율
     jpeg_quality: int = 92
+    boat_distance: tuple = (3., 45.)  # boat 카메라: 목표까지 거리 [m]
+    high_distance: tuple = (8., 60.)  # high 카메라: 목표까지 거리 [m]
+    track_share: float = 0.           # 배 추적 카메라 자리에서 찍는 비율 (--far)
+    track_min: float = 12.            # 추적 카메라가 익수자에 이보다 가까우면 안 찍는다 [m] (--far)
+    unseen_keep: float = 1.           # train 에서 익수자가 안 보이는 장을 남기는 비율 (--far: 파도에 가린 장이 70%)
     near: bool = False                # 가까운 장면만 (배 추적 카메라 + 익수자 바로 앞)
     near_boat_share: float = .7       # near 중 배 추적 카메라 자리에서 찍는 비율
     near_range: tuple = (.6, 3.)      # near 나머지: 익수자까지 거리 [m]
@@ -246,9 +253,9 @@ class Collector:
         fovy = 30. if rng.random() < .6 else float(rng.uniform(30, 60))
         for _ in range(30):
             if high:
-                dist, lift = math.exp(rng.uniform(math.log(8), math.log(60))), rng.uniform(2, 10)
+                dist, lift = math.exp(rng.uniform(*np.log(s.high_distance))), rng.uniform(2, 10)
             else:
-                dist, lift = math.exp(rng.uniform(math.log(3), math.log(45))), rng.uniform(.3, .9)
+                dist, lift = math.exp(rng.uniform(*np.log(s.boat_distance))), rng.uniform(.3, .9)
             az = rng.uniform(0, 2 * math.pi)
             eye = target + dist * np.array([math.cos(az), math.sin(az), 0.])
             eye[2] = self.surface(eye[0], eye[1]) + lift
@@ -260,6 +267,24 @@ class Collector:
             return eye, look, fovy, 'high' if high else 'boat', target_person
         return None
 
+    def _track_view(self, camera, fovy, half_h, half_v, kind):
+        """배 추적 카메라 자리·방향을 조금 흔든 시점."""
+        rng, pose = self.rng, camera.gimbal.pose(self.data)
+        eye = pose.position + rng.uniform(-.08, .08, 3)
+        look = turn(eye, eye + pose.forward, rng.uniform(-.5, .5) * half_h, rng.uniform(-.5, .5) * half_v)
+        return eye, look, fovy, kind, 'human'
+
+    def sample_far_view(self, points):
+        """먼 장면 하나: 다가가는 배의 추적 카메라, 아니면 거리만 늘린 sample_view."""
+        s = self.s
+        camera = self.session.sortie.person_camera
+        if camera is not None and self.rng.random() < s.track_share:
+            away = np.linalg.norm(camera.gimbal.mount(self.data) - points['human'].mean(axis=0))
+            if away >= s.track_min:
+                half_v = math.radians(30.) / 2
+                return self._track_view(camera, 30., math.atan(math.tan(half_v) * s.width / s.height), half_v, 'far_boat')
+        return self.sample_view(points)
+
     def sample_near_view(self, points):
         """가까운 장면 하나 (sample_view 와 같은 형식). 배에 가려진 장면도 그대로 쓴다 (실제로 그렇게 보인다)."""
         rng, s = self.rng, self.s
@@ -268,10 +293,7 @@ class Collector:
         half_h = math.atan(math.tan(half_v) * s.width / s.height)
         camera = self.session.sortie.person_camera
         if camera is not None and rng.random() < s.near_boat_share:
-            pose = camera.gimbal.pose(self.data)
-            eye = pose.position + rng.uniform(-.08, .08, 3)
-            look = turn(eye, eye + pose.forward, rng.uniform(-.5, .5) * half_h, rng.uniform(-.5, .5) * half_v)
-            return eye, look, fovy, 'near_boat', 'human'
+            return self._track_view(camera, fovy, half_h, half_v, 'near_boat')
         target = points['human'].mean(axis=0)
         for _ in range(30):
             az, dist = rng.uniform(0, 2 * math.pi), rng.uniform(*s.near_range)
@@ -393,12 +415,16 @@ def run_episode(index, out, settings, seed, split):
                     break
                 points = c.keypoints.all_world_points(c.world)
                 for v in range(settings.views):
-                    view = c.sample_near_view(points) if settings.near else c.sample_view(points)
+                    view = (c.sample_near_view(points) if settings.near else
+                            c.sample_far_view(points) if settings.track_share else c.sample_view(points))
                     if view is None:
                         continue
                     eye, look, fovy, kind, target = view
                     image, who, depth, rotation, focal = c.shoot(eye, look, fovy)
                     found = c.labels(points, eye, rotation, focal, who, depth)
+                    if (split == 'train' and settings.unseen_keep < 1 and all(role_of(f[0]) != 'victim' for f in found)
+                            and rng.random() >= settings.unseen_keep):
+                        continue
                     name = f'e{index:04d}_t{int(round(t * 10)):04d}_v{v}'
                     Image.fromarray(image).save(images / f'{name}.jpg', quality=settings.jpeg_quality)
                     lines = [yolo_line(box, uv, flags, settings.width, settings.height)
@@ -451,9 +477,14 @@ def main(argv=None):
     p.add_argument('--seconds', type=float, default=DataSettings.seconds)
     p.add_argument('--views', type=int, default=DataSettings.views)
     p.add_argument('--val-every', type=int, default=5, help='장면 번호가 이 수의 배수면 val (장면 단위로 나눔)')
-    p.add_argument('--near', action='store_true', help='3 m 안쪽·배 추적 카메라 장면만 (익수자 20~60 m, --seconds 50 권장)')
+    near_far = p.add_mutually_exclusive_group()
+    near_far.add_argument('--far', action='store_true', help='먼 장면만 (익수자 20~90 m)')
+    near_far.add_argument('--near', action='store_true', help='3 m 안쪽·배 추적 카메라 장면만 (익수자 20~60 m, --seconds 50 권장)')
     a = p.parse_args(argv)
     settings = DataSettings(seconds=a.seconds, views=a.views)
+    if a.far:
+        settings = dataclasses.replace(settings, track_share=.35, unseen_keep=.35, victim_range=(50., 150.), victim_share=.75,
+                                       boat_distance=(20., 80.), high_distance=(25., 90.))
     if a.near:
         settings = dataclasses.replace(settings, near=True, victim_range=(20., 60.))
     out = Path(a.out)
