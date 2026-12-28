@@ -233,7 +233,7 @@ def _sortie_lines(sortie, shore_x, intro_place):
                 f"Tow    {state['tow_progress']:.0f} / {state['tow_goal']:.0f} m")
     goal = 'not set yet' if state['distance_to_gps'] is None else f"{state['distance_to_gps']:.0f} m left"
     if sortie.failure is not None:   # 구조를 시작하기 전에 실패: 지금은 익수자를 못 찾은 경우뿐
-        goal = 'person not found near GPS'
+        goal = 'person not found'
     return f"Stage  {stage}\nTime   {state['time']:.1f} s\nBoat   {place}\nGoal   {goal}"
 
 

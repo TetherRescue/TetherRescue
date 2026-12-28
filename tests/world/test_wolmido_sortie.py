@@ -86,6 +86,7 @@ def test_reported_position_is_enough_to_find_the_victim():
     while sortie.stage != SortieStage.RESCUE and data.time < 60.:
         assert not session.step()
     assert sortie.stage == SortieStage.RESCUE, session.lines()
+    assert not sortie.settings.search_along_report   # 바다가 좁아 신고 방향을 따라가지 않고 둘레를 돈다
     victim = data.xpos[sortie.human.body_id, :2]
     assert np.linalg.norm(sortie.gps_fix - victim) > 5.   # 신고는 빗나갔고
     np.testing.assert_allclose(sortie.person_camera.initial_guess, victim, atol=1.5)   # 카메라로 찾았다

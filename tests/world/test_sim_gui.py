@@ -425,11 +425,14 @@ def test_gps_notice_tells_searching_and_not_found():
     report = VictimReport((4., 5.), 3.1, 183.)
     for mode in run_sim.GPS_MODES:
         text = lambda stage, failure=None: window._gps_text(SimpleNamespace(
-            settings=SimpleNamespace(gps_mode=mode), report=report,
+            settings=SimpleNamespace(gps_mode=mode), report=report, along_report=False,
             gps_fix=(-40., 20.), can_set_gps=False, stage=SimpleNamespace(value=stage), failure=failure))
         assert '둘러보는 중' in text('SEARCH')
         assert '찾지 못했습니다' in text('FAILED', failure=object()) and '처음부터' in text('FAILED', failure=object())
         assert '찾지 못했습니다' not in text('FAILED')   # 구조를 시작한 뒤의 실패는 다른 이유다
+    following = SimpleNamespace(settings=SimpleNamespace(gps_mode='report'), report=report, along_report=True,
+                                stage=SimpleNamespace(value='SEARCH'), failure=None)
+    assert '같은 방향으로 더 나아가며' in window._gps_text(following)
 
 
 def test_reported_position_is_shown_and_the_click_button_stays_off():

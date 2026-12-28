@@ -30,6 +30,13 @@ class ReportSettings:
             raise ValueError('distance_bias는 -1보다 큰 유한한 값이어야 합니다.')
 
 
+def _inside(start, step, southwest, northeast):
+    """start 를 지나 step 쪽으로 뻗은 선이 네모 범위에 들어가는 거리와 나가는 거리 [m]."""
+    step = np.where(np.abs(step) < 1e-9, 1e-9, step)   # 동서·남북과 나란한 선
+    enter, leave = np.sort((np.array([southwest, northeast]) - start) / step, axis=0)
+    return enter.max(), leave.min()
+
+
 @dataclass(frozen=True)
 class VictimReport:
     caller_xy: tuple    # 신고자 자리 (월드 [m])
@@ -38,11 +45,36 @@ class VictimReport:
 
     def point_within(self, southwest, northeast):
         """신고가 가리키는 자리 (월드 xy). 범위 밖이면 가리킨 방향은 두고 거리만 고쳐 범위 안으로 옮긴다."""
-        caller, step = np.array(self.caller_xy), np.array([math.cos(self.bearing), math.sin(self.bearing)])
-        # 가리킨 선이 동서·남북 범위에 들어가는 거리와 나가는 거리
-        enter, leave = np.sort((np.array([southwest, northeast]) - caller) / step, axis=0)
-        distance = min(max(self.distance, enter.max()), leave.min())
-        return np.clip(caller + distance * step, southwest, northeast)   # 선이 범위를 비켜 가면 가까운 끝
+        caller = np.array(self.caller_xy)
+        enter, leave = _inside(caller, self._step(), southwest, northeast)
+        distance = min(max(self.distance, enter), leave)
+        return np.clip(caller + distance * self._step(), southwest, northeast)   # 선이 범위를 비켜 가면 가까운 끝
+
+    def _step(self):
+        return np.array([math.cos(self.bearing), math.sin(self.bearing)])
+
+    def search_route(self, southwest, northeast, width, spacing):
+        """신고한 자리에 익수자가 없을 때 들를 자리들 (월드 xy, spacing [m] 이하 간격, 모두 범위 안).
+
+        1) 같은 방향으로 바다 끝까지  2) 바다가 넓은 쪽으로 width [m] 비켜 돌아온다  3) 반대쪽으로 비켜 다시 나간다.
+        돌아올 때는 신고한 자리보다 width 만큼 더 물가 쪽까지 온다 (거리를 길게 말했거나 방향이 틀려 지나친 경우)."""
+        def room(point, toward):
+            return _inside(point, toward, southwest, northeast)[1]
+
+        start, step = self.point_within(southwest, northeast), self._step()
+        left = np.array([-step[1], step[0]])
+        wide = max(left, -left, key=lambda side: room(start, side))
+        end = room(start, step)
+        corners = [start, start + end * step]
+        for side in (wide, -wide):
+            line = start + min(width, room(start, side)) * side
+            near, far = line - width * step, line + max(end, room(line, step)) * step
+            corners += [far, near] if side is wide else [near, far]
+        route = []
+        for a, b in zip(corners, corners[1:]):
+            count = max(math.ceil(np.linalg.norm(b - a) / spacing), 1)
+            route += [a + (b - a) * (i + 1) / count for i in range(count)]
+        return list(np.clip(route, southwest, northeast))
 
     def text(self):
         wind = _EIGHT_WINDS[round(self.bearing / (math.pi / 4)) % 8]

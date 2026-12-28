@@ -19,7 +19,8 @@ class WolmidoSortie(RescueSortie):
     def __init__(self, *, weather=None, waves=None, tide_drop=None, gps_mode='manual', report=None, skip_intro=False):
         self._scene_options = dict(weather=weather, tide_drop=tide_drop)
         super().__init__(waves=waves, skip_intro=skip_intro, settings=SortieSettings(
-            launch_delay=0., gps_mode=gps_mode, report=report or ReportSettings(), search_radius=SEARCH_RADIUS))
+            launch_delay=0., gps_mode=gps_mode, report=report or ReportSettings(), search_radius=SEARCH_RADIUS,
+            search_along_report=False))   # 바다가 좁아 신고가 빗나가도 26 m 이내다 (기본 오차로 4000번 계산) → 둘레만 돈다
         if not skip_intro:
             self.shore.arm(self.world, self.robot, None)   # 배를 모래 위로 옮겨 두고 발견 연출을 시작한다
 

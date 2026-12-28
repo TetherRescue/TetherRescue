@@ -5,7 +5,7 @@ import pytest
 mujoco = pytest.importorskip('mujoco')
 
 from sim.world.coast_map import SHORE_X
-from sim.world.sortie import RescueSortie, SortieSettings, SortieStage
+from sim.world.sortie import SEARCH_LEG, RescueSortie, SortieSettings, SortieStage
 from sim.world.victim_report import ReportSettings, make_report
 
 
@@ -329,6 +329,75 @@ def test_report_sends_the_boat_without_a_click_to_the_reported_spot():
     np.testing.assert_allclose(sortie.controller.target_xy, sortie.gps_fix)
     assert np.linalg.norm(sortie.gps_fix - victim) > 1.   # 배는 실제 좌표를 받지 않는다
     sortie.close()
+
+
+def test_short_report_is_followed_along_its_bearing_until_the_victim_is_seen():
+    """실제 150 m 인데 60 m 라고 한 신고: 그 자리에 멈추지 않고 같은 방향으로 더 가서 찾는다."""
+    exact_but_short = ReportSettings(gps_error=0., bearing_error_deg=0., distance_error=0., distance_bias=-.6)
+    sortie = RescueSortie(settings=SortieSettings(launch_hold=.05, victim_range=150., gps_mode='report',
+                                                  report=exact_but_short), skip_intro=True)
+    data, boat, stages = sortie.world.data, sortie.robot.body_id, []
+    try:
+        while sortie.stage != SortieStage.RESCUE:
+            sortie.step()
+            if not stages or stages[-1] != sortie.stage:
+                stages.append(sortie.stage)
+                if sortie.stage == SortieStage.SEARCH:
+                    assert sortie.along_report
+                    np.testing.assert_allclose(sortie.controller.target_xy, sortie.gps_fix)
+                    started = float(data.time)
+            if sortie.stage == SortieStage.SEARCH and data.time > started + 1.:
+                assert sortie.controller.target_xy[0] < sortie.gps_fix[0] - 5.   # 신고한 자리보다 더 바다 쪽
+                assert np.linalg.norm(data.cvel[boat, 3:5]) > 1.                 # 멈춰 둘러보지 않는다
+            assert data.time < 120. and sortie.stage != SortieStage.FAILED, sortie.failure
+        assert stages[-3:] == [SortieStage.SEARCH, SortieStage.TRANSIT, SortieStage.RESCUE]
+    finally:
+        sortie.close()
+
+
+@pytest.mark.parametrize('along', [True, False])
+def test_only_a_reported_spot_without_any_sighting_is_searched_along_the_bearing(along):
+    from types import SimpleNamespace
+    sortie = _afloat_sortie(gps_mode='report', report=ReportSettings(seed=5), search_along_report=along)
+    try:
+        _run(sortie, .2)
+        assert sortie.stage == SortieStage.TRANSIT
+        sortie._start_search()
+        assert sortie.along_report == along
+        sortie.controller.target_xy[:] = sortie.gps_fix + (5., 0.)   # 멀리서 본 자리로 가 봤는데 없는 경우는 그 둘레를 본다
+        sortie._start_search()
+        assert not sortie.along_report
+        # 직접 찍은 자리는 신고 방향이 없으니 둘레를 돈다
+        sortie.stage = SortieStage.LAUNCHING
+        sortie.set_gps(-30., 3.)
+        assert sortie.report is None
+        sortie.controller = SimpleNamespace(target_xy=sortie.gps_fix.copy(), camera=None)
+        sortie._start_search()
+        assert not sortie.along_report
+    finally:
+        sortie.close()
+
+
+def test_following_the_bearing_ends_with_a_reason_when_the_whole_route_is_done():
+    from types import SimpleNamespace
+    sortie = _afloat_sortie(gps_mode='report', report=ReportSettings(seed=5))
+    try:
+        _run(sortie, .2)
+        sortie.controller = SimpleNamespace(target_xy=sortie.gps_fix.copy(), camera=None, step=lambda: None,
+                                            readings=lambda: dict(distance=1.))   # 자리마다 바로 도착
+        sortie.person_camera = SimpleNamespace(
+            seen=False, settings=sortie.settings.person_camera, update=lambda data: False, close=lambda: None,
+            gimbal=SimpleNamespace(pan=0., mount=lambda data: np.zeros(3)))
+        sortie._start_search()
+        route = sortie.report.search_route(*sortie._search_limits(), sortie.settings.search_radius, SEARCH_LEG)
+        for point in route:
+            sortie.step()
+            np.testing.assert_allclose(sortie.controller.target_xy, point)
+        assert sortie.stage == SortieStage.SEARCH
+        sortie.step()
+        assert sortie.stage == SortieStage.FAILED and '신고 방향을 따라' in sortie.failure.message
+    finally:
+        sortie.close()
 
 
 def test_report_comes_only_after_the_passerby_has_pointed_at_the_victim():
