@@ -178,6 +178,7 @@ class Collector:
         self.people = keypoints.people(self.model)
         self.keypoints, self.run_sim = keypoints, run_sim
         self.screen = sim_gui._Screen(self.model)
+        self.screen.robot_camera = True   # 바람 줄 같은 화면 표시를 뺀다 (run_sim._draw_wind)
         self.screen.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
         visual = self.model.vis.global_
         visual.offwidth = max(int(visual.offwidth), settings.width)

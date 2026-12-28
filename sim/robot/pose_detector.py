@@ -7,8 +7,12 @@
   거리      정답 검출기와 같은 깊이 영상 (스테레오 오차는 PersonCamera 가 더한다). 관절점 둘레 화소만 쓴다
   고르기    모델은 '사람' 하나만 안다 → 보이는 사람마다 따로 추적하며 익수자인지 판단한다 (camera_distress).
             정상으로 판단한 사람은 후보에서 뺀다. 남은 사람 중 추적 위치 (없으면 신고 위치·GPS) 에 가까운 사람.
-            따라가던 사람이 정상이면 released 를 켜고, 항해 쪽(sortie)이 추적과 목표를 되돌린다. 구조를 시작한 뒤에는
-            되돌리지 않는다 (배를 잡고 조용해진 익수자를 정상으로 보면 안 된다)
+            항해 중에는 한 장만 보여도 카메라를 멈춰 지켜보지만, 배는 confirmed 일 때만 그쪽으로 간다 (해변 사람을 보고
+            익수자 앞을 떠났다, 2026-12-28 하나개 파도 1.5 m). 구조 접근 중에는 SOLID_FRAMES 장은 봐야 따라간다.
+  되돌리기  항해 중 따라가던 사람이 정상이면 released 를 켜고, 항해 쪽(sortie)이 추적과 목표를 되돌린다.
+            구조 접근 중에는 여기서 되돌린다: 정상이거나 LOST 초 넘게 못 보면 추적을 버리고 익수자가 있던 자리(home)로.
+            (월미도 파도 1.5 m: 한 장 오검출을 쫓다 놓친 뒤 추정 자리가 50 m 넘게 흘러가, 다시 보인 익수자를 버렸다, 2026-12-28)
+            잡기 대기 중에는 못 볼 때만 home 으로 되돌리고, 판정으로는 놓지 않는다 (배를 잡고 조용해진 익수자).
   몸 방향   얼굴 5점·어깨 2점을 평균 체형에 맞춰 돌려 본다 (fit_yaw)
 정답(누구인지)은 stats 기록에만 쓰고 고르는 데는 쓰지 않는다.
 """
@@ -28,9 +32,12 @@ TRACK_GATE = 3.0        # 추적 위치에서 이만큼 [m] + 오차 3σ 안의 
 GPS_GATE = 10.0         # 처음 찾을 때 GPS 에서 이만큼 [m] + 거리 오차 σ 안
 SAME_PERSON = 2.0       # 앞 장의 사람과 이만큼 [m] + 거리 오차 2σ + 그동안 헤엄친 거리 안이면 같은 사람
 SWIM = .8               # 헤엄치는 속력 [m/s]
+SOLID_FRAMES, SOLID_SECONDS = 3, 3.0
+LOST = 3.0              # 구조 접근 중 이만큼 [s] 못 보면 추적을 버린다
+MOVED = 4.0             # 안 보이는 동안 헤엄쳤다고 보는 거리의 상한 [m] (크면 다른 사람과 이어진다)
+TWIN = 1.0              # 이보다 [m] 가까운 두 기록은 한 사람으로 합친다
 FORGET = 30.0           # 이만큼 [s] 안 보이면 그 사람 기록을 지운다
-WATCH_SECONDS = 8.0     # 수색 중 찾은 사람은 위험 판정이 나거나, 정상이 아닌 채 이만큼 [s] 봤을 때 구조를 시작한다
-WATCH_RANGE = 25.0      # 그 시간은 이 거리 [m] 안에서만 센다
+WATCH_SECONDS = 8.0     # GPS 에서 먼 사람은 위험 판정이 나거나, 정상이 아닌 채 이만큼 [s] 봤을 때 그쪽으로 간다
 YAW_MIN_POINTS = 4      # 몸 방향을 맞추는 데 필요한 점 수 (7점 중)
 YAW_MAX_ERROR = .06     # 맞춘 뒤 점 하나당 남은 오차 [m] 가 이보다 크면 방향을 버린다
 
@@ -110,16 +117,22 @@ class Person:
         self.number = number
         self.judge = CameraJudge()
         self.xy = self.sigma = self.time = None
-        self.watched = 0.0      # WATCH_RANGE 안에서 본 시간 [s]
+        self.watched = 0.0      # 이어서 본 시간 [s]
+        self.times = []         # 최근 SOLID_SECONDS 안에 본 시각
 
     @property
     def level(self):
         return self.judge.level
 
+    @property
+    def solid(self):
+        return len(self.times) >= SOLID_FRAMES
+
     def see(self, time, box, joints, z, focal, xy, sigma, right):
-        if self.time is not None and time - self.time < 1.0 and z <= WATCH_RANGE:
+        if self.time is not None and time - self.time < 1.0:
             self.watched += time - self.time
         self.xy, self.sigma, self.time = np.asarray(xy, float), float(sigma), float(time)
+        self.times = [t for t in self.times if time - t <= SOLID_SECONDS] + [time]
         self.judge.add(time, box, joints, z, focal, xy, right)
 
 
@@ -134,12 +147,21 @@ class People:
         self.known = [p for p in self.known if time - p.time <= FORGET]
         pairs = sorted((float(np.linalg.norm(p.xy - xy)), i, k)
                        for i, (xy, sigma) in enumerate(seen) for k, p in enumerate(self.known)
-                       if np.linalg.norm(p.xy - xy) <= SAME_PERSON + 2 * sigma + SWIM * (time - p.time))
+                       if np.linalg.norm(p.xy - xy) <= SAME_PERSON + 2 * sigma + min(SWIM * (time - p.time), MOVED))
         owner, used = {}, set()
         for _, i, k in pairs:
             if i not in owner and k not in used:
                 owner[i] = self.known[k]
                 used.add(k)
+        for i, person in list(owner.items()):   # 지금 안 보이는 기록이 같은 자리에 있으면 합친다 (오래 본 쪽을 남긴다)
+            twins = [p for k, p in enumerate(self.known) if k not in used and np.linalg.norm(p.xy - seen[i][0]) < TWIN]
+            if twins:
+                keep = max([person, *twins], key=lambda p: (p.level == DANGER, p.watched))
+                owner[i] = keep
+                gone = [p for p in (person, *twins) if p is not keep]
+                used = {self.known[k].number for k in used} | {keep.number}
+                self.known = [p for p in self.known if p not in gone]
+                used = {k for k, p in enumerate(self.known) if p.number in used}
         for i in range(len(seen)):
             if i not in owner:
                 self.count += 1
@@ -167,6 +189,7 @@ class YoloPersonDetector:
         self.shape = upper_body(session.world)
         self.people = People()
         self.target = None          # 지금 익수자로 고른 Person
+        self.danger_xy = self.reported = None
         self.released = False       # 따라가던 사람이 정상이라 놓았다. 항해 쪽이 보고 끈다
         self.stats = dict(frames=0, people=0, picked=0, wrong=0, released=0, first=None, danger=None)
         self._predict(np.zeros((int(s.image_height), int(s.image_width), 3), np.uint8))   # 첫 추론은 느리다
@@ -176,14 +199,36 @@ class YoloPersonDetector:
         return self.mission.person_camera if self.sortie is None else self.sortie.person_camera
 
     @property
-    def rescuing(self):
-        return self.sortie is None or self.sortie.mission is not None
+    def stage(self):
+        """'SAIL' 항해·수색, 'APPROACH' 구조 접근, 'GRAB' 잡기 대기, 'TOW' 견인부터."""
+        mission = self.mission if self.sortie is None else self.sortie.mission
+        if mission is None:
+            return 'SAIL'
+        return mission.stage.value if mission.stage.value in ('APPROACH', 'GRAB') else 'TOW'
+
+    def home(self):
+        """추적이 없을 때 익수자가 있다고 볼 자리: 위험 판정이 난 사람을 마지막으로 본 곳, 없으면 신고 위치."""
+        if self.danger_xy is not None:
+            return self.danger_xy
+        if self.reported is None:
+            self.reported = np.array(self.camera.initial_guess if self.sortie is None else self.sortie.gps_fix, float)
+        return self.reported
+
+    def _restart(self):
+        """구조 접근 중 추적을 버리고 home 을 다시 본다 (HoldMission 은 추적이 없으면 initial_guess 로 간다)."""
+        from sim.robot.person_camera import PersonTracker
+
+        camera = self.camera
+        camera.tracker, camera.keypoint_trackers = PersonTracker(camera.settings), {}
+        self.target = None
+        if self.stage != 'SAIL':
+            camera.initial_guess = np.array(self.home())
 
     @property
     def confirmed(self):
-        """고른 사람을 구조해도 되는지: GPS 근처 사람이거나, 위험 판정이 났거나, 충분히 봤는데 정상이 아니거나."""
+        """고른 사람에게 가도 되는지: GPS 근처 사람이거나, 위험 판정이 났거나, 충분히 봤는데 정상이 아니거나."""
         p = self.target
-        return p is not None and (p.level == DANGER or p.watched >= WATCH_SECONDS or float(
+        return p is not None and p.solid and (p.level == DANGER or p.watched >= WATCH_SECONDS or float(
             np.linalg.norm(p.xy - self.sortie.gps_fix)) <= GPS_GATE + p.sigma)
 
     def _predict(self, image):
@@ -203,10 +248,8 @@ class YoloPersonDetector:
         if camera.tracker.started:
             spread = math.sqrt(float(np.linalg.eigvalsh(camera.tracker.covariance[:2, :2])[-1]))
             return camera.estimate(), TRACK_GATE + 3 * spread
-        if sortie is None:
+        if self.stage != 'SAIL':           # 하나개 구조 시작: 항해 때 추적한 자리를 넘겨받는다
             return camera.initial_guess, GPS_GATE
-        if sortie.mission is not None:     # 구조 시작: 항해 때 추적한 자리를 넘겨받는다
-            return camera.initial_guess, TRACK_GATE
         if sortie.stage.value == 'SEARCH':
             return sortie._search_center, sortie.settings.search_radius
         return sortie.gps_fix, GPS_GATE
@@ -227,27 +270,42 @@ class YoloPersonDetector:
             person.see(now, box, joints, z, pose.focal, xy, sigma, pose.right[:2])
         self.stats['frames'] += 1
         self.stats['people'] += len(people)
-        if self.target is not None and self.target.level == NORMAL and not self.rescuing:
-            self.target, self.released = None, True
+        stage, tracker = self.stage, self.camera.tracker
+        if self.target is not None and self.target.level == NORMAL and stage in ('SAIL', 'APPROACH'):
             self.stats['released'] += 1
-            return None
-        candidates = people
-        if self.rescuing:   # 구조 중에는 판정으로 빼지 않고, 따라가던 사람이 보이면 그 사람을 계속 본다
-            same = [p for p in people if p is self.target]
-            candidates = same or people
-        pick = self._nearest(candidates) if self.rescuing else choose(candidates, self.expected())
+            self.danger_xy = None
+            if stage == 'SAIL':
+                self.target, self.released = None, True
+                return None
+            self._restart()
+        elif stage in ('APPROACH', 'GRAB') and tracker.started and now - tracker.last_seen > LOST:
+            self._restart()
+        pick = self._pick(people, stage)
         if pick is None:
             return None
         self.target = pick
+        if pick.level == DANGER or stage == 'GRAB':
+            self.danger_xy = pick.xy.copy()
         box, joints, z, rows, cols, _, _ = found[people.index(pick)]
         self._count(who, box, now)
         return self._detection(depth, pose, box, joints, z, rows, cols)
 
-    def _nearest(self, people):
-        center, gate = self.expected()
-        near = [(float(np.linalg.norm(p.xy - center)), p.number, p) for p in people]
-        near = [item for item in near if item[0] <= gate + item[2].sigma]
-        return min(near)[2] if near else None
+    def _pick(self, people, stage):
+        if self.target in people and self.camera.tracker.started and (stage in ('GRAB', 'TOW') or self.target.level == DANGER):
+            return self.target
+        if stage in ('GRAB', 'TOW'):
+            center, gate = (self.home(), TRACK_GATE) if stage == 'GRAB' else self.expected()
+            near = [(float(np.linalg.norm(p.xy - center)), p.number, p) for p in people]
+            near = [item for item in near if item[0] <= gate + item[2].sigma]
+            return min(near)[2] if near else None
+        known = [p for p in people if p.solid or p is self.target or stage == 'SAIL']
+        danger = [p for p in known if p.level == DANGER]
+        if danger and self.target not in danger:   # 긴가민가한 사람을 따라가다 진짜를 봤다
+            found = choose(danger, (self.home(), GPS_GATE if stage == 'APPROACH' else self.sortie.settings.search_radius))
+            if found is not None:
+                self._restart()
+                return found
+        return choose(known, self.expected())
 
     def _count(self, who, box, now):
         """기록용: 고른 상자 안에 정답 익수자 화소가 있는지, 처음 고른 시각·위험 판정 시각."""

@@ -153,6 +153,8 @@ class SortieSettings:
 class RescueSortie:
     """전체 틀의 한 에피소드. 익수자 GPS 는 set_gps 로 찍거나 자동으로 정한다 (SortieSettings.gps_mode)."""
 
+    person_detector = None   # 사람 검출기. None 이면 정답 검출기 (run_sim --detector yolo 가 넣는다)
+
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
         self.settings = SortieSettings() if settings is None else settings
         self.world, self.robot, self.water, self.human = build_hanagae_world(
@@ -163,7 +165,6 @@ class RescueSortie:
         self.controller = None
         self.mission = None
         self.person_camera = None   # 항해 시작 때 켠다
-        self.person_detector = None   # 사람 검출기. None 이면 정답 검출기 (run_sim --detector yolo 가 넣는다)
         self._transit_since = None   # 항해를 시작한 시각 [s]
         self._search_since = self._look_since = None   # 첫 수색·이번 둘러보기를 시작한 시각 [s]
         self._search_center = self._search_pan = None   # 수색 중심 (월드 xy), 카메라를 돌리는 방향 [rad]
@@ -328,6 +329,8 @@ class RescueSortie:
     def _search_step(self):
         """제자리에서 둘러보고, 없으면 둘레를 돈다. 찾으면 그쪽으로 다시 항해하고, 다 돌아도 없으면 실패로 끝낸다."""
         camera, now = self.person_camera, float(self.world.data.time)
+        if self.person_detector is not None and self._recently_seen():
+            self._look_since += float(self.world.model.opt.timestep)   # 찾은 사람을 지켜보는 동안은 둘러본 시간에서 뺀다
         circled = now - self._look_since >= self.settings.search_look_seconds and not self._next_search_point()
         self.controller.step()
         if camera.seen and not self._recently_seen():
@@ -409,7 +412,8 @@ class RescueSortie:
         found = camera.seen_frames > self._seen_frames   # 화면에 있어도 거리를 못 재면 세지 않는다
         self._seen_frames = camera.seen_frames
         self._sightings = self._sightings + 1 if found else 0
-        if self._sightings >= SIGHTING_FRAMES and self._sighting_error() <= SIGHTING_ERROR:
+        if (self._sightings >= SIGHTING_FRAMES and self._sighting_error() <= SIGHTING_ERROR
+                and getattr(self.person_detector, 'confirmed', True)):
             self.controller.target_xy[:] = camera.estimate()
             self._sighted = True
 

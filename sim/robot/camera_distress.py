@@ -7,7 +7,8 @@ distress.py 는 시뮬레이터 정답 관절점(물속 몸까지)을 쓴다. �
   손 속도    얼굴 기준 손목 속력 [m/s]
   이동       시선에 수직인 속력 [m/s]
 판정
-  DANGER   낮은 머리 + 선 자세 + 빠른 손 = 허우적. 한 번 나면 유지한다 (힘이 빠져 조용해질 수 있다)
+  DANGER   낮은 머리 + 선 자세 + 빠른 손 = 허우적. 한 번 나면 유지한다 (힘이 빠져 조용해질 수 있다).
+           물 위로 높이 나온 것이 REVOKE 초 이어질 때만 취소한다: 파도에 하체가 가린 해변 사람을 위험으로 본 것
   NORMAL   물 위로 높이 나와 있음(서 있음·물 밖), 엎드려 나아감(수영), 손이 보이는데 느림(떠 있기·튜브)
   UNKNOWN  그 밖. 의식 없이 떠 있는 사람일 수도 있으므로 NORMAL 로 치지 않는다
 기준값은 2026-12-28 하나개 물놀이 21명·항로 수영자·익수자를 10·25 m, 파도 0·1.5 m 에서 5 Hz 로 30초 본 값으로 정했다:
@@ -27,7 +28,9 @@ MIN_SEEN = 5            # 중앙값을 믿는 데 필요한 관측 수
 MIN_FAST = 8            # 허우적으로 보는 데 필요한 손 속도 관측 수
 PAIR_GAP = .3           # 이보다 [s] 떨어진 두 장으로는 손 속도를 재지 않는다
 CONFIRM = {NORMAL: 1.0, DANGER: 2.0}   # 같은 판정이 이만큼 [s] 이어져야 바꾼다
+REVOKE = 2.0            # DANGER 를 취소하는 데 필요한 시간 [s]
 LOW_HEAD, HIGH_HEAD = .40, .55       # [m]
+HEIGHT_SHARE = 75       # 머리 높이는 중앙값 대신 이 백분위: 파도가 아래를 가리면 낮아 보이기만 한다
 UPRIGHT, LYING = 50., 75.            # [도]
 FAST_HANDS, SLOW_HANDS = .50, .35    # [m/s]
 SWIM_SPEED = .30        # [m/s]
@@ -41,6 +44,7 @@ class CameraJudge:
         self.level, self.reason = UNKNOWN, ''
         self.cues = None
         self._candidate, self._since = UNKNOWN, None
+        self._high = False
 
     def add(self, time, box, joints, depth, focal, xy, right):
         scale = depth / focal
@@ -61,7 +65,10 @@ class CameraJudge:
         found = self._judge()
         if found != self._candidate:
             self._candidate, self._since = found, time
-        if self.level != DANGER and found != UNKNOWN and time - self._since >= CONFIRM[found]:
+        if self.level == DANGER:
+            if found == NORMAL and self._high and time - self._since >= REVOKE:
+                self.level = NORMAL
+        elif found != UNKNOWN and time - self._since >= CONFIRM[found]:
             self.level = found
         return self.level
 
@@ -71,7 +78,8 @@ class CameraJudge:
         if len(f) < MIN_FRAMES or times[-1] - times[0] < MIN_SPAN:
             return UNKNOWN
         median = lambda values: float(np.median(values)) if len(values) >= MIN_SEEN else None   # noqa: E731
-        height = median([x[1] for x in f if x[1] is not None])
+        heights = [x[1] for x in f if x[1] is not None]
+        height = float(np.percentile(heights, HEIGHT_SHARE)) if len(heights) >= MIN_SEEN else None
         tilt = median([x[2] for x in f if x[2] is not None])
         speeds = [np.linalg.norm(b[3][j] - a[3][j]) / (b[0] - a[0])
                   for a, b in zip(list(f)[:-1], list(f)[1:]) if 0 < b[0] - a[0] < PAIR_GAP for j in b[3] if j in a[3]]
@@ -82,9 +90,10 @@ class CameraJudge:
         step = np.median(place[-third:], axis=0) - np.median(place[:third], axis=0)
         progress = float(abs(step @ self._right) / max(np.median(times[-third:]) - np.median(times[:third]), .5))
         self.cues = dict(height=height, tilt=tilt, hands=hands, progress=progress)
+        self._high = height is not None and height > HIGH_HEAD
         if height is None:
             return UNKNOWN
-        if height > HIGH_HEAD:
+        if self._high:
             self.reason = '물 위로 높이 나와 있음'
             return NORMAL
         if tilt is None:

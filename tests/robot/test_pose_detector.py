@@ -74,3 +74,61 @@ def test_body_pixels_skip_the_water_behind():
     z, *_ = pd.body_pixels(depth, (198., 98., 212., 122.), joints[:0])
     assert z == 6.
     assert pd.body_pixels(depth, (700., 95., 720., 125.), joints) is None
+
+
+def test_two_records_of_one_person_are_merged():
+    people = pd.People()
+    a, b = solid((0., 0.), 'DANGER'), solid((.3, 0.))
+    a.number, b.number, a.time, b.time = 1, 2, 1., 1.
+    people.known, people.count = [a, b], 2
+    assert people.match(1.2, [(np.array([.3, 0.]), .1)]) == [a] and people.known == [a]
+
+
+def test_one_frame_is_not_solid():
+    p = pd.Person(1)
+    for k, t in enumerate((0., .2, .4)):
+        p.see(t, (0, 0, 10, 10), np.zeros((17, 3)), 10., 670., (0., 0.), .1, (0., 1.))
+        assert p.solid == (k == 2)
+    p.see(9., (0, 0, 10, 10), np.zeros((17, 3)), 10., 670., (0., 0.), .1, (0., 1.))
+    assert not p.solid
+
+
+class Approach:
+    """구조 접근 중인 검출기 (모델·화면 없이 고르기만)."""
+
+    def __new__(cls, target=None, tracked=None):
+        from types import SimpleNamespace as N
+        from sim.robot.person_camera import PersonCameraSettings, PersonTracker
+        d = object.__new__(pd.YoloPersonDetector)
+        settings = PersonCameraSettings()
+        tracker = PersonTracker(settings)
+        if tracked is not None:
+            tracker.update(0., tracked, .1)
+        camera = N(settings=settings, tracker=tracker, keypoint_trackers={}, initial_guess=np.zeros(2))
+        camera.estimate = lambda: camera.tracker.position(0.)
+        d.sortie, d.mission = None, N(person_camera=camera, stage=N(value='APPROACH'))
+        d.target, d.danger_xy, d.reported = target, None, np.zeros(2)
+        return d
+
+
+def solid(xy, level='UNKNOWN'):
+    p = person(xy, level)
+    p.times = [0., .2, .4]
+    return p
+
+
+def test_approach_ignores_a_single_frame_and_switches_to_the_real_victim():
+    wrong, real = solid((9., 0.)), solid((1., 0.), 'DANGER')
+    assert Approach()._pick([person((1., 0.))], 'APPROACH') is None
+    d = Approach(target=wrong, tracked=(9., 0.))
+    assert d._pick([wrong], 'APPROACH') is wrong
+    assert d._pick([wrong, real], 'APPROACH') is real and not d.camera.tracker.started
+
+
+def test_restart_returns_to_where_the_victim_was():
+    d = Approach(tracked=(50., 0.))
+    d._restart()
+    assert np.allclose(d.camera.initial_guess, 0.) and not d.camera.tracker.started
+    d.danger_xy = np.array([2., 1.])
+    d._restart()
+    assert np.allclose(d.expected()[0], (2., 1.))

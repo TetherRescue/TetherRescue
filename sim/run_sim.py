@@ -476,6 +476,8 @@ def _draw_wake(session, viewer, water, robot):
 
 
 def _draw_wind(session, viewer):
+    if getattr(viewer, 'robot_camera', False):   # 바람 줄은 사람이 보라고 그린 표시라 배 카메라에는 안 보인다
+        return
     wind = getattr(session, 'wind', None)
     if wind is not None:
         wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,

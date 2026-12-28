@@ -38,3 +38,8 @@ def test_levels(kind, expected):
 def test_danger_stays_when_the_person_goes_quiet():
     judge = watch(hands=.9)
     assert watch(hands=0., judge=judge, start=10.).level == DANGER
+
+
+def test_danger_is_revoked_only_when_standing_high():
+    judge = watch(hands=.9)
+    assert watch(hands=.1, head=.8, judge=judge, start=10.).level == NORMAL
