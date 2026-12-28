@@ -10,7 +10,7 @@ run_sim 과 같은 장면·설정을 창 하나에서 본다·조절한다. MuJo
   왼쪽   설정: run_sim 설정 창 그대로 (맵·파도·물때·날씨·출항, 파도 높이·배 속도·바람 슬라이더, 재생 배속,
          카메라 화면, 일시정지·계속·처음부터·종료) + 맨 위 [실시간 그래프]·[결과 대시보드] (live_panel)
   가운데 3D 화면. 왼쪽 끌기 = 돌리기, 오른쪽 끌기 = 옮기기, 휠 = 확대·축소, 두 번 누르기 = 그 자리를 가운데로.
-         아래 [처음 시점]·[GPS 찍기]·[배 따라가기]. 하나개는 [GPS 찍기]를 켜고 익수자를 한 번 눌러야 배가 출동한다
+         아래 [처음 시점]·[GPS 찍기](하나개만)·[배 따라가기]. 하나개는 [GPS 찍기]를 켜고 익수자를 한 번 눌러야 배가 출동한다
          (2026-12-24 미현: sortie.set_gps)
   오른쪽 카메라 화면 (앞 카메라 / 추적 카메라: 설정의 '카메라 화면'으로 고름), 상태 글자 (run_sim 화면 왼쪽 위 글자),
          구조 모니터링 (monitor.py 판정: 경보 줄·구조 진행·사람별 정상/의심/익수·이벤트 기록)
@@ -432,7 +432,6 @@ class SimWindow:
             run_sim._paint(button, text, bg='#d9d3c7')
             run_sim._hover(button, help_text)
         self.gps_button = tk.Button(bar, text='GPS 찍기', relief='flat', state='disabled', command=self.toggle_marking)
-        self.gps_button.pack(side='left', padx=(0, 6))
         run_sim._hover(self.gps_button, '하나개에서 익수자 위치를 찍습니다. 켠 뒤 3D 화면에서 익수자를 한 번 누르면 '
                                         '배가 그쪽으로 출동합니다.')
         self._gps_error = ''
@@ -440,6 +439,7 @@ class SimWindow:
         follow = tk.Checkbutton(bar, text='배 따라가기', variable=self.follow, bg='#1f2328', fg='#f0f0f0',
                                 selectcolor='#245c94', activebackground='#1f2328', activeforeground='#ffffff')
         follow.pack(side='left')
+        self.follow_button = follow
         run_sim._hover(follow, '화면 가운데가 배를 따라갑니다. 돌리기·확대·축소는 그대로 됩니다.')
         hint = tk.Label(bar, text='왼쪽 끌기 돌리기 · 오른쪽 끌기 옮기기 · 휠 확대·축소 · 두 번 누르기 그 자리 보기',
                         bg='#1f2328', fg='#b8bec6', anchor='e')
@@ -580,6 +580,10 @@ class SimWindow:
         ready = sortie is not None and sortie.can_set_gps
         if self.marking and not ready:
             self._set_marking(False)
+        if sortie is None:
+            self.gps_button.pack_forget()   # 월미도에서는 버튼을 숨긴다
+        elif not self.gps_button.winfo_manager():
+            self.gps_button.pack(side='left', padx=(0, 6), before=self.follow_button)
         state, text = 'normal' if ready else 'disabled', '' if sortie is None else self._gps_text(sortie)
         if str(self.gps_button.cget('state')) != state:
             self.gps_button.configure(state=state)
