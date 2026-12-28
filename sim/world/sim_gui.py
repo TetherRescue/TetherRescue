@@ -10,7 +10,9 @@ run_sim 과 같은 장면·설정을 창 하나에서 본다·조절한다. MuJo
   왼쪽   설정: run_sim 설정 창 그대로 (맵·파도·물때·날씨·출항, 파도 높이·배 속도·바람 슬라이더, 재생 배속,
          카메라 화면, 일시정지·계속·처음부터·종료) + 맨 위 [실시간 그래프]·[결과 대시보드] (live_panel)
   가운데 3D 화면. 왼쪽 끌기 = 돌리기, 오른쪽 끌기 = 옮기기, 휠 = 확대·축소, 두 번 누르기 = 그 자리를 가운데로.
-         아래 [처음 시점]·[배 따라가기]
+         아래 [처음 시점]·[GPS 찍기]·[배 따라가기]
+         배는 익수자를 본 사람의 신고(방향 + 눈대중 거리)를 받고 스스로 출동한다 (2026-12-28 미현: victim_report).
+         설정의 '익수자 위치'를 '직접 찍기'로 바꾸면 [GPS 찍기]를 켜고 익수자를 한 번 눌러야 출동한다 (시험용)
   오른쪽 카메라 화면 (앞 카메라 / 추적 카메라: 설정의 '카메라 화면'으로 고름), 상태 글자 (run_sim 화면 왼쪽 위 글자),
          구조 모니터링 (monitor.py 판정: 경보 줄·구조 진행·사람별 정상/의심/익수·이벤트 기록)
 
@@ -37,6 +39,8 @@ RENDER_HZ = 20.0
 WHEEL_GAP_MS = 60   # 같은 방향 휠은 이 간격 [ms] 에 한 칸까지 (WSLg 가 한 칸에 이벤트를 여러 개 보냄)
 USER_GEOMS = 10000    # 화면 장식(항적·바람·비·물보라 등) 최대 개수 = mujoco viewer user_scn 과 같은 크기
 SCENE_GEOMS = 30000   # 모델 형상 + 장식
+NOTICE_HEIGHT = 32   # 3D 화면 아래 GPS 안내 한 줄 [px]
+CLICK_SLOP = 4   # GPS 찍기: 누른 자리에서 이만큼 [px] 안에서 떼면 클릭, 더 움직이면 끌기(화면 돌리기)
 FOLLOW_HEIGHT = 1.0   # 배 따라가기: 화면 가운데를 수면 위 이 높이 [m] 에 둔다
 PANEL_WIDTH = 320
 WINDOW_HEIGHT = 860   # 창 높이 [px] (화면이 더 작으면 화면 − 80)
@@ -242,6 +246,22 @@ def pick(model, data, cam, scene, x, y, width=VIEW_WIDTH, height=VIEW_HEIGHT):
     return point
 
 
+def pick_sea(model, data, cam, scene, x, y):
+    """3D 화면 (x, y) [px] 에서 누른 바다 위 자리의 월드 (x, y) [m]. 하늘을 눌렀으면 None.
+
+    파도 수면은 꼭짓점이 계속 바뀌는 메시라 pick 의 광선이 수면을 지나쳐 바닥(z −2.2 m)에 맞을 때가 있다. 2026-12-24 측정
+    (하나개 파도 1 m): 익수자를 정확히 눌러도 4~8 m 빗나갔다. 수면 아래에 맞으면 광선이 평균 수면을 지나는 자리로 되돌린다."""
+    from sim.world.splash_fx import cam_position
+
+    point = pick(model, data, cam, scene, x, y)
+    if point is None:
+        return None
+    eye, surface = cam_position(cam), config.WaterParams.SURFACE_Z
+    if point[2] < surface < eye[2]:
+        point = eye + (point - eye) * (eye[2] - surface) / (eye[2] - point[2])
+    return point[:2]
+
+
 def _boat_body(model):
     try:
         return model.body(config.Names.BOAT_BODY).id
@@ -387,7 +407,7 @@ class SimWindow:
         side = tk.Frame(root, bg=live_panel.PANEL_BG, width=PANEL_WIDTH + 20)
         side.pack(side='left', fill='y')
         self.panel = _scroll_column(side, root)
-        run_sim._build_panel(self.panel, state)
+        run_sim._build_panel(self.panel, state, gps_choice=True)
         live_panel._add_buttons(self.panel, root, state, self.recorder)
 
         middle = tk.Frame(root, bg='#1f2328')
@@ -396,6 +416,12 @@ class SimWindow:
         self._blank_view = tk.PhotoImage(master=root, width=VIEW_WIDTH, height=VIEW_HEIGHT)
         self.view_label = tk.Label(middle, image=self._blank_view, bg='#1f2328', bd=0, cursor='fleur')
         self.view_label.pack(padx=6, pady=(6, 2))
+        # 신고 내용·GPS 찍기 안내 한 줄. 크기를 고정해 글자가 바뀌어도 버튼 줄·오른쪽 칸이 밀리지 않는다
+        line = tk.Frame(middle, bg='#1f2328', width=VIEW_WIDTH, height=NOTICE_HEIGHT)
+        line.pack_propagate(False)
+        line.pack(padx=6)
+        self.notice = tk.Label(line, text='', bg='#1f2328', fg='#f2c14e', bd=0)
+        self.notice.pack(side='left')
         bar = tk.Frame(middle, bg='#1f2328')
         bar.pack(fill='x', padx=6, pady=(0, 6))
         self.follow = tk.BooleanVar(value=False)
@@ -406,6 +432,12 @@ class SimWindow:
             button.pack(side='left', padx=(0, 6))
             run_sim._paint(button, text, bg='#d9d3c7')
             run_sim._hover(button, help_text)
+        self.gps_button = tk.Button(bar, text='GPS 찍기', relief='flat', state='disabled', command=self.toggle_marking)
+        self.gps_button.pack(side='left', padx=(0, 6))
+        run_sim._hover(self.gps_button, "설정의 '익수자 위치'가 '직접 찍기'일 때 씁니다. 켠 뒤 3D 화면에서 익수자를 "
+                                        '한 번 누르면 배가 그쪽으로 출동합니다.')
+        self._gps_error = ''
+        self._set_marking(False)
         follow = tk.Checkbutton(bar, text='배 따라가기', variable=self.follow, bg='#1f2328', fg='#f0f0f0',
                                 selectcolor='#245c94', activebackground='#1f2328', activeforeground='#ffffff')
         follow.pack(side='left')
@@ -443,11 +475,11 @@ class SimWindow:
 
     def _bind_mouse(self):
         label = self.view_label
-        self._drag = None
+        self._drag = self._click = None
         for button in (1, 3):
             label.bind(f'<ButtonPress-{button}>', lambda event, b=button: self._press(event, b))
             label.bind(f'<B{button}-Motion>', lambda event, b=button: self._move(event, b))
-            label.bind(f'<ButtonRelease-{button}>', lambda _event: setattr(self, '_drag', None))
+            label.bind(f'<ButtonRelease-{button}>', lambda _event, b=button: self._release(b))
         label.bind('<Double-Button-1>', self._recenter)
         self._last_wheel = None
         label.bind('<MouseWheel>', lambda event: self._wheel(event, 1 if event.delta > 0 else -1))
@@ -467,12 +499,17 @@ class SimWindow:
 
     def _press(self, event, button):
         self._drag = (button, event.x, event.y)
+        self._click = (event.x, event.y) if self.marking and button == 1 else None   # GPS 로 찍을 수도 있는 자리
 
     def _move(self, event, button):
         import mujoco
 
         if self._drag is None or self._drag[0] != button or self.screen is None:
             return
+        if self._click is not None:
+            if max(abs(event.x - self._click[0]), abs(event.y - self._click[1])) <= CLICK_SLOP:
+                return   # 아직 클릭일 수 있다: 화면을 돌리면 누른 자리가 어긋난다
+            self._click = None
         _button, x, y = self._drag
         self._drag = (button, event.x, event.y)
         action = mujoco.mjtMouse.mjMOUSE_ROTATE_V if button == 1 else mujoco.mjtMouse.mjMOUSE_MOVE_V
@@ -481,6 +518,12 @@ class SimWindow:
         mujoco.mjv_moveCamera(self.model, action, (event.x - x) / VIEW_HEIGHT, (event.y - y) / VIEW_HEIGHT,
                               self.screen.cam)
 
+    def _release(self, button):
+        self._drag = None
+        click, self._click = self._click, None
+        if button == 1 and click is not None:
+            self.mark_gps(*click)
+
     def zoom(self, notches):
         """휠 한 칸에 run_sim.ZOOM_STEP 배 (run_sim 과 같은 범위)."""
         if self.screen is None:
@@ -488,17 +531,92 @@ class SimWindow:
         cam, extent = self.screen.cam, float(self.model.stat.extent)
         cam.distance = min(max(float(cam.distance) / run_sim.ZOOM_STEP ** notches, .01 * extent), 100 * extent)
 
-    def _recenter(self, event):
+    def _picking(self):
+        """pick·pick_sea 에 넘길 지금 장면 (모델, 상태, 시점, 메인 스레드 전용 MjvScene)."""
         import mujoco
 
-        if self.screen is None:
-            return
         if self._pick_scene is None:
             self._pick_scene = mujoco.MjvScene(self.model, maxgeom=SCENE_GEOMS)
-        point = pick(self.model, self.session.world.data, self.screen.cam, self._pick_scene, event.x, event.y)
+        return self.model, self.session.world.data, self.screen.cam, self._pick_scene
+
+    def _recenter(self, event):
+        if self.screen is None:
+            return
+        point = pick(*self._picking(), event.x, event.y)
         if point is not None:
             self.screen.cam.lookat[:] = point
             self.follow.set(False)
+
+    # ── GPS 찍기 ───────────────────────────────────
+    def toggle_marking(self):
+        self._gps_error = ''
+        self._set_marking(not self.marking)
+        self._refresh_gps()
+
+    def _set_marking(self, on):
+        """켜면 3D 화면에서 끌지 않고 누른 자리가 GPS 가 된다. 끌기·휠은 그대로다."""
+        self.marking = on
+        self.view_label.configure(cursor='crosshair' if on else 'fleur')
+        run_sim._paint(self.gps_button, 'GPS 찍기', bg='#245c94' if on else '#d9d3c7', fg='#ffffff' if on else '#1c1c1c')
+
+    def mark_gps(self, x, y):
+        """3D 화면 (x, y) [px] 를 익수자 GPS 로 넘긴다. 바다가 아니면 이유를 보여 주고 다시 누르게 켜 둔다."""
+        sortie = getattr(self.session, 'sortie', None)
+        if sortie is not None and sortie.can_set_gps:
+            point = pick_sea(*self._picking(), x, y)
+            try:
+                if point is None:
+                    raise ValueError('하늘을 눌렀습니다.')
+                sortie.set_gps(*point)
+            except ValueError as error:
+                self._gps_error = f'{error} 바다에 있는 익수자를 다시 눌러 주세요.'
+            else:
+                self._gps_error = ''
+                self._set_marking(False)
+        self._refresh_gps()
+
+    def _refresh_gps(self):
+        """[GPS 찍기] 버튼과 안내 글자를 지금 장면에 맞춘다 (바뀐 것만)."""
+        sortie = getattr(self.session, 'sortie', None)
+        ready = sortie is not None and sortie.settings.gps_mode == 'manual' and sortie.can_set_gps
+        if self.marking and not ready:
+            self._set_marking(False)
+        state, text = 'normal' if ready else 'disabled', '' if sortie is None else self._gps_text(sortie)
+        if str(self.gps_button.cget('state')) != state:
+            self.gps_button.configure(state=state)
+        if self.notice.cget('text') != text:
+            # 한글 글꼴이 없는 Tk(conda)에서도 읽히게 글자를 그림으로 그린다 (run_sim._paint 와 같은 이유)
+            photo = run_sim._hangul_photo(self.notice, text, bg='#1f2328', fg='#f2c14e', max_width=VIEW_WIDTH) if text else None
+            self.notice.configure(text=text, image='' if photo is None else photo)
+
+    def _gps_text(self, sortie):
+        if sortie.settings.gps_mode == 'report':
+            return self._report_text(sortie)
+        marked = '' if sortie.gps_fix is None else 'GPS ({:.0f}, {:.0f}) m 를 찍었습니다.'.format(*sortie.gps_fix)
+        if sortie.stage.value == 'SEARCH':
+            return f'{marked} 익수자가 안 보여 GPS 근처에서 둘러보는 중입니다.'
+        if sortie.failure is not None:
+            return f'{marked} 근처에서 익수자를 찾지 못했습니다. 다시 찍으려면 [처음부터]를 누르세요.'
+        if not sortie.can_set_gps:
+            return f'{marked} 다시 찍으려면 [처음부터]를 누르세요.'
+        if self._gps_error:
+            return self._gps_error
+        if self.marking:
+            return '익수자를 한 번 누르세요. HELP! 글자가 아니라 그 왼쪽 아래 사람입니다 (끌기 돌리기 · 휠 확대).'
+        return marked or ('익수자 위치를 찍어 주세요: HELP! 글자 왼쪽 아래 사람 두 번 누르기 → 휠로 확대 → '
+                          '[GPS 찍기] → 사람 한 번 누르기')
+
+    @staticmethod
+    def _report_text(sortie):
+        if sortie.report is None:
+            return '아직 신고가 없습니다. 지나가던 사람이 익수자를 발견하면 신고가 들어옵니다.'
+        text, stage = f'신고: 신고자 자리에서 {sortie.report.text()}.', sortie.stage.value
+        if sortie.failure is not None:
+            return f'{text} 익수자를 찾지 못했습니다. [처음부터]를 누르면 신고를 새로 받습니다.'
+        if stage == 'SEARCH':
+            return (f'{text} 그 자리에 익수자가 안 보여 같은 방향으로 더 나아가며 찾는 중입니다.' if sortie.along_report
+                    else f'{text} 익수자가 안 보여 근처를 둘러보는 중입니다.')
+        return f'{text} 그쪽으로 가면서 카메라로 익수자를 찾습니다.' if stage == 'TRANSIT' else text
 
     # ── 장면 하나 돌리기 ────────────────────────────────────
     def open(self, session):
@@ -514,6 +632,9 @@ class SimWindow:
         self.boat = _boat_body(model)
         self.monitor.attach(session)
         self.home_view()
+        self._gps_error = ''
+        self._set_marking(False)
+        self._refresh_gps()
 
     def close(self):
         self.monitor.detach()
@@ -585,6 +706,7 @@ class SimWindow:
                     text_wall = started
                     self.status.configure(text=self._status_text(session))
                     self.monitor.refresh(float(world.data.time))
+                    self._refresh_gps()
                 time.sleep(max(0.0, frame - (time.monotonic() - started)))
             return None
         finally:
@@ -605,7 +727,7 @@ class SimWindow:
         self.view.submit(world.data, self.screen, run_sim._mesh_ids(mesh_id), hfield_id, texture, session.foggy)
         person_camera = getattr(getattr(session, 'sortie', None), 'person_camera', None)
         track = self.state.get('camera_view') == 'track' and person_camera is not None
-        self.tracking.update(world.data, person_camera, mesh_id, render=track)
+        self.tracking.update(world.data, person_camera, mesh_id, render=track, hfield_id=hfield_id)
         self.inset.update(world.data, mesh_id, hfield_id, render=not track)
         image = self.tracking.image if track else self.inset.image
         if image is not None and image is not shown_camera:
@@ -688,7 +810,7 @@ def run_gui(setup, args):
     current = setup
     try:
         while not state['quit']:
-            session = run_sim.open_session(current, args)
+            session = run_sim.open_session(current, args, gps_mode=current.gps)
             print(f'맵 {session.title}: 파도 {state.get("wave_height", 0.0):.2f} m')
             try:
                 nxt = window.drive(session)
@@ -716,6 +838,8 @@ def main():
                         help='발견 연출을 건너뛰고 배가 이미 바다에 떠 있는 상태에서 시작 (기본)')
     parser.add_argument('--launch-delay', type=float, default=3.0, help='하나개: 지상 대기 [초]')
     parser.add_argument('--victim-range', type=float, default=200.0, help='하나개: 해안–익수자 거리 [m]')
+    parser.add_argument('--report-seed', type=int, default=None,
+                        help='신고 오차를 뽑는 난수 번호. 같은 번호면 같은 신고 (기본: 할 때마다 다름)')
     args = parser.parse_args()
     for name in ('launch_delay', 'victim_range'):
         if not math.isfinite(getattr(args, name)) or getattr(args, name) < 0:

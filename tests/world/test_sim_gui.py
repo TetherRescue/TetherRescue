@@ -9,6 +9,7 @@ mujoco = pytest.importorskip('mujoco')
 
 from sim import run_sim
 from sim.world import sim_gui
+from sim.world.victim_report import VictimReport
 
 _XML = """<mujoco><worldbody><light pos="0 0 3"/><geom type="plane" size="5 5 .1" rgba=".5 .5 .5 1"/>
 <body pos="0 0 1"><freejoint/><geom type="box" size=".2 .2 .2" rgba="1 0 0 1"/></body></worldbody></mujoco>"""
@@ -286,3 +287,191 @@ def test_wolmido_judge_opens_with_the_irregular_sea():
         assert dict(source.environment)['파도'] == f'유의파고 {run_sim.WAVE_HEIGHT_ON:.2f} m'
     finally:
         source.close()
+
+
+# ── GPS 찍기 (2026-12-24 미현) ──────────────────────────────
+def test_pick_sea_returns_the_water_point_even_when_the_ray_hits_the_seabed():
+    """파도 수면 메시를 광선이 지나쳐 바닥에 맞아도, 누른 수면 자리를 돌려준다."""
+    model = mujoco.MjModel.from_xml_string("""<mujoco><worldbody>
+        <geom type="plane" pos="0 0 -2.2" size="50 50 .1"/><geom type="box" pos="5 0 .5" size=".5 .5 .5"/>
+        </worldbody></mujoco>""")   # 수면(z 0)은 없고 바닥만 있다 + 수면 위 상자
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    screen, scene = sim_gui._Screen(model), mujoco.MjvScene(model, maxgeom=100)
+    screen.cam.distance, screen.cam.azimuth, screen.cam.elevation = 20., 125., -28.
+    middle = sim_gui.VIEW_WIDTH / 2, sim_gui.VIEW_HEIGHT / 2
+    screen.cam.lookat[:] = (-3, 2, 0)   # 화면 가운데 = 수면 위 (-3, 2)
+    seabed = sim_gui.pick(model, data, screen.cam, scene, *middle)
+    assert seabed[2] == pytest.approx(-2.2, abs=1e-6) and np.hypot(*(seabed[:2] - (-3, 2))) > 4.
+    np.testing.assert_allclose(sim_gui.pick_sea(model, data, screen.cam, scene, *middle), (-3, 2), atol=.01)
+    screen.cam.lookat[:] = (5, 0, 1)   # 수면 위 물체는 맞은 자리 그대로 (상자 윗면 가운데)
+    np.testing.assert_allclose(sim_gui.pick_sea(model, data, screen.cam, scene, *middle), (5, 0), atol=.01)
+    screen.cam.elevation = 30.   # 하늘
+    screen.cam.lookat[:] = (0, 0, 20)
+    assert sim_gui.pick_sea(model, data, screen.cam, scene, sim_gui.VIEW_WIDTH / 2, 5) is None
+
+
+def test_only_a_click_without_drag_marks_gps():
+    model, _data = _model()
+    window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
+    window.model, window.screen, window.marking = model, sim_gui._Screen(model), True
+    _look(window.screen)
+    marks = []
+    window.mark_gps = lambda x, y: marks.append((x, y))
+    at = lambda x, y: type('E', (), {'x': x, 'y': y})
+    azimuth = lambda: float(window.screen.cam.azimuth)
+
+    def stroke(button, *points):
+        window._press(at(*points[0]), button)
+        for point in points[1:]:
+            window._move(at(*point), button)
+        window._release(button)
+
+    before = azimuth()
+    stroke(1, (100, 100), (103, 98))   # 손떨림: 화면은 그대로, 누른 자리를 찍는다
+    assert marks == [(100, 100)] and azimuth() == before
+    stroke(1, (100, 100), (160, 100), (100, 100))   # 끌었다가 제자리로 와도 끌기
+    stroke(3, (100, 100))                           # 오른쪽 버튼
+    assert marks == [(100, 100)]
+    stroke(1, (100, 100), (160, 100))
+    assert marks == [(100, 100)] and azimuth() != before   # 켜 둔 채로도 돌릴 수 있다
+    window.marking, before = False, azimuth()
+    stroke(1, (100, 100))
+    stroke(1, (100, 100), (103, 100))   # 꺼져 있으면 예전처럼 바로 돌아간다
+    assert marks == [(100, 100)] and azimuth() != before
+
+
+@pytest.mark.parametrize('name', run_sim.MAPS)
+def test_boat_waits_until_the_victim_is_clicked(name):
+    tk = pytest.importorskip('tkinter')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    setup = run_sim.SceneSetup(name, waves=True)
+    state = {'setup': setup, 'quit': False, 'wave_height': run_sim.wave_height_on(name)}
+    session, seen, failures = None, {}, []
+    try:
+        window = sim_gui.SimWindow(root, state)
+        assert str(window.gps_button.cget('state')) == 'disabled'   # 장면을 열기 전
+        session = run_sim.open_session(setup, argparse.Namespace(launch_delay=3., victim_range=60.), gps_mode='manual')
+        sortie, data = session.sortie, session.world.data
+        middle = sim_gui.VIEW_WIDTH // 2, sim_gui.VIEW_HEIGHT // 2
+
+        clock = [0]   # 이벤트 시각 [ms]. 간격이 짧으면 Tk 가 두 번 누르기(그 자리 보기)로 본다
+
+        def click():
+            clock[0] += 1000
+            for kind in ('Press', 'Release'):
+                window.view_label.event_generate(f'<Button{kind}-1>', x=middle[0], y=middle[1], time=clock[0])
+
+        def look(x, y, z=0., elevation=-28.):
+            window.screen.cam.lookat[:] = (x, y, z)
+            window.screen.cam.distance, window.screen.cam.elevation = 30., elevation
+
+        def script():
+            stage = sortie.stage.value
+            if 'waited' not in seen:
+                if sortie.waiting_for_gps:
+                    assert str(window.gps_button.cget('state')) == 'normal'
+                    assert '찍어 주세요' in window.notice.cget('text')
+                    look(*data.xpos[sortie.human.body_id, :2])
+                    click()   # 버튼을 켜기 전에는 눌러도 찍히지 않는다
+                    assert sortie.gps_fix is None
+                    window.gps_button.invoke()
+                    assert window.marking and '한 번 누르세요' in window.notice.cget('text')
+                    look(20., 0., 1.)   # 육지
+                    click()
+                    assert sortie.gps_fix is None and window.marking and '바다 밖' in window.notice.cget('text')
+                    look(0., 0., 60., elevation=40.)   # 하늘
+                    click()
+                    assert sortie.gps_fix is None and window.marking and '하늘' in window.notice.cget('text')
+                    victim = data.xpos[sortie.human.body_id, :2].copy()
+                    look(*victim)
+                    click()
+                    seen['waited'], seen['error'] = True, float(np.hypot(*(sortie.gps_fix - victim)))
+                    assert not window.marking and '찍었습니다' in window.notice.cget('text')
+            elif stage == 'TRANSIT' and '처음부터' in window.notice.cget('text'):
+                assert str(window.gps_button.cget('state')) == 'disabled'   # 출발하면 다시 못 찍는다
+                seen['sailed'] = state['quit'] = True
+
+        def tick():
+            try:
+                script()
+            except Exception as error:   # Tk 콜백 안의 실패는 삼켜지므로 모아 두었다가 다시 올린다
+                failures.append(error)
+                state['quit'] = True
+            if time.monotonic() - start > 60:
+                state['quit'] = True
+            root.after(50, tick)
+
+        start = time.monotonic()
+        root.after(50, tick)
+        window.drive(session)
+        if failures:
+            raise failures[0]
+        assert seen.get('sailed'), (sortie.stage, seen)
+        assert seen['error'] < 1.   # 파도가 있어도 누른 사람 자리
+    finally:
+        if session is not None:
+            session.sortie.close()
+        root.destroy()
+
+
+def test_gps_notice_tells_searching_and_not_found():
+    from types import SimpleNamespace
+    window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
+    window._gps_error, window.marking = '', False
+    report = VictimReport((4., 5.), 3.1, 183.)
+    for mode in run_sim.GPS_MODES:
+        text = lambda stage, failure=None: window._gps_text(SimpleNamespace(
+            settings=SimpleNamespace(gps_mode=mode), report=report, along_report=False,
+            gps_fix=(-40., 20.), can_set_gps=False, stage=SimpleNamespace(value=stage), failure=failure))
+        assert '둘러보는 중' in text('SEARCH')
+        assert '찾지 못했습니다' in text('FAILED', failure=object()) and '처음부터' in text('FAILED', failure=object())
+        assert '찾지 못했습니다' not in text('FAILED')   # 구조를 시작한 뒤의 실패는 다른 이유다
+    following = SimpleNamespace(settings=SimpleNamespace(gps_mode='report'), report=report, along_report=True,
+                                stage=SimpleNamespace(value='SEARCH'), failure=None)
+    assert '같은 방향으로 더 나아가며' in window._gps_text(following)
+
+
+def test_reported_position_is_shown_and_the_click_button_stays_off():
+    tk = pytest.importorskip('tkinter')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    session = None
+    try:
+        window = sim_gui.SimWindow(root, {'setup': run_sim.SceneSetup('hanagae'), 'quit': False})
+        session = run_sim.open_session(run_sim.SceneSetup('hanagae'),
+                                       argparse.Namespace(launch_delay=3., victim_range=60., report_seed=2), gps_mode='report')
+        window.session = session
+        window._refresh_gps()
+        assert '아직 신고가 없습니다' in window.notice.cget('text')
+        session.step()
+        window._refresh_gps()
+        assert f'신고: 신고자 자리에서 {session.sortie.report.text()}' in window.notice.cget('text')
+        assert session.sortie.can_set_gps and str(window.gps_button.cget('state')) == 'disabled'
+    finally:
+        if session is not None:
+            session.sortie.close()
+        root.destroy()
+
+
+@pytest.mark.parametrize('chosen', [None, 'manual'])
+def test_gui_opens_scenes_with_a_report_unless_clicking_is_chosen(monkeypatch, chosen):
+    tk = pytest.importorskip('tkinter')
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    opened = []
+    session = type('Session', (), {'title': 'HANAGAE'})()
+    window = type('Window', (), {'drive': lambda self, _session: None})()
+    monkeypatch.setattr(run_sim, 'open_session', lambda setup, args, **options: opened.append(options) or session)
+    monkeypatch.setattr(run_sim, '_arm_interrupt', lambda: None)
+    monkeypatch.setattr(sim_gui, 'SimWindow', lambda root, state: window)
+    setup = run_sim.SceneSetup('hanagae') if chosen is None else run_sim.SceneSetup('hanagae', gps=chosen)
+    sim_gui.run_gui(setup, argparse.Namespace())
+    assert opened == [{'gps_mode': chosen or 'report'}]

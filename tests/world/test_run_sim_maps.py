@@ -7,7 +7,7 @@ import pytest
 
 mujoco = pytest.importorskip('mujoco')
 
-from sim.run_sim import (BOAT_SPEED_MAX, MAPS, WAVE_HEIGHT_MAX, WAVE_HEIGHT_ON, WAVE_HEIGHT_ON_HANAGAE, SceneSetup,
+from sim.run_sim import (BOAT_SPEED_MAX, GPS_MODES, MAPS, WAVE_HEIGHT_MAX, WAVE_HEIGHT_ON, WAVE_HEIGHT_ON_HANAGAE, SceneSetup,
                          _build_panel, _request_stop, _scene, apply_controls, open_session, wave_height_on)
 
 
@@ -233,6 +233,18 @@ def test_wave_slider_moves_the_drawn_surface_on_every_map(name, waves):
         assert after != pytest.approx(before)
 
 
+def test_wolmido_sea_keeps_moving_after_the_mission_ends():
+    """구조가 끝나도(완료·실패) 시간이 흘러 파도가 계속 출렁인다. 배는 명령 0."""
+    session = open_session(SceneSetup('wolmido', waves=True, skip_launch=True), _args())
+    from sim.world.hold_mission import HoldStage
+    session.mission.stage = HoldStage.COMPLETE
+    before_t, before = float(session.world.data.time), _surface_range(session)
+    for _ in range(25):
+        assert session.step()
+    assert session.world.data.time > before_t
+    assert _surface_range(session) != pytest.approx(before)
+
+
 def test_wolmido_uses_the_irregular_sea_with_hs_on_the_slider():
     """월미도도 하나개와 같은 불규칙 파도 (미현 님 Sea). 부력과 화면이 같은 바다를 쓰고, 슬라이더 값 = 유의파고."""
     from sim.water.water import Water
@@ -275,3 +287,70 @@ def test_wave_scaling_keeps_steepness_above_base():
     assert big[0][0] / big[0][1] == pytest.approx(base[0][0] / base[0][1])
     small = scale_wave_components(base, .5)
     assert [c[1] for c in small] == pytest.approx([12., 5.])
+
+
+def test_gps_is_marked_automatically_unless_the_gui_asks_for_a_report_or_clicks():
+    """--viewer·--headless·결과 대시보드는 익수자 좌표를 자동으로 쓴다 (GUI 만 'report'·'manual')."""
+    setup = SceneSetup('hanagae', waves=False)
+    assert open_session(setup, _args()).sortie.settings.gps_mode == 'auto'
+    for mode in GPS_MODES:
+        assert open_session(setup, _args(), gps_mode=mode).sortie.settings.gps_mode == mode
+    wolmido = SceneSetup('wolmido', waves=False)
+    automatic = open_session(wolmido, _args())   # 월미도 'auto' 는 예전처럼 바로 구조한다 (측정 기준 유지)
+    assert automatic.sortie is None and automatic.mission is not None
+    for mode in GPS_MODES:
+        assert open_session(wolmido, _args(), gps_mode=mode).sortie.settings.gps_mode == mode
+
+
+def test_report_seed_reaches_the_scene():
+    for name in MAPS:
+        args = argparse.Namespace(launch_delay=.05, victim_range=30., report_seed=11)
+        assert open_session(SceneSetup(name), args, gps_mode='report').sortie.settings.report.seed == 11
+        assert open_session(SceneSetup(name), _args(), gps_mode='report').sortie.settings.report.seed is None
+
+
+@pytest.mark.parametrize('gps_choice', [True, False])
+def test_only_the_gui_panel_lets_you_choose_how_the_position_is_given(gps_choice):
+    tk = pytest.importorskip('tkinter')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    try:
+        root.withdraw()
+        state = {'setup': SceneSetup('hanagae'), 'quit': False, 'root': root}
+        _build_panel(root, state, gps_choice=gps_choice)
+        found = []
+
+        def walk(widget):
+            if isinstance(widget, tk.Button) and '직접 찍기' in widget.cget('text'):
+                found.append(widget)
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(root)
+        assert len(found) == gps_choice and state['setup'].gps == 'report'
+        if gps_choice:
+            found[0].invoke()
+            assert state['setup'].gps == 'manual'
+            assert _scene(state['setup']) != _scene(SceneSetup('hanagae'))   # 바꾸면 장면을 다시 연다
+    finally:
+        root.destroy()
+
+
+def test_failed_search_is_named_on_the_status_text_monitor_and_dashboard():
+    """익수자를 못 찾고 끝나면 상태 글자·모니터·결과 대시보드에 단계 이름과 이유가 나온다."""
+    from sim.world.monitor import STAGE_TEXT
+    from sim.world.results_dashboard import _Scene
+    from sim.world.sortie import SortieStage
+    from sim.world.watchdog import Failure, FailureCode
+    session = open_session(SceneSetup('hanagae', waves=False), _args())
+    sortie = session.sortie
+    sortie.stage = SortieStage.SEARCH
+    assert 'searching' in session.lines() and STAGE_TEXT['SEARCH'] == '수색'
+    sortie.stage = SortieStage.FAILED
+    sortie.failure = Failure(FailureCode.STAGE_TIMEOUT, 'SEARCH', 50., '익수자를 찾지 못했습니다')
+    assert 'person not found' in session.lines()
+    scene = _Scene.__new__(_Scene)
+    scene.session = session
+    assert scene.outcome() == ('FAILED', 'STAGE_TIMEOUT: 익수자를 찾지 못했습니다')
