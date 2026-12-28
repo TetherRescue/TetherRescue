@@ -155,9 +155,7 @@ class RescueSortie:
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
         self.settings = SortieSettings() if settings is None else settings
-        self.world, self.robot, self.water, self.human = build_hanagae_world(
-            waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
-            splash_sea=splash_sea, rescue=self.settings.rescue)
+        self._assemble(waves, splash_sea)
         self.stage = SortieStage.STOWED
         self.gps_fix = None
         self.controller = None
@@ -175,10 +173,32 @@ class RescueSortie:
         if self.shore is None:
             raise RuntimeError('육지 출항에는 발견 연출이 필요합니다.')
         self.shore.extend_walk(self.settings.launch_delay)
-        self._launch_pos, self._launch_yaw = water_launch_pose()
         self._afloat_since = None
         if skip_intro:
             self._skip_intro()
+
+    # ── 맵마다 다른 것 (월미도: wolmido_sortie.WolmidoSortie) ──
+    def _assemble(self, waves, splash_sea):
+        """맵·배·사람을 조립하고, 배를 물에 띄우는 자리를 정한다."""
+        self.world, self.robot, self.water, self.human = build_hanagae_world(
+            waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
+            splash_sea=splash_sea, rescue=self.settings.rescue)
+        self._launch_pos, self._launch_yaw = water_launch_pose()
+
+    def _in_sea(self, x, y):
+        """GPS 로 받을 수 있는 바다 위 자리인지."""
+        west, _, south, north = SEA_BOUNDS
+        return west <= x < sand_waterline_x() and south <= y <= north
+
+    def _search_limits(self):
+        """둘레 수색 때 배가 갈 수 있는 범위 (남서쪽 끝, 북동쪽 끝) [m]."""
+        west, _, south, north = SEA_BOUNDS
+        return ((west + SEARCH_MARGIN, south + SEARCH_MARGIN),
+                (float(self._launch_pos[0]), north - SEARCH_MARGIN))   # 해안 쪽은 배를 띄운 자리까지만
+
+    def _tow_plan(self):
+        """(견인 방향 [rad], 견인 거리 [m]). 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지."""
+        return 0., float(x_at_depth(TOW_END_DEPTH) - self.world.data.xpos[self.human.body_id, 0])
 
     @property
     def arrived(self):
@@ -212,8 +232,7 @@ class RescueSortie:
         x, y = float(x), float(y)
         if not (math.isfinite(x) and math.isfinite(y)):
             raise ValueError('GPS 좌표는 유한한 숫자여야 합니다.')
-        west, _, south, north = SEA_BOUNDS
-        if not (west <= x < sand_waterline_x() and south <= y <= north):
+        if not self._in_sea(x, y):
             raise ValueError(f'GPS 좌표 ({x:.1f}, {y:.1f})는 바다 밖입니다.')
         self.gps_fix = np.array([x, y])
 
@@ -340,10 +359,7 @@ class RescueSortie:
         start = math.atan2(rotation[1, 0], rotation[0, 0])
         angles = start + 2 * math.pi * np.arange(SEARCH_POINTS + 1) / SEARCH_POINTS   # 처음 자리로 돌아와 끝난다
         points = self._search_center + self.settings.search_radius * np.column_stack([np.cos(angles), np.sin(angles)])
-        west, _, south, north = SEA_BOUNDS
-        low = west + SEARCH_MARGIN, south + SEARCH_MARGIN
-        high = float(self._launch_pos[0]), north - SEARCH_MARGIN   # 해안 쪽은 배를 띄운 자리까지만
-        return list(np.clip(points, low, high))
+        return list(np.clip(points, *self._search_limits()))
 
     def _next_search_point(self):
         """둘레 수색 목표를 필요하면 다음 자리로 옮긴다. 다 돌았으면 False."""
@@ -420,7 +436,7 @@ class RescueSortie:
         return gap <= self.settings.rescue_range
 
     def _start_rescue(self):
-        """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
+        """도착한 자리에서 잡기 구조를 시작한다. 견인 방향·거리는 _tow_plan.
 
         사람이 배를 직접 잡는 HoldMission (2026-12-04 태수, hold_mission.py). 12-07 동경: 구명환 발사 구조는 뺐다."""
         from sim.world.grasp import HumanGrasp
@@ -429,8 +445,7 @@ class RescueSortie:
         from sim.world.watchdog import WatchdogSettings
 
         grasp = next(part for part in self.world.parts if isinstance(part, HumanGrasp))
-        victim_x = float(self.world.data.xpos[self.human.body_id, 0])
-        self.tow_goal = float(x_at_depth(TOW_END_DEPTH) - victim_x)
+        tow_heading, self.tow_goal = self._tow_plan()
         # 견인이 200 m 가까이 되므로 월미도(견인 100 초·전체 240 초)보다 넉넉히. [시험값]
         # 잡기는 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지라 attach_timeout 을 길게 [시험값]
         watchdog = WatchdogSettings(attach_timeout=40., tow_timeout=600., mission_timeout=900.)
@@ -440,7 +455,7 @@ class RescueSortie:
             # HoldMission 이 카메라 추적을 초기화한다. 찾은 위치를 넘기지 않으면 빗나간 GPS 를 다시 목표로 삼는다
             camera.initial_guess = camera.estimate()
         self.mission = HoldMission(
-            self.world, self.robot, grasp, tow_heading=0., settings=tow, watchdog_settings=watchdog,
+            self.world, self.robot, grasp, tow_heading=tow_heading, settings=tow, watchdog_settings=watchdog,
             tow_avoid=self.settings.tow_avoid, person_camera=camera)
         self.stage = SortieStage.RESCUE
 
