@@ -199,6 +199,19 @@ def _grab_and_tow(after_grab, seconds=6.):
     return mission, struggle
 
 
+def test_prone_faces_slot_axis_after_grab():
+    """2026-12-21 채연: prone 은 잡은 뒤 배 앞 방향(홈 축)을 본다. 손잡이 쪽을 보면 비스듬한 채 남아
+    파도에 몸통이 홈 다리 모서리에 부딪히거나 끼어 잡기 힘이 튄다 (파도 0.5 m 959 N, 12/21 월미도 파도 4790 N)."""
+    import math
+
+    mission, struggle = _grab_and_tow('prone', seconds=1.)
+    data = mission.world.data
+    rotation = data.xmat[mission.grasp.target_body_id].reshape(3, 3)
+    want = math.atan2(rotation[1, 0], rotation[0, 0])
+    assert struggle._held(data)
+    assert abs(math.remainder(struggle.current_facing(data) - want, 2 * math.pi)) < 1e-6
+
+
 def test_hold_mission_rejects_supine():
     """2026-12-07 동경: 잡기 구조는 홈 안까지 헤엄쳐 와 앞으로 뻗은 손으로 잡는다. supine(머리 위로 잡고 굴러 눕기)은
     머리가 홈 안쪽 아치에 걸려 잡기 전에 CONTROL_ERROR 라 잡기 구조 선택지에서 뺐다 (Struggle 자세는 그대로)."""
