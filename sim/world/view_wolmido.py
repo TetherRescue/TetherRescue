@@ -58,22 +58,15 @@ def wolmido_sea(hs):
     return FastSea('irregular', hs=hs, tp=HANAGAE_TP, spread_deg=HANAGAE_SPREAD_DEG)
 
 
-def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings=None, wave_set=None, tide_drop=None,
-                  camera=False):
-    """월미도 맵·환경에 잡기 구조 시나리오(HoldMission)를 조립한다. (HoldMission, WolmidoMap)을 돌려준다.
+def assemble_wolmido(env='calm', *, weather=None, struggle=False, wave_set=None, tide_drop=None):
+    """월미도 맵에 배·사람·물·해안 사람을 놓은 세계. 구조 임무는 안 만든다 (build_wolmido 와 wolmido_sortie 가 같이 쓴다).
 
-    배는 해변 물가에서 사람 쪽을 보고 출발한다. 사람은 바다 한가운데에 떠 있고, 배가 후진해 오면 배 손잡이를 잡는다
-    (2026-12-04 태수, hold_mission.py). 맵(WolmidoMap)과 환경의 파도를 더한다.
-    weather: 날씨 이름(None이면 날씨 부품 없음). 표시만 바꾼다. struggle=True면 사람이 허우적대고 손을 흔들고,
-    손잡이가 가까우면 헤엄쳐 와 잡는다 (힘이 더해짐).
-    환경에 파도가 있으면 평평한 수면 판 대신 파도 모양 수면(WaveSurface)을 그린다 (표시만).
-    2026-12-07 동경: 튜브 있는 배(구명환 발사 LaunchMission)와 launch 설정을 뺐다.
-    camera=True 면 사람 손 위치를 정답 대신 회전대 카메라로 찾는다 (person_camera, 신고 위치 = 사람을 띄운 자리).
-    """
+    돌려주는 값: world, robot, grasp, human, water, map, tow_heading [rad], tow_distance [m]."""
+    from types import SimpleNamespace
+
     from sim.robot.robot import Robot
     from sim.water.water import Water
-    from sim.world.hold_mission import TOW_SPEED, HoldMission, hold_parts
-    from sim.world.hold_mission import RescueMissionSettings
+    from sim.world.hold_mission import hold_parts
     from sim.world.victim import make_victim
     from sim.world.wave_visual import WaveSurface
     from sim.world.weather_wolmido import WolmidoWeather
@@ -106,17 +99,37 @@ def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings
         parts.append(WolmidoWeather(weather))
     world = build_world(parts=parts)
     mujoco.mj_forward(world.model, world.data)
+    return SimpleNamespace(world=world, robot=robot, grasp=grasp, human=human, water=water, map=world_map,
+                           tow_heading=tow_heading, tow_distance=tow_distance)
+
+
+def build_wolmido(env='calm', *, weather=None, struggle=False, watchdog_settings=None, wave_set=None, tide_drop=None,
+                  camera=False):
+    """월미도 맵·환경에 잡기 구조 시나리오(HoldMission)를 조립한다. (HoldMission, WolmidoMap)을 돌려준다.
+
+    배는 해변 물가에서 사람 쪽을 보고 출발한다. 사람은 바다 한가운데에 떠 있고, 배가 후진해 오면 배 손잡이를 잡는다
+    (2026-12-04 태수, hold_mission.py). 맵(WolmidoMap)과 환경의 파도를 더한다.
+    weather: 날씨 이름(None이면 날씨 부품 없음). 표시만 바꾼다. struggle=True면 사람이 허우적대고 손을 흔들고,
+    손잡이가 가까우면 헤엄쳐 와 잡는다 (힘이 더해짐).
+    환경에 파도가 있으면 평평한 수면 판 대신 파도 모양 수면(WaveSurface)을 그린다 (표시만).
+    2026-12-07 동경: 튜브 있는 배(구명환 발사 LaunchMission)와 launch 설정을 뺐다.
+    camera=True 면 사람 손 위치를 정답 대신 회전대 카메라로 찾는다 (person_camera, 신고 위치 = 사람을 띄운 자리).
+    """
+    from sim.world.hold_mission import TOW_SPEED, HoldMission
+    from sim.world.hold_mission import RescueMissionSettings
+
+    scene = assemble_wolmido(env, weather=weather, struggle=struggle, wave_set=wave_set, tide_drop=tide_drop)
     # 견인 목표 속도 .7 → 1.2 m/s (2026-12-07 동경, 가영 님 확인, hold_mission.TOW_SPEED).
     #   측정 완료 시각: calm 86.9 → 66.9초, waves 92.5 → 71.4초, low_tide 55.4 → 46.8초
-    tow = RescueMissionSettings(tow_distance=tow_distance, tow_speed=TOW_SPEED)
+    tow = RescueMissionSettings(tow_distance=scene.tow_distance, tow_speed=TOW_SPEED)
     person_camera = None
     if camera:
         from sim.robot.person_camera import PersonCamera, PersonCameraSettings
-        person_camera = PersonCamera(world, robot, settings=PersonCameraSettings(update_hz=5.),
-                                     initial_guess=setting['victim'])
-    mission = HoldMission(world, robot, grasp, tow_heading=tow_heading, settings=tow,
+        person_camera = PersonCamera(scene.world, scene.robot, settings=PersonCameraSettings(update_hz=5.),
+                                     initial_guess=WolmidoMap.environment(env)['victim'])
+    mission = HoldMission(scene.world, scene.robot, scene.grasp, tow_heading=scene.tow_heading, settings=tow,
                           watchdog_settings=watchdog_settings, person_camera=person_camera)
-    return mission, world_map
+    return mission, scene.map
 
 
 def boat_terrain_clearance(manager, world_map):

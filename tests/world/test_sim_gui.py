@@ -9,6 +9,7 @@ mujoco = pytest.importorskip('mujoco')
 
 from sim import run_sim
 from sim.world import sim_gui
+from sim.world.victim_report import VictimReport
 
 _XML = """<mujoco><worldbody><light pos="0 0 3"/><geom type="plane" size="5 5 .1" rgba=".5 .5 .5 1"/>
 <body pos="0 0 1"><freejoint/><geom type="box" size=".2 .2 .2" rgba="1 0 0 1"/></body></worldbody></mujoco>"""
@@ -340,14 +341,15 @@ def test_only_a_click_without_drag_marks_gps():
     assert marks == [(100, 100)] and azimuth() != before
 
 
-def test_hanagae_boat_waits_until_the_victim_is_clicked():
+@pytest.mark.parametrize('name', run_sim.MAPS)
+def test_boat_waits_until_the_victim_is_clicked(name):
     tk = pytest.importorskip('tkinter')
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip('display 없음')
-    setup = run_sim.SceneSetup('hanagae', waves=True)
-    state = {'setup': setup, 'quit': False, 'wave_height': run_sim.WAVE_HEIGHT_ON_HANAGAE}
+    setup = run_sim.SceneSetup(name, waves=True)
+    state = {'setup': setup, 'quit': False, 'wave_height': run_sim.wave_height_on(name)}
     session, seen, failures = None, {}, []
     try:
         window = sim_gui.SimWindow(root, state)
@@ -420,14 +422,45 @@ def test_gps_notice_tells_searching_and_not_found():
     from types import SimpleNamespace
     window = sim_gui.SimWindow.__new__(sim_gui.SimWindow)
     window._gps_error, window.marking = '', False
-    text = lambda stage, failure=None: window._gps_text(SimpleNamespace(
-        gps_fix=(-40., 20.), can_set_gps=False, stage=SimpleNamespace(value=stage), failure=failure))
-    assert '둘러보는 중' in text('SEARCH')
-    assert '찾지 못했습니다' in text('FAILED', failure=object()) and '처음부터' in text('FAILED', failure=object())
-    assert '찾지 못했습니다' not in text('FAILED')   # 구조를 시작한 뒤의 실패는 다른 이유다
+    report = VictimReport((4., 5.), 3.1, 183.)
+    for mode in run_sim.GPS_MODES:
+        text = lambda stage, failure=None: window._gps_text(SimpleNamespace(
+            settings=SimpleNamespace(gps_mode=mode), report=report, along_report=False,
+            gps_fix=(-40., 20.), can_set_gps=False, stage=SimpleNamespace(value=stage), failure=failure))
+        assert '둘러보는 중' in text('SEARCH')
+        assert '찾지 못했습니다' in text('FAILED', failure=object()) and '처음부터' in text('FAILED', failure=object())
+        assert '찾지 못했습니다' not in text('FAILED')   # 구조를 시작한 뒤의 실패는 다른 이유다
+    following = SimpleNamespace(settings=SimpleNamespace(gps_mode='report'), report=report, along_report=True,
+                                stage=SimpleNamespace(value='SEARCH'), failure=None)
+    assert '같은 방향으로 더 나아가며' in window._gps_text(following)
 
 
-def test_gui_opens_scenes_with_manual_gps(monkeypatch):
+def test_reported_position_is_shown_and_the_click_button_stays_off():
+    tk = pytest.importorskip('tkinter')
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('display 없음')
+    session = None
+    try:
+        window = sim_gui.SimWindow(root, {'setup': run_sim.SceneSetup('hanagae'), 'quit': False})
+        session = run_sim.open_session(run_sim.SceneSetup('hanagae'),
+                                       argparse.Namespace(launch_delay=3., victim_range=60., report_seed=2), gps_mode='report')
+        window.session = session
+        window._refresh_gps()
+        assert '아직 신고가 없습니다' in window.notice.cget('text')
+        session.step()
+        window._refresh_gps()
+        assert f'신고: 신고자 자리에서 {session.sortie.report.text()}' in window.notice.cget('text')
+        assert session.sortie.can_set_gps and str(window.gps_button.cget('state')) == 'disabled'
+    finally:
+        if session is not None:
+            session.sortie.close()
+        root.destroy()
+
+
+@pytest.mark.parametrize('chosen', [None, 'manual'])
+def test_gui_opens_scenes_with_a_report_unless_clicking_is_chosen(monkeypatch, chosen):
     tk = pytest.importorskip('tkinter')
     try:
         tk.Tk().destroy()
@@ -439,5 +472,6 @@ def test_gui_opens_scenes_with_manual_gps(monkeypatch):
     monkeypatch.setattr(run_sim, 'open_session', lambda setup, args, **options: opened.append(options) or session)
     monkeypatch.setattr(run_sim, '_arm_interrupt', lambda: None)
     monkeypatch.setattr(sim_gui, 'SimWindow', lambda root, state: window)
-    sim_gui.run_gui(run_sim.SceneSetup('hanagae'), argparse.Namespace())
-    assert opened == [{'gps_mode': 'manual'}]
+    setup = run_sim.SceneSetup('hanagae') if chosen is None else run_sim.SceneSetup('hanagae', gps=chosen)
+    sim_gui.run_gui(setup, argparse.Namespace())
+    assert opened == [{'gps_mode': chosen or 'report'}]

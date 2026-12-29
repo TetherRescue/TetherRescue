@@ -450,7 +450,11 @@
 - 익수자 GPS는 `RescueSortie.set_gps(x, y)`로 넣는다 (월드 좌표 [m], +x 해안·+y 북, 2026-12-24).
   항해를 시작하기 전(`can_set_gps`)까지 다시 넣을 수 있고, 그 뒤에는 `RuntimeError`, 바다 밖이거나 유한하지 않은 값은
   `ValueError`다. `SortieSettings.gps_mode`가 `'auto'`(기본)면 넣지 않았을 때 익수자 수평 좌표를 쓰고, `'manual'`이면
-  넣을 때까지 물 위에서 기다린다. GUI(`sim_gui`)로 연 하나개만 `'manual'`이며 3D 화면 클릭으로 넣는다.
+  넣을 때까지 물 위에서 기다린다. `'report'`면 익수자를 본 사람의 신고(방향과 눈대중 거리, `sim/world/victim_report.py`)가
+  가리킨 자리를 쓴다. GUI(`sim_gui`)는 두 맵 모두 기본이 `'report'`이고, 설정의 '익수자 위치'에서 `'manual'`(3D 화면 클릭)로
+  바꿀 수 있다 (2026-12-28).
+  월미도는 `WolmidoSortie`(`sim/world/wolmido_sortie.py`, 2026-12-28)가 같은 흐름을 쓴다. `'auto'`로 연 월미도
+  (`--headless`·`--viewer`·결과 대시보드)는 GPS·카메라 없이 익수자 실제 좌표로 바로 구조한다.
 
 ## 최신 main 선체 통합 (2026-11-13)
 

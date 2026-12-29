@@ -225,7 +225,7 @@ class CameraFeed:
 
 
 class HanagaeSource:
-    """하나개 RescueSortie 에서 Snapshot 을 만든다. 시뮬은 읽기만 한다."""
+    """GPS 출동(하나개 RescueSortie, 월미도 WolmidoSortie)에서 Snapshot 을 만든다. 시뮬은 읽기만 한다."""
 
     def __init__(self, sortie):
         from sim.world.bathers import BEACH_KINDS
@@ -234,12 +234,13 @@ class HanagaeSource:
 
         self.sortie = sortie
         world = sortie.world
-        coast = next(part for part in world.parts if isinstance(part, CoastalMap))
+        coast = next((part for part in world.parts if isinstance(part, CoastalMap)), None)
+        self.map = 'wolmido' if coast is None else 'hanagae'
         struggle = next((part for part in world.parts if isinstance(part, Struggle)), None)
         surface = getattr(sortie.water, 'wave_height', None) or (lambda x, y, t: config.WaterParams.SURFACE_Z)
         people = {}
-        # 물에 있는 사람만 판정한다 (모래사장에 누운·앉은 사람은 빼기)
-        for group, prefix in ((coast.bathers, '물놀이'), (coast.route_swimmers, '항로 수영')):
+        # 물에 있는 사람만 판정한다 (모래사장에 누운·앉은 사람은 빼기). 월미도에는 익수자 한 명뿐이다
+        for group, prefix in () if coast is None else ((coast.bathers, '물놀이'), (coast.route_swimmers, '항로 수영')):
             for b in group.layout:
                 if b['kind'] in BEACH_KINDS:
                     continue
@@ -282,7 +283,7 @@ class HanagaeSource:
         if sortie.mission is not None and stage == 'RESCUE':
             text += f" / {sortie.readings()['rescue_phase']}"
         gps = None if sortie.gps_fix is None else tuple(float(v) for v in sortie.gps_fix)
-        snap = Snapshot(time=float(data.time), map='hanagae', stage=text, boat=boat,
+        snap = Snapshot(time=float(data.time), map=self.map, stage=text, boat=boat,
                         people=self.watch.states(), gps=gps, events=list(self.watch.events))
         camera = sortie.person_camera
         if camera is None:

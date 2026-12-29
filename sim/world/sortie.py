@@ -1,6 +1,8 @@
 """하나개 출항 시나리오: 발견 → 배를 물가에 띄움 → 익수자 GPS 찍기 → 항해 → 사람이 배를 잡음 → 견인.
 
 GPS 는 set_gps(x, y) 로 넣는다. 안 넣으면 익수자 실제 좌표를 자동으로 쓰고(gps_mode='auto', 기본), 'manual' 이면 넣을 때까지 기다린다.
+2026-12-28 미현: 'report' 는 익수자를 본 사람의 신고(방향 + 눈대중 거리, victim_report.py)로 정한다. GUI 가 쓴다.
+  신고한 자리에 익수자가 없으면 신고 방향을 따라 바다 끝까지 가며 카메라로 찾는다 (SortieSettings.search_along_report).
 
 2026-12-02 동경: 도착 뒤 월미도와 같은 구조 흐름을 잇는다. 견인은 해안(+x) 쪽으로, 사람이 물 깊이 TOW_END_DEPTH 인 곳까지.
 견인 중에도 배 카메라로 암초를 돌아간다.
@@ -22,6 +24,7 @@ from sim.world.coast_map import (
     sand_waterline_x, water_launch_pose, _set_boat_pose,
 )
 from sim.world.shore_call import ShoreCall
+from sim.world.victim_report import ReportSettings, make_report
 
 
 class SortieStage(str, Enum):
@@ -92,6 +95,7 @@ SEARCH_MARGIN = 10.0       # 바다 끝에서 이만큼 [m] 안쪽으로만 돈�
 # 둘레를 돌 때 카메라 회전 [도/s] = 한 바퀴 4 초. 익수자가 가까운 때가 짧으니 놓친 뒤 훑기(40, 한 바퀴 9 초)보다 빨리
 #   돌려 여러 번 본다 [시험값]. 시야 52 도, 초당 5 장이라 한 바퀴에 두세 장 찍힌다
 SEARCH_CIRCLE_RATE = 90.0
+SEARCH_LEG = 40.0    # 신고 방향을 따라 찾을 때 자리 사이 간격 [m]. 짧게 나눠야 돌섬을 비켜 간 뒤 가던 줄로 돌아온다
 SEARCH_LOOK = 40.0   # 둘러볼 때 카메라가 겨누는 수면까지 거리 [m] (내려다보는 각도만 정한다)
 
 
@@ -116,7 +120,12 @@ class SortieSettings:
     #   화면 없이 돌리면 카메라가 평평한 수면을 봐서 더 잘 찾는다: 파도 성능은 수면을 올리는 GUI 조건으로 잴 것
     search_look_seconds: float = 18.0
     search_radius: float = 60.0
-    search_timeout: float = 240.0   # 둘레를 다 돌거나 이 시간 [s] 을 넘기면 FAILED
+    # 신고한 자리에서 못 찾으면 둘레 대신 신고 방향을 따라 찾는다 (victim_report.search_route): 멈추지 않고 바다 끝까지 간 뒤,
+    #   search_radius 만큼 옆으로 비켜 돌아오고, 반대쪽으로 비켜 다시 나간다. 거리를 짧게 말했을 때(실제 200 m 를 80 m 로)
+    #   둘레만 돌면 놓친다. 2026-12-28 측정 (하나개 200 m, 파도 1 m, 신고 오차 방향 10도·거리 30 %·20 % 짧게):
+    #   같은 신고 10개에서 둘레 7번, 신고 방향 10번 찾음. 둘 다 찾은 7번은 신고 방향이 평균 10초 빨랐다
+    search_along_report: bool = True
+    search_timeout: float = 360.0   # 다 돌거나 이 시간 [s] 을 넘기면 FAILED (신고 방향을 따라 다 돌면 길어야 약 270 초)
     # 견인 중 암초 돌아가기. 사람이 줄 끝에서 안쪽으로 따라오므로 항해(1.6 m)보다 넓게 비켜 간다 [시험값]
     #   견인은 약 0.5 m/s 라 0.5 초에 25 cm 움직인다 → 초당 2번만 본다 (10번이면 계산 시간의 약 1/3 이 카메라)
     tow_avoid: AvoidSettings = field(default_factory=lambda: AvoidSettings(clearance=4.0, tight_clearance=4.0, scan_hz=2.0))
@@ -130,8 +139,10 @@ class SortieSettings:
     #   몸 방향을 잡는다 (person_camera.BodyPrior.yaw_from_arms). 하나개 40·60·120·200 m 잔잔, 40·120·200 m 파도 0.2 m
     #   모두 COMPLETE. 구명환이 떨어진 곳 → 손: 잔잔 0.15~0.19 m, 파도 0.69~1.36 m (파도에 밀려 와서 잡음)
     aim: str = 'camera'
-    # 익수자 GPS: 'auto' = 안 찍었으면 익수자 실제 좌표를 쓴다, 'manual' = set_gps 로 찍을 때까지 물 위에서 기다린다
+    # 익수자 GPS: 'auto' = 안 찍었으면 익수자 실제 좌표를 쓴다, 'manual' = set_gps 로 찍을 때까지 물 위에서 기다린다,
+    #   'report' = 익수자를 본 사람의 신고로 정한다 (오차 크기는 report)
     gps_mode: str = 'auto'
+    report: ReportSettings = field(default_factory=ReportSettings)
 
     def __post_init__(self):
         if not math.isfinite(self.launch_delay) or self.launch_delay < 0:
@@ -145,8 +156,8 @@ class SortieSettings:
         for name in ('search_look_seconds', 'search_radius', 'search_timeout'):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f'{name}은 유한한 양수여야 합니다.')
-        if self.gps_mode not in ('auto', 'manual'):
-            raise ValueError("gps_mode는 'auto' 또는 'manual'입니다.")
+        if self.gps_mode not in ('auto', 'manual', 'report'):
+            raise ValueError("gps_mode는 'auto', 'manual', 'report' 중 하나입니다.")
         if not isinstance(self.rescue, bool):
             raise ValueError('rescue는 True/False여야 합니다.')
         if not math.isfinite(self.rescue_range) or self.rescue_range <= 6.0:
@@ -154,17 +165,17 @@ class SortieSettings:
 
 
 class RescueSortie:
-    """전체 틀의 한 에피소드. 익수자 GPS 는 set_gps 로 찍거나 자동으로 정한다 (SortieSettings.gps_mode)."""
+    """전체 틀의 한 에피소드. 익수자 GPS 는 신고로 받거나, set_gps 로 찍거나, 자동으로 정한다 (SortieSettings.gps_mode)."""
 
     person_detector = None   # 사람 검출기. None 이면 정답 검출기 (run_sim --detector yolo 가 넣는다)
 
     def __init__(self, *, waves=None, settings=None, splash_sea=False, skip_intro=False):
         self.settings = SortieSettings() if settings is None else settings
-        self.world, self.robot, self.water, self.human = build_hanagae_world(
-            waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
-            splash_sea=splash_sea, rescue=self.settings.rescue)
+        self._assemble(waves, splash_sea)
         self.stage = SortieStage.STOWED
         self.gps_fix = None
+        self.report = None   # 신고자가 알려 준 방향·거리 (VictimReport, gps_mode='report')
+        self.along_report = False   # 수색 중: 둘레가 아니라 신고 방향을 따라 찾는지
         self.controller = None
         self.mission = None
         self.person_camera = None   # 항해 시작 때 켠다
@@ -180,10 +191,32 @@ class RescueSortie:
         if self.shore is None:
             raise RuntimeError('육지 출항에는 발견 연출이 필요합니다.')
         self.shore.extend_walk(self.settings.launch_delay)
-        self._launch_pos, self._launch_yaw = water_launch_pose()
         self._afloat_since = None
         if skip_intro:
             self._skip_intro()
+
+    # ── 맵마다 다른 것 (월미도: wolmido_sortie.WolmidoSortie) ──
+    def _assemble(self, waves, splash_sea):
+        """맵·배·사람을 조립하고, 배를 물에 띄우는 자리를 정한다."""
+        self.world, self.robot, self.water, self.human = build_hanagae_world(
+            waves=waves, boat_on_land=True, victim_range=self.settings.victim_range,
+            splash_sea=splash_sea, rescue=self.settings.rescue)
+        self._launch_pos, self._launch_yaw = water_launch_pose()
+
+    def _in_sea(self, x, y):
+        """GPS 로 받을 수 있는 바다 위 자리인지."""
+        west, _, south, north = SEA_BOUNDS
+        return west <= x < sand_waterline_x() and south <= y <= north
+
+    def _search_limits(self):
+        """둘레 수색 때 배가 갈 수 있는 범위 (남서쪽 끝, 북동쪽 끝) [m]."""
+        west, _, south, north = SEA_BOUNDS
+        return ((west + SEARCH_MARGIN, south + SEARCH_MARGIN),
+                (float(self._launch_pos[0]), north - SEARCH_MARGIN))   # 해안 쪽은 배를 띄운 자리까지만
+
+    def _tow_plan(self):
+        """(견인 방향 [rad], 견인 거리 [m]). 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지."""
+        return 0., float(x_at_depth(TOW_END_DEPTH) - self.world.data.xpos[self.human.body_id, 0])
 
     @property
     def arrived(self):
@@ -217,10 +250,18 @@ class RescueSortie:
         x, y = float(x), float(y)
         if not (math.isfinite(x) and math.isfinite(y)):
             raise ValueError('GPS 좌표는 유한한 숫자여야 합니다.')
-        west, _, south, north = SEA_BOUNDS
-        if not (west <= x < sand_waterline_x() and south <= y <= north):
+        if not self._in_sea(x, y):
             raise ValueError(f'GPS 좌표 ({x:.1f}, {y:.1f})는 바다 밖입니다.')
         self.gps_fix = np.array([x, y])
+        self.report = None   # 직접 찍으면 신고 대신 쓴다
+
+    def _take_report(self):
+        """발견 연출의 사람이 익수자를 가리키고 나면 그 자리에서 한 신고를 받는다. 연출을 건너뛰면 처음에 받는다."""
+        if self.settings.gps_mode != 'report' or self.gps_fix is not None or self.shore.phase_name() in ('walk', 'spot'):
+            return
+        caller = next(beat['p1'] for beat in self.shore.route.beats if beat['name'] == 'spot')
+        self.report = make_report(caller[:2], self.world.data.xpos[self.human.body_id, :2], self.settings.report)
+        self.gps_fix = self.report.point_within(*self._search_limits())   # 눈대중이 길어도 배가 갈 수 있는 바다 안으로
 
     def readings(self):
         boat = self.world.data.xpos[self.robot.body_id]
@@ -244,6 +285,8 @@ class RescueSortie:
 
     def step(self):
         world = self.world
+        if self.can_set_gps:
+            self._take_report()
         if self.stage == SortieStage.STOWED:
             finished = self.shore.play_step(world, self.robot)
             if finished:
@@ -298,14 +341,17 @@ class RescueSortie:
         return True
 
     def _start_search(self):
-        """목표 근처까지 왔는데 익수자가 안 보임: 그 자리에 멈추면서 카메라를 한쪽으로 계속 돌려 사방을 본다.
+        """목표 근처까지 왔는데 익수자가 안 보임: 카메라를 한쪽으로 계속 돌려 사방을 보며 찾는다.
 
-        목표 = 찍은 GPS, 또는 멀리서 본 자리 (멀면 거리 오차가 커서 가 보면 없을 수 있다)."""
+        목표 = 신고받거나 찍은 GPS, 또는 멀리서 본 자리 (멀면 거리 오차가 커서 가 보면 없을 수 있다).
+        신고한 자리에 왔는데 한 번도 못 봤으면 멈추지 않고 신고 방향을 따라가고, 아니면 그 자리에 멈춰 둘러본다."""
         now = float(self.world.data.time)
         if self._search_since is None:
             self._search_since = now   # 제한 시간은 첫 수색부터 잰다 (본 자리를 헛걸음해도 끝없이 되풀이하지 않게)
         self._look_since = now
         self._search_center = self.controller.target_xy.copy()
+        self.along_report = (self.settings.search_along_report and self.report is not None
+                             and np.array_equal(self._search_center, self.gps_fix))
         self._search_route = None
         self._forget_sighting()
         self.stage = SortieStage.SEARCH
@@ -330,11 +376,12 @@ class RescueSortie:
             self.controller.target_xy[:] = self.gps_fix if self._search_center is None else self._search_center
 
     def _search_step(self):
-        """제자리에서 둘러보고, 없으면 둘레를 돈다. 찾으면 그쪽으로 다시 항해하고, 다 돌아도 없으면 실패로 끝낸다."""
+        """신고 방향을 따라가거나, 제자리에서 둘러본 뒤 둘레를 돈다. 찾으면 그쪽으로 다시 항해하고, 다 돌아도 없으면 실패로 끝낸다."""
         camera, now = self.person_camera, float(self.world.data.time)
         if self.person_detector is not None and self._recently_seen():
             self._look_since += float(self.world.model.opt.timestep)   # 찾은 사람을 지켜보는 동안은 둘러본 시간에서 뺀다
-        circled = now - self._look_since >= self.settings.search_look_seconds and not self._next_search_point()
+        looked = self.along_report or now - self._look_since >= self.settings.search_look_seconds
+        searched = looked and not self._next_search_point()
         self.controller.step()
         if camera.seen and not self._recently_seen():
             self._forget_sighting()   # 언뜻 보고 놓침: 그쪽만 훑지 말고 계속 돌린다
@@ -348,10 +395,11 @@ class RescueSortie:
         if self._sighted:
             self.controller.reset()   # 멈춰 있던 시간을 '갇힘'으로 보고 후진하지 않게 접근을 새로 시작한다
             self.stage = SortieStage.TRANSIT
-        elif circled or now - self._search_since >= self.settings.search_timeout:
+        elif searched or now - self._search_since >= self.settings.search_timeout:
             from sim.world.watchdog import Failure, FailureCode
+            where = '신고 방향을 따라' if self.along_report else 'GPS 근처에서'
             self.failure = Failure(FailureCode.STAGE_TIMEOUT, SortieStage.SEARCH.value, now,
-                                   f'GPS 근처에서 {now - self._search_since:.0f}초 동안 익수자를 찾지 못했습니다')
+                                   f'{where} {now - self._search_since:.0f}초 동안 익수자를 찾지 못했습니다')
             self.stage = SortieStage.FAILED
 
     def _circle_route(self):
@@ -360,15 +408,14 @@ class RescueSortie:
         start = math.atan2(rotation[1, 0], rotation[0, 0])
         angles = start + 2 * math.pi * np.arange(SEARCH_POINTS + 1) / SEARCH_POINTS   # 처음 자리로 돌아와 끝난다
         points = self._search_center + self.settings.search_radius * np.column_stack([np.cos(angles), np.sin(angles)])
-        west, _, south, north = SEA_BOUNDS
-        low = west + SEARCH_MARGIN, south + SEARCH_MARGIN
-        high = float(self._launch_pos[0]), north - SEARCH_MARGIN   # 해안 쪽은 배를 띄운 자리까지만
-        return list(np.clip(points, low, high))
+        return list(np.clip(points, *self._search_limits()))
 
     def _next_search_point(self):
-        """둘레 수색 목표를 필요하면 다음 자리로 옮긴다. 다 돌았으면 False."""
+        """수색 목표를 필요하면 다음 자리로 옮긴다. 다 돌았으면 False."""
         now = float(self.world.data.time)
-        if self._search_route is None:
+        if self._search_route is None and self.along_report:   # 달리던 그대로 이어 간다
+            self._search_route = self.report.search_route(*self._search_limits(), self.settings.search_radius, SEARCH_LEG)
+        elif self._search_route is None:
             self._search_route = self._circle_route()
             self.controller.reset()   # 멈춰 둘러본 시간을 '갇힘'으로 보지 않게
         elif (self.controller.readings()['distance'] > SEARCH_REACHED
@@ -442,7 +489,7 @@ class RescueSortie:
         return confirmed and gap <= self.settings.rescue_range
 
     def _start_rescue(self):
-        """도착한 자리에서 잡기 구조를 시작한다. 견인은 해안(+x) 쪽, 사람이 TOW_END_DEPTH 물까지.
+        """도착한 자리에서 잡기 구조를 시작한다. 견인 방향·거리는 _tow_plan.
 
         사람이 배를 직접 잡는 HoldMission (2026-12-04 태수, hold_mission.py). 12-07 동경: 구명환 발사 구조는 뺐다."""
         from sim.world.grasp import HumanGrasp
@@ -451,8 +498,7 @@ class RescueSortie:
         from sim.world.watchdog import WatchdogSettings
 
         grasp = next(part for part in self.world.parts if isinstance(part, HumanGrasp))
-        victim_x = float(self.world.data.xpos[self.human.body_id, 0])
-        self.tow_goal = float(x_at_depth(TOW_END_DEPTH) - victim_x)
+        tow_heading, self.tow_goal = self._tow_plan()
         # 견인이 200 m 가까이 되므로 월미도(견인 100 초·전체 240 초)보다 넉넉히. [시험값]
         # 잡기는 후진 시작부터 사람이 헤엄쳐 와 잡을 때까지라 attach_timeout 을 길게 [시험값]
         watchdog = WatchdogSettings(attach_timeout=40., tow_timeout=600., mission_timeout=900.)
@@ -462,7 +508,7 @@ class RescueSortie:
             # HoldMission 이 카메라 추적을 초기화한다. 찾은 위치를 넘기지 않으면 빗나간 GPS 를 다시 목표로 삼는다
             camera.initial_guess = camera.estimate()
         self.mission = HoldMission(
-            self.world, self.robot, grasp, tow_heading=0., settings=tow, watchdog_settings=watchdog,
+            self.world, self.robot, grasp, tow_heading=tow_heading, settings=tow, watchdog_settings=watchdog,
             tow_avoid=self.settings.tow_avoid, approach_avoid=self.settings.approach_avoid, person_camera=camera)
         self.stage = SortieStage.RESCUE
 
@@ -510,7 +556,7 @@ class RescueSortie:
                 and self.world.data.time - self._afloat_since + 1e-12 >= self.settings.launch_hold)
 
     def _start_transit(self):
-        """찍은 GPS 로 항해를 시작한다. 안 찍었으면(auto) 지금 익수자 수평 좌표를 쓴다."""
+        """신고받거나 찍은 GPS 로 항해를 시작한다. 없으면(auto) 지금 익수자 수평 좌표를 쓴다."""
         if self.gps_fix is None:
             self.gps_fix = self.world.data.xpos[self.human.body_id, :2].copy()
         target = self.gps_fix.copy()   # 기록용 gps_fix 와 제어 목표를 따로 둔다
