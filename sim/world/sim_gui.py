@@ -743,6 +743,7 @@ class SimWindow:
         boat = state.get('boat_speed', run_sim.BOAT_SPEED_DEFAULT)
         wind_sea = getattr(session, 'wind_sea', 0.0)
         wind = getattr(session, 'wind', None)
+        current = getattr(session, 'current', None)
         lines = [
             session.title + ('' if session.setup.map == 'hanagae'
                              else f'   {session.setup.tide}   {session.setup.weather}'),
@@ -752,6 +753,7 @@ class SimWindow:
             f"x{float(state.get('play_speed', 1)):g} (now x{state.get('_rate', 0.0):.1f})"
             + ('   PAUSED' if state.get('paused') else ''),
             f"{state.get('weather', 'clear')}" + (f'   {wind.label(float(world.data.time))}' if wind else ''),
+            *([current.label(float(world.data.time))] if current else []),
             '',
             session.lines(),
         ]

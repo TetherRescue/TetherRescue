@@ -486,7 +486,7 @@ def _apply_wind(session, speed, direction_deg):
 
 
 def _set_draw_bounds(session, wind):
-    """바람 줄은 맵 안, 해류 줄은 바다 위에만 그린다 (화면 전용). 하나개는 하늘 배경이 없어 맵 밖 허공의 줄이
+    """바람 줄은 맵 안, 해류 화살표는 바다 위에만 그린다 (화면 전용). 하나개는 하늘 배경이 없어 맵 밖 허공의 줄이
     짙은 점선으로 보였다 (2026-12-24 태수). 월미도는 하늘이 있어 바람은 그대로, 해류만 방파제 앞 바다로."""
     current = getattr(session, 'current', None)
     if session.setup.map == 'hanagae':
@@ -495,7 +495,8 @@ def _set_draw_bounds(session, wind):
         wind.bounds = (SEA_BOUNDS[0] + edge, LAND_EAST - edge, SEA_BOUNDS[2] + edge, SEA_BOUNDS[3] - edge)
         sea = SEA_BOUNDS
     else:
-        sea = (-1e9, config.Wolmido.WALL_FACE_X, -1e9, 1e9)
+        from sim.world.wolmido_sortie import SEA_HALF_WIDTH, SEA_WEST
+        sea = (SEA_WEST, config.Wolmido.WALL_FACE_X, -SEA_HALF_WIDTH, SEA_HALF_WIDTH)
     if current is not None:
         current.bounds = sea
 
@@ -515,7 +516,7 @@ def _draw_wind(session, viewer):
     if wind is not None:
         wind.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,
                   float(viewer.cam.distance))
-    current = getattr(session, 'current', None)   # 해류 줄·익수자 떠내려가는 화살표 (sim.water.current)
+    current = getattr(session, 'current', None)   # 해류 화살표·익수자 떠내려가는 화살표 (sim.water.current)
     if current is not None:
         current.draw(viewer.user_scn, session.world.model, session.world.data, viewer.cam.lookat,
                      float(viewer.cam.distance))

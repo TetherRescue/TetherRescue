@@ -23,8 +23,8 @@
   맵 설정 창 바람 슬라이더를 바꾸면 restart_wind() 로 바람이 만든 흐름을 새 바람의 목표값에서 다시 시작한다
     (슬라이더 = 그 바람에서 새로 시작. τ 로 따라가면 1시간이 걸려 몇 분짜리 시뮬에서 해류가 거의 안 생긴다).
 
-화면 (뷰어 user_scn 에만, 2026-12-24 태수): draw() 가 물 표면 바로 위에 해류 속도로 흘러가는 옅은 하늘색 줄을 깔고
-  (바람 줄과 같은 월드 고정 칸 무늬), 익수자 위에 떠내려가는 방향·세기 화살표를 그린다. run_sim._draw_wind 가 부른다.
+화면 (뷰어 user_scn 에만, 2026-12-24 태수): draw() 가 물 표면 바로 위에 해류 방향으로 흘러가는 하늘색 화살표를 깔고
+  (눈에 보이게 실제보다 빠르게 움직인다: FLOW_PLAY), 익수자 위에 떠내려가는 방향·세기 화살표를 그린다. run_sim._draw_wind 가 부른다.
 조회는 get_current(position, t) 하나로만 한다. 지금은 위치와 무관한 값이고, 위치별 해류로 바꿀 때 이 함수만 고친다.
 기본으로 켜져 있고, 바람을 붙이는 곳(run_sim 맵 설정 창, results_dashboard 시나리오)에서 같이 붙는다.
 꺼져 있으면(CurrentParams.ENABLED = False, 예전 결과 비교용) attach 가 아무것도 연결하지 않는다 → 물·바람·발버둥이 예전 그대로.
@@ -37,23 +37,27 @@ from sim import config
 from sim.water.water import Water, stokes_drift
 from sim.water.wind import Wind
 
-# 화면: 해류 줄 (물 표면 위). 칸 무늬는 바람 줄과 같은 방식 (wind.Wind.streak_segments)
+# 화면: 물 위를 흘러가는 해류 화살표 (어디서 어디로 흐르는지). 멀리서 보면 간격·크기·움직임을 같이 키워 화면에서 비슷하게 보인다
 FLOW_BOX = 48.0            # 가까이서 본 칸 한 변 [m]. 카메라가 멀어지면 2배씩 키운다
 FLOW_BOX_MAX = 1024.0
 FLOW_VIEW = 2.5            # 칸 한 변 ≥ 카메라 거리 × 이 값
-FLOW_COUNT = 120           # 가까이서 본 칸 하나의 줄 수 (칸이 커지면 한 변에 비례해 늘린다)
-FLOW_MAX = 600
-FLOW_SECONDS = 6.0         # 줄 길이 = 해류 속도 × 이 시간 (0.3 m/s → 1.8 m)
-FLOW_LENGTH_MIN = .4       # 아주 느린 해류도 보이게 [m]
+FLOW_ROWS = 14             # 칸 한 변의 화살표 수 (전체 = 제곱)
+FLOW_LENGTH = .055         # 해류 FLOW_SPEED_REF 일 때 화살표 길이 = 칸 한 변 × 이 값
+FLOW_SPEED_REF = .2        # [m/s]. 길이는 속도의 제곱근에 비례 (느려도 보이게), FLOW_SCALE 범위 안
+FLOW_SCALE = (.6, 1.6)
+FLOW_WIDTH = .025          # 화살표 굵기 = 길이 × 이 값
+FLOW_PLAY = 6.0            # 화살표가 움직이는 빠르기 = 실제 해류 × 이 값 × (칸 / FLOW_BOX). 실제 0.2 m/s 는 눈에 안 보인다.
+                           #   화면만 빠르다. 배·익수자는 실제 해류 속도로 밀린다
 FLOW_LIFT = .05            # 수면 위 높이 [m] (물에 묻히지 않게)
-FLOW_RGBA = (.55, .88, 1., 1.)   # 옅은 하늘색 (바람 줄보다 파랗게)
-FLOW_SHOW = .01            # 이보다 느린 해류는 줄을 그리지 않는다 [m/s]
+FLOW_RGBA = (.35, .9, 1., 1.)
+FLOW_SHOW = .01            # 이보다 느린 해류는 그리지 않는다 [m/s]
+COMPASS = ('E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE')
 # 화면: 익수자 떠내려가는 화살표 (해류 + 바람 표류 + 파도 표류)
 DRIFT_ARROW_PER_MS = 12.0  # 화살표 길이 [m] = 속도 [m/s] × 이 값 (0.3 m/s → 3.6 m)
 DRIFT_ARROW_MAX = 8.0
 DRIFT_ARROW_HEIGHT = .35   # 수면 위 높이 [m] (머리 높이. 더 높으면 HELP! 글자에 가린다)
 DRIFT_ARROW_WIDTH = .09
-DRIFT_ARROW_RGBA = (.2, .85, 1., .95)
+DRIFT_ARROW_RGBA = (1., .75, .1, .95)   # 해류 화살표와 헷갈리지 않게 노란색
 
 
 def base_vector(speed, direction):
@@ -102,7 +106,7 @@ class Current:
         self.victim_wind_factor = float(params.VICTIM_WIND_FACTOR if victim_wind_factor is None else victim_wind_factor)
         self.wave_drift = bool(params.WAVE_DRIFT if wave_drift is None else wave_drift)
         self.water = None                 # 파도 스토크스 표류를 계산할 물 (attach 가 찾는다)
-        self.bounds = None                # 해류 줄을 그리는 바다 범위 (x0, x1, y0, y1). None 이면 어디든 (run_sim 이 넣는다)
+        self.bounds = None                # 해류 화살표를 그리는 바다 범위 (x0, x1, y0, y1). None 이면 어디든 (run_sim 이 넣는다)
         if not (math.isfinite(self.tau) and self.tau > 0):
             raise ValueError('WIND_TAU 는 양수여야 합니다 [s].')
         self.wind = wind
@@ -229,8 +233,16 @@ class Current:
         return self.get_current(position, t)
 
     # ── 화면 ──────────────────────────────────────────────
-    def flow_segments(self, center, t, distance=0.0):
-        """해류 줄 (시작, 끝) 목록 [월드]. 월드에 고정된 칸 무늬가 해류 속도로 흘러가고, center 둘레 한 칸만 그린다."""
+    def label(self, t):
+        """상태 글자: 지금 해류의 세기와 흘러가는 방향 (+x 동, +y 북)."""
+        flow = self.get_current((0., 0., 0.), t)[:2]
+        speed = float(np.hypot(*flow))
+        if speed < FLOW_SHOW:
+            return 'current 0 m/s'
+        return f"current {speed:.2f} m/s to {COMPASS[round(math.atan2(flow[1], flow[0]) / (math.pi / 4)) % 8]}"
+
+    def flow_arrows(self, center, t, distance=0.0):
+        """해류 화살표 (꼬리, 머리) 목록 [월드]. 월드에 고정된 칸 무늬가 해류 방향으로 흘러가고, center 둘레 한 칸만 그린다."""
         flow = self.get_current(center, t)[:2]
         speed = float(np.hypot(*flow))
         if not self.enabled or speed < FLOW_SHOW:
@@ -238,39 +250,40 @@ class Current:
         box = FLOW_BOX
         while box < FLOW_VIEW * distance and box < FLOW_BOX_MAX:
             box *= 2
-        grow = box / FLOW_BOX
-        count = min(FLOW_MAX, int(FLOW_COUNT * grow))
-        if not hasattr(self, '_flow_pattern'):
-            self._flow_pattern = np.random.default_rng(7).random((FLOW_MAX, 3))
-        pattern = self._flow_pattern[:count]
-        direction = flow / speed
-        travel = flow * t
-        x = (pattern[:, 0] * box + travel[0] - center[0] + box / 2) % box - box / 2 + center[0]
-        y = (pattern[:, 1] * box + travel[1] - center[1] + box / 2) % box - box / 2 + center[1]
-        if self.water is not None and self.water.waves:
-            z = np.asarray(self.water.wave_height(x, y, t), dtype=float) + FLOW_LIFT
-        else:
-            z = np.full(count, config.WaterParams.SURFACE_Z + FLOW_LIFT)
-        length = max(speed * FLOW_SECONDS, FLOW_LENGTH_MIN) * math.sqrt(grow) * (.6 + .8 * pattern[:, 2])
-        heads = np.column_stack([x, y, z])
-        tails = heads - np.column_stack([length * direction[0], length * direction[1], np.zeros(count)])
+        if not hasattr(self, '_flow_pattern'):   # 고르게 깔되 줄 맞춘 티가 안 나게 조금씩 흩는다 (0~1)
+            row, column = np.divmod(np.arange(FLOW_ROWS ** 2), FLOW_ROWS)
+            jitter = np.random.default_rng(7).random((FLOW_ROWS ** 2, 2)) * .6
+            self._flow_pattern = (np.column_stack([column, row]) + jitter) / FLOW_ROWS
+        travel = flow * t * FLOW_PLAY * box / FLOW_BOX
+        middle = np.asarray(center, dtype=float)[:2]
+        heads = (self._flow_pattern * box + travel - middle + box / 2) % box - box / 2 + middle
+        length = FLOW_LENGTH * box * float(np.clip(math.sqrt(speed / FLOW_SPEED_REF), *FLOW_SCALE))
+        tails = heads - length * flow / speed
         if self.bounds is not None:
             x0, x1, y0, y1 = self.bounds
-            inside = ((np.minimum(heads[:, 0], tails[:, 0]) >= x0) & (np.maximum(heads[:, 0], tails[:, 0]) <= x1)
-                      & (np.minimum(heads[:, 1], tails[:, 1]) >= y0) & (np.maximum(heads[:, 1], tails[:, 1]) <= y1))
+            low, high = np.minimum(heads, tails), np.maximum(heads, tails)
+            inside = (low >= (x0, y0)).all(axis=1) & (high <= (x1, y1)).all(axis=1)
             heads, tails = heads[inside], tails[inside]
-        return list(zip(tails, heads))
+        lift = FLOW_LIFT + FLOW_WIDTH * length
+        return [(np.array([*tail, self._surface(*tail, t) + lift]), np.array([*head, self._surface(*head, t) + lift]))
+                for tail, head in zip(tails, heads)]
+
+    def _surface(self, x, y, t):
+        if self.water is not None and self.water.waves:
+            return float(self.water.wave_height(x, y, t))
+        return config.WaterParams.SURFACE_Z
 
     def draw(self, scene, model, data, center, distance=0.0):
-        """해류 줄과 익수자 떠내려가는 화살표를 뷰어 장면에 더한다. center·distance = 카메라가 보는 점·거리.
+        """해류 화살표와 익수자 떠내려가는 화살표를 뷰어 장면에 더한다. center·distance = 카메라가 보는 점·거리.
         장면이 차면 남는 것은 그리지 않는다."""
         import mujoco
 
         if not self.enabled:
             return
         t = float(data.time)
-        for start, end in self.flow_segments(np.asarray(center, dtype=float), t, distance):
-            if not self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, 1.0, start, end, FLOW_RGBA):
+        for start, end in self.flow_arrows(np.asarray(center, dtype=float), t, distance):
+            width = FLOW_WIDTH * float(np.linalg.norm(end - start))
+            if not self._connector(scene, mujoco.mjtGeom.mjGEOM_ARROW, width, start, end, FLOW_RGBA):
                 return
         for body in self.leeway_bodies:
             position = np.array(data.xipos[body], dtype=float)

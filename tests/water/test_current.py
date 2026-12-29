@@ -191,3 +191,21 @@ def test_changing_wind_restarts_wind_current():
     assert current.get_current(None, 1.)[0] < 1e-3          # τ 로 따라가면 거의 그대로
     current.restart_wind()
     assert current.get_current(None, 2.)[:2] == pytest.approx([.0684, .1879], abs=1e-4)
+
+
+def test_flow_arrows_point_and_move_with_the_current():
+    """화면 화살표: 해류 방향을 가리키고 그쪽으로 움직이며, 바다 범위 안에만 있다. 해류가 없으면 안 그린다."""
+    from sim.water.current import Current
+
+    current = Current((0., .2))
+    arrows = current.flow_arrows((0., 0., 0.), 0.)
+    assert arrows
+    for tail, head in arrows:
+        assert head[1] > tail[1] and abs(head[0] - tail[0]) < 1e-9
+    later = {round(float(head[0]), 6): head[1] for _tail, head in current.flow_arrows((0., 0., 0.), .5)}
+    moved = [later[round(float(head[0]), 6)] - head[1] for _tail, head in arrows]
+    assert np.median(moved) > 0
+    current.bounds = (-10., 10., -10., 10.)
+    assert all(abs(point[:2]).max() <= 10. for arrow in current.flow_arrows((0., 0., 0.), 0.) for point in arrow)
+    assert current.label(0.) == 'current 0.20 m/s to N'
+    assert Current((0., 0.)).flow_arrows((0., 0., 0.), 0.) == []
