@@ -268,7 +268,10 @@ class RunResult:
     max_tilt: float = None      # 잡은 뒤 배 최대 기울기 [deg]
     min_head: float = None      # 잡은 뒤 머리 중심 최저 높이: 그 자리 수면 위 [m] (2026-12-08 부터 파도 반영)
     min_head_before: float = None   # 잡기 전 머리 중심 최저 높이 [m] (2026-12-24, 못 잡았으면 전체 구간)
-    max_force: float = None     # 잡은 뒤 최대 잡기 힘 [N] (끼임·충돌 순간값 포함)
+    # 잡은 뒤 최대 잡기 힘 [N] (끼임·충돌 순간값 포함): 매 스텝 최댓값 (series 'force_peak'). 2026-12-23 채연: 예전엔 0.1 s
+    #   표본의 최댓값이라 몸통이 홈 다리에 끼이거나 부딪혀 짧게 튄 값을 잡기도 하고 놓치기도 했다 (파도 0.5 m: 12/21 표본
+    #   857 N, 12/23 표본 158.4 N, 매 스텝 959 N). 'force_peak' 가 없는 예전 결과 파일은 표본 최댓값 그대로
+    max_force: float = None
     force_p99: float = None     # 잡은 뒤 잡기 힘 99백분위 [N]: 순간값을 뺀 견인 부하 (2026-12-24)
     step_ms: float = None       # 물리 한 단계(session.step) 평균 실제 시간 [ms] — 렉 지표 (2026-12-08 가영).
                                 # 화면 그리기는 빼고 잰 값. 동시 실행이면 CPU 를 나눠 써서 조금 크게 나온다 (비교는 같은 방식끼리)
@@ -397,8 +400,10 @@ def run_scenario(spec, *, time_limit=None, progress=None):
     human = model.body(config.Names.HUMAN_BODY).id
     head_b = np.asarray(config.Human.HEAD_POS_B) * scene.struggle.human.length_scale
     surface_at = local_surface(scene.world)
-    series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'progress', 'held')}
+    series = {key: [] for key in ('time', 'boat_speed', 'human_speed', 'tilt', 'head', 'force', 'force_peak',
+                                  'progress', 'held')}
     next_sample = next_progress = 0.
+    force_peak = 0.   # 지난 표본 뒤 매 스텝 잡기 힘 최댓값 (짧게 튄 값을 놓치지 않게, 2026-12-23 채연)
     done = False
     step_seconds, steps = 0., 0
     while data.time < scene.time_limit and not done:
@@ -406,6 +411,9 @@ def run_scenario(spec, *, time_limit=None, progress=None):
         done = scene.step()
         step_seconds += time.perf_counter() - tick
         steps += 1
+        mission = scene.mission
+        if mission is not None:
+            force_peak = max(force_peak, float(mission.grip_force()))
         if data.time >= next_sample:
             next_sample = data.time + SAMPLE_SECONDS
             mission = scene.mission
@@ -417,6 +425,8 @@ def run_scenario(spec, *, time_limit=None, progress=None):
             series['tilt'].append(math.degrees(math.acos(float(np.clip(data.xmat[boat][8], -1., 1.)))))
             series['head'].append(float(head[2] - surface_at(head[0], head[1], float(data.time))))
             series['force'].append(float(state.get('tension', 0.)))
+            series['force_peak'].append(force_peak)
+            force_peak = 0.
             series['progress'].append(float(state.get('tow_progress', 0.)))
             series['held'].append(bool(state.get('held', False)))
         if progress is not None and data.time >= next_progress:
@@ -480,7 +490,8 @@ def _summarize(result):
         result.steady_speed = round(float(np.convolve(speeds, np.ones(width) / width, mode='valid').max()), 3)
     result.max_tilt = round(max(s['tilt'][i0:]), 1)
     result.min_head = round(min(s['head'][i0:]), 3)
-    result.max_force = round(max(s['force'][i0:]), 1)
+    peaks = s.get('force_peak') or s['force']   # 예전 결과 파일엔 force_peak 가 없다
+    result.max_force = round(max(peaks[i0:]), 1)
     result.force_p99 = round(float(np.percentile(s['force'][i0:], 99)), 1)
     return result
 

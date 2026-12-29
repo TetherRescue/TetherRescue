@@ -7,11 +7,13 @@ import pytest
 
 from sim import run_sim
 from sim.world.sortie import SortieStage
+from sim.world.victim_report import ReportSettings, make_report
 
 
-def _session(*, waves=False, tide='high', skip_launch=True, wave_height=0.):
+def _session(*, waves=False, tide='high', skip_launch=True, wave_height=0., gps_mode='manual', report_seed=None):
     session = run_sim.open_session(run_sim.SceneSetup('wolmido', waves, tide, 'clear', skip_launch),
-                                   argparse.Namespace(launch_delay=3., victim_range=200.), gps_mode='manual')
+                                   argparse.Namespace(launch_delay=3., victim_range=200., report_seed=report_seed),
+                                   gps_mode=gps_mode)
     run_sim.apply_controls(session, {'wave_height': wave_height, 'boat_speed': run_sim.BOAT_SPEED_DEFAULT})
     return session
 
@@ -74,4 +76,27 @@ def test_gps_marked_during_the_intro_is_used_after_launch():
     boat = data.xpos[sortie.robot.body_id]
     np.testing.assert_allclose(boat[:2], sortie.shore.route.boat_end[:2], atol=.2)
     assert abs(boat[2]) < .5   # 연출이 끝나며 튀어 오르지 않는다
+    sortie.close()
+
+
+def test_reported_position_is_enough_to_find_the_victim():
+    """클릭 없이 신고(방향 + 눈대중 거리)만으로 출동해 카메라로 찾는다."""
+    session = _session(gps_mode='report', report_seed=1)
+    sortie, data = session.sortie, session.world.data
+    while sortie.stage != SortieStage.RESCUE and data.time < 60.:
+        assert not session.step()
+    assert sortie.stage == SortieStage.RESCUE, session.lines()
+    assert not sortie.settings.search_along_report   # 바다가 좁아 신고 방향을 따라가지 않고 둘레를 돈다
+    victim = data.xpos[sortie.human.body_id, :2]
+    assert np.linalg.norm(sortie.gps_fix - victim) > 5.   # 신고는 빗나갔고
+    np.testing.assert_allclose(sortie.person_camera.initial_guess, victim, atol=1.5)   # 카메라로 찾았다
+    sortie.close()
+
+
+@pytest.mark.parametrize('tide', ['high', 'low'])
+def test_every_report_points_to_water_the_boat_can_reach(tide):
+    sortie = _session(tide=tide).sortie
+    for seed in range(200):
+        report = make_report((2.4, 4.6), (-38., 4.), ReportSettings(distance_error=.5, bearing_error_deg=15., seed=seed))
+        sortie.set_gps(*report.point_within(*sortie._search_limits()))   # 바다 밖이면 ValueError
     sortie.close()

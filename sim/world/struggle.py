@@ -188,10 +188,18 @@ class Struggle:
         self._waiting = bool(waiting)
 
     def current_facing(self, data):
-        """지금 얼굴이 보는 수평 방향 [rad]. supine·prone 이면 배 손잡이(잡는 점) 쪽 (supine 은 잡기 전만,
-        prone 은 잡은 뒤에도), 그 밖엔 facing."""
+        """지금 얼굴이 보는 수평 방향 [rad]. supine·prone 이면 잡기 전엔 배 손잡이(잡는 점) 쪽, prone 은 잡은 뒤
+        배 앞 방향(홈 축), 그 밖엔 facing."""
         if self.grasp is None or data is None:
             return self.facing
+        if self._after_grab == 'prone' and self._held(data):
+            # 잡은 뒤엔 홈 축을 본다 (2026-12-21 채연). 손잡이 쪽을 보면 손잡이를 축으로 비스듬한 채 남아,
+            #   파도에 배가 돌면 몸통이 홈 입구 다리 모서리에 부딪히거나 끼어 잡기 힘이 튄다 (홈 폭 0.50 m, 몸통 폭 0.38 m)
+            #   (빈 바다 파도 0.5 m: 왼쪽 다리에 0.07 s 부딪혀 959 N → 이 값 다리에 안 닿고 281 N. 12/21 사인파 월미도는 배와
+            #   14° 틀어진 채 오른쪽 다리에 0.14 s 끼어 4700 N대(최대 4790 N) 였고 이 값으로 430 N. #73 불규칙 파도 뒤 월미도는 둘 다
+            #   다리에 안 닿고 약 470 N). 몇 도부터 걸리는지는 배와의 거리·파도에 따라 달라 정해진 각도가 없다
+            rotation = data.xmat[self.grasp.target_body_id].reshape(3, 3)
+            return math.atan2(rotation[1, 0], rotation[0, 0])
         if not (self._after_grab == 'prone' or (self._after_grab == 'supine' and not self._held(data))):
             return self.facing
         body, target = data.xpos[self.human.body_id], data.site_xpos[self.grasp.target_site]
