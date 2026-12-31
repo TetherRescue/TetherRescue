@@ -149,11 +149,79 @@ def test_reset_releases_constraint_and_restores_its_reference():
     np.testing.assert_array_equal(model.eq_data, reference)
 
 
+def _grip_rows_force(model, data, grasp):
+    rows = np.flatnonzero((data.efc_type == int(mujoco.mjtConstraint.mjCNSTR_EQUALITY)) & (data.efc_id == grasp.eq_id))
+    return float(np.linalg.norm(data.efc_force[rows[:3]]))
+
+
+def test_grab_softens_weld_then_restores_it():
+    """2026-12-24 채연: 잡은 직후 soften_seconds 동안 weld 시간 상수를 soften_timeconst → TIMECONST 로 줄인다."""
+    world, _, _, grasp = _scene()
+    model, data = world.model, world.data
+    settings, eq = grasp.settings, grasp.eq_id
+    assert model.eq_solref[eq, 0] == HumanGrasp.TIMECONST
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    assert model.eq_solref[eq, 0] == pytest.approx(settings.soften_timeconst)
+    seen = []
+    while data.time < settings.soften_seconds + .02:
+        advance_world(world)
+        seen.append(model.eq_solref[eq, 0])
+    assert all(a >= b for a, b in zip(seen, seen[1:]))          # 점점 단단해지기만 한다
+    assert HumanGrasp.TIMECONST < seen[len(seen) // 3] < settings.soften_timeconst
+    assert seen[-1] == pytest.approx(HumanGrasp.TIMECONST)
+    assert grasp.try_grab(model, data, delivery_ready=True)      # 이미 잡은 상태: 다시 부드럽게 하지 않는다
+    assert model.eq_solref[eq, 0] == pytest.approx(HumanGrasp.TIMECONST)
+    # 부드러운 중에 놓아도 원래 값으로 돌아간다
+    grasp.release(model, data)
+    mujoco.mj_forward(model, data)
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    assert model.eq_solref[eq, 0] == pytest.approx(settings.soften_timeconst)
+    grasp.release(model, data)
+    assert model.eq_solref[eq, 0] == HumanGrasp.TIMECONST
+
+
+@pytest.mark.parametrize('soften', [True, False])
+def test_soft_grab_cuts_the_grab_moment_force(soften):
+    """상대 속도 0.5 m/s 로 잡으면 단단한 weld 는 그 속도를 한 번에 없애 잡기 힘이 튄다 (월미도 파도 1.5 m 0.65 m/s
+    → 627 N). 무중력 측정 (2026-12-24): 단단하면 첫 스텝 472 N, 부드러우면 94 N (그 뒤로도 96 N 이하).
+    0.4 s 뒤 상대 속도는 둘 다 0.003 m/s."""
+    from sim.world.hold_mission import HoldSettings, hold_grasp
+
+    base = hold_grasp().settings
+    settings = base if soften else GraspSettings(max_distance=base.max_distance, max_relative_speed=base.max_relative_speed,
+                                                 max_relative_angular_speed=base.max_relative_angular_speed,
+                                                 soften_seconds=0)
+    assert HoldSettings().grab_relative_speed > .5
+    world, robot, _, grasp = _scene(settings=settings)
+    model, data = world.model, world.data
+    data.qvel[model.jnt_dofadr[robot.joint_id] + 1] = .5          # 배가 +y (사람 바깥쪽) 으로 0.5 m/s
+    mujoco.mj_forward(model, data)
+    assert grasp.try_grab(model, data, delivery_ready=True)
+    mujoco.mj_forward(model, data)
+    forces = [_grip_rows_force(model, data, grasp)]
+    for _ in range(200):
+        advance_world(world)
+        forces.append(_grip_rows_force(model, data, grasp))
+    assert grasp.is_held(data) and grasp.metrics(model, data)['relative_speed'] < .01
+    if soften:
+        assert max(forces) < 150
+    else:
+        assert forces[0] > 400
+    assert not data.warning.number.any()
+
+
 @pytest.mark.parametrize('options', [dict(max_distance=0), dict(max_relative_speed=-1),
-                                     dict(max_relative_angular_speed=float('nan'))])
+                                     dict(max_relative_angular_speed=float('nan')), dict(soften_seconds=-.1),
+                                     dict(soften_timeconst=0)])
 def test_invalid_grasp_settings_fail(options):
     with pytest.raises(ValueError):
         GraspSettings(**options)
+
+
+def test_soften_can_be_turned_off():
+    world, _, _, grasp = _scene(settings=GraspSettings(soften_seconds=0))
+    assert grasp.try_grab(world.model, world.data, delivery_ready=True)
+    assert world.model.eq_solref[grasp.eq_id, 0] == HumanGrasp.TIMECONST
 
 
 def test_grasp_requires_target_and_explicit_sites():

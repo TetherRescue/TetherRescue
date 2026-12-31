@@ -19,11 +19,19 @@ class GraspSettings:
     max_distance: float = .08  # m, 손과 잡는 점 site 간격
     max_relative_speed: float = .1  # m/s, 잡는 점의 상대 속도
     max_relative_angular_speed: float = .5  # rad/s, 급회전 중 강제 결합 방지
+    # 잡은 직후 soften_seconds 동안 weld 시간 상수를 soften_timeconst → HumanGrasp.TIMECONST 로 기하급수로 줄인다
+    #   (2026-12-24 채연). 팔이 늘어나며 충격을 받는 몫. 단단한 weld 는 잡는 순간 상대 속도를 약 0.01 s 만에 없애
+    #   잡기 힘이 상대 속도 1 m/s 당 약 1000~1450 N 튀었다 (파도 속 잡기 0.7 m/s 허용 뒤: 월미도 파도 1.5 m
+    #   0.65 m/s → 625 N, 월미도 파도 467 N, 파도 0.15 m 367 N). 이 값으로 193·191·190 N, 대시보드 30개 장면 결과·
+    #   완료 시간·놓침 같음. 대가: 부드러운 동안 밀린 자리를 되돌려 잔잔한 물 최대 약 140 → 166 N (99% 값은 거의 같음).
+    #   0 이면 끈다
+    soften_seconds: float = .2  # s
+    soften_timeconst: float = .1  # s, 잡는 순간의 weld 시간 상수
 
     def __post_init__(self):
-        for value in vars(self).values():
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError('잡기 허용 오차는 유한한 양수여야 합니다.')
+        for key, value in vars(self).items():
+            if not math.isfinite(value) or value < 0 or (value == 0 and key != 'soften_seconds'):
+                raise ValueError('잡기 허용 오차는 유한한 양수여야 합니다 (soften_seconds 만 0 가능).')
 
 
 class HumanGrasp:
@@ -33,6 +41,7 @@ class HumanGrasp:
     build 순서: Human(grip_sites=True) → 잡을 몸체(예: Robot, 손잡이 site 포함) → HumanGrasp.
     """
     REQUIRES = {'max_dt': .002}
+    TIMECONST = .02   # s, 잡고 있는 동안 weld 시간 상수 (solref[0])
 
     def __init__(self, *, target_body, target_site, hand='left', settings=None, free_rotation=False):
         """target_body: 손이 잡을 자유 강체 이름. target_site: 그 몸체의 잡는 점 site 이름.
@@ -49,6 +58,7 @@ class HumanGrasp:
         self.free_rotation = bool(free_rotation)
         self.eq_id = None
         self._model = None
+        self._grabbed_at = None   # 마지막으로 잡은 시각 (weld 를 부드럽게 시작한 시각)
 
     def build(self, spec):
         import mujoco
@@ -62,7 +72,7 @@ class HumanGrasp:
                                      active=False)
         equality.data[:] = 0  # 상대 자세 quaternion 0 → MuJoCo가 초기 배치(qpos0)에서 계산
         equality.data[10] = 0 if self.free_rotation else 1  # weld torque scale: 1 = 회전도 고정, 0 = 위치만
-        equality.solref[:] = [.02, 1]
+        equality.solref[:] = [self.TIMECONST, 1]
 
     def bind(self, model):
         import mujoco
@@ -146,13 +156,29 @@ class HumanGrasp:
         model.eq_data[self.eq_id, 3:6] = relative_position
         model.eq_data[self.eq_id, 6:10] = relative_quaternion
         data.eq_active[self.eq_id] = True
+        self._grabbed_at = float(data.time)
+        self._soften(model, data)
         return True
+
+    def _soften(self, model, data):
+        """잡은 뒤 soften_seconds 동안 weld 시간 상수를 soften_timeconst → TIMECONST 로 줄인다 (GraspSettings 주석)."""
+        settings, timeconst = self.settings, self.TIMECONST
+        if self._grabbed_at is not None and settings.soften_seconds > 0 and self.is_held(data):
+            x = min(1., max(0., (data.time - self._grabbed_at) / settings.soften_seconds))
+            timeconst = settings.soften_timeconst * (self.TIMECONST / settings.soften_timeconst) ** x
+            if x >= 1:
+                self._grabbed_at = None
+        else:
+            self._grabbed_at = None   # 다 줄였거나, 다른 곳에서 eq_active 로 놓았다
+        model.eq_solref[self.eq_id, 0] = timeconst
 
     def release(self, model, data):
         """놓기. 힘을 읽기 전 mj_forward로 제약 상태를 갱신한다."""
         self._check(model)
         was_held = self.is_held(data)
         data.eq_active[self.eq_id] = False
+        self._grabbed_at = None
+        model.eq_solref[self.eq_id, 0] = self.TIMECONST
         return was_held
 
     def reset(self, model, data):
@@ -161,4 +187,7 @@ class HumanGrasp:
         data.eq_active[self.eq_id] = False
 
     def add_forces(self, model, data, acc):
-        """잡기 제약 힘은 엔진이 계산한다. 외력에 중복 합산하지 않는다."""
+        """잡기 제약 힘은 엔진이 계산한다. 외력에 중복 합산하지 않는다. 매 스텝 잡은 직후 weld 강도만 고친다."""
+        if self._grabbed_at is not None:
+            self._check(model)
+            self._soften(model, data)
