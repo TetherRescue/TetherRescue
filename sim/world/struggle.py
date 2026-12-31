@@ -153,6 +153,10 @@ class Struggle:
         self.limb_geoms = {}
         self._hidden = False
         self._home = None
+        self._home_time = None
+        # 떠 있는 사람이 흘러가는 속도 함수 (위치 [월드], 시각) -> 월드 속도 [m/s]. 해류가 켜지면 Current.attach 가 넣는다
+        #   (sim.water.current). None 이면 예전처럼 제자리 = 처음 자리 (땅 기준).
+        self.drift = None
         self._held_since = None
         self._grip_from = None
         self._model = None
@@ -409,6 +413,7 @@ class Struggle:
 
         if self._skin_time is None or not 0. <= data.time - self._skin_time < self.SKIN_INTERVAL:
             self.sync_skin(data)
+        drift = self._drift_home(data)
         k = self.intensity(data)
         lay, u = self.pose_schedule(data)
         held = self._held(data)
@@ -436,7 +441,10 @@ class Struggle:
             position = data.xpos[body, :2]
             if self._home is None:
                 self._home = position.copy()
-            hold = -self.HOLD_STIFFNESS * (position - self._home) - self.HOLD_DAMPING * linear[:2]
+                self._home_time = float(data.time)
+            # 해류가 있으면 물에 대해 버틴다: 기준점은 물과 함께 흘러가고(_drift_home) 감쇠도 물에 대한 속도로
+            relative = linear[:2] if drift is None else linear[:2] - drift
+            hold = -self.HOLD_STIFFNESS * (position - self._home) - self.HOLD_DAMPING * relative
             size = np.linalg.norm(hold)
             if size > self.HOLD_MAX:
                 hold *= self.HOLD_MAX / size
@@ -480,6 +488,20 @@ class Struggle:
                 swim *= self.REACH_MAX / size
             force[:2] = (1 - r) * force[:2] + r * swim
         acc.add(body, force, torque_w=torque)
+
+    def _drift_home(self, data):
+        """제자리 기준점을 떠 있는 사람이 흘러가는 속도로 옮기고 그 수평 속도를 돌려준다. drift 가 없으면 None (예전 그대로).
+        선헤엄은 물에 대해 버티는 것이라 해류를 거슬러 땅의 한 점에 머물지 못한다 (2026-12-21 태수, 해류)."""
+        if self.drift is None:
+            return None
+        body = self.human.body_id
+        drift = np.asarray(self.drift(data.xpos[body], data.time), dtype=float)[:2]
+        if self._home is not None:
+            dt = float(data.time) - self._home_time
+            if dt > 0:
+                self._home = self._home + drift * dt
+            self._home_time = float(data.time)
+        return drift
 
     def _pull_target_to_hand(self, model, data):
         """잡은 뒤 GRIP_PULL_SECONDS 동안 잡기 weld 의 상대 위치를 옮겨 잡는 점이 손 잡기 점에 오게 한다."""

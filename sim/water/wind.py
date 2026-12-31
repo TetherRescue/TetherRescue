@@ -9,7 +9,9 @@
   MuJoCo 내장 바람(option.wind)은 쓰지 않는다: 내장 유체 모델은 물 저항과 겹쳐서 꺼 둔다 (config.WaterAPI.BUILTIN_FLUID_OFF).
 풍랑: 바다 → 육지로 부는 바람이 파도를 키운다 (sea_hs, Wind.wave_hs). 파고만 바뀌고 파도 방향·주기는 그대로다
   (하나개 바다는 해변 반사·돌섬 그늘을 방향·주기별로 미리 계산해 두어서 실시간으로 못 바꾼다).
-아직 없는 것: 바람이 만드는 표면 해류(풍속의 약 3%)로 사람이 떠내려가는 것, 사람이 바람에 돌아가는 힘.
+바람이 만드는 표면 해류와 조난자 바람 표류는 sim.water.current (2026-12-21). 해류를 켜면 사람 몸의 바람 힘은
+  여기서 빼고(leeway_bodies) 해류 쪽 바람 표류 몫(CurrentParams.VICTIM_WIND_FACTOR)으로 대신한다.
+아직 없는 것: 사람이 바람에 돌아가는 힘.
 
 화면 (뷰어 user_scn 에만 — 배 카메라 영상에는 들어가지 않는다):
   배 위 깃발 : 바람 쪽으로 날리고, 약하면 처지며, 셀수록 빨리 펄럭인다.
@@ -67,8 +69,13 @@ STREAK_VIEW = 2.5          # 칸 한 변 ≥ 카메라 거리 × 이 값
 STREAK_HEIGHT = (.3, 6.0)  # 수면 위 높이 범위 [m] (가까이서 본 칸 기준)
 STREAK_PER_MS = 12         # 풍속 1 m/s 마다 줄 수 (가까이서 본 칸 기준, 칸이 커지면 한 변에 비례해 늘린다)
 STREAK_MAX = 900
-STREAK_SECONDS = .25       # 줄 길이 = 풍속 × 이 시간 (가까이서 본 칸 기준)
-STREAK_WIDTH = 1.0         # 줄 굵기 [화소] (2026-12-08: 2 는 너무 굵었다)
+STREAK_SECONDS = .15       # 줄 길이 = 풍속 × 이 시간 (가까이서 본 칸 기준). .25 → .15 (2026-12-24 태수: 더 가늘고 짧게)
+STREAK_WIDTH = 1.0         # 줄 굵기 [화소] (2026-12-08: 2 는 너무 굵었다. 1 화소가 가장 가늘다)
+# 줄 색 (2026-12-24 태수): 반투명 흰색 대신 바다색과 흰색 사이의 불투명한 옅은 색. 반투명 흰색은 1 화소여도 굵어 보였고,
+#   맵 밖(하늘 배경 자리)에서는 검은 바탕에 섞인 뒤 하늘색으로 바뀌지 않아 짙은 회색 점선으로 남았다
+#   (sim_gui 는 검은 화소만 하늘색으로 바꾼다). 섞는 비율은 셀수록 조금 더 밝게.
+STREAK_BASE_RGB = (.06, .31, .43)   # 바다 표면 색 근처
+STREAK_MIX = (.30, .55)             # (약한 바람, 센 바람) 흰색을 섞는 비율
 # 깃발 (화면)
 POLE_HEIGHT = 1.2          # 배 위 깃대 높이 [m]
 FLAG_LENGTH = .45
@@ -108,12 +115,16 @@ class Wind:
         self.gust = bool(gust)
         self.bodies = {}        # 몸체 번호 → WINDAGE 값
         self.boat_id = None
+        self.leeway_bodies = frozenset()   # 바람 힘을 걸지 않는 몸체 (해류 모델이 바람 표류로 미는 조난자, Current.attach)
         rng = np.random.default_rng(seed)
         # 바람 줄 처음 자리 (0~1, 상자 안 비율)와 길이 비율
         self._streaks = rng.random((STREAK_MAX, 3))
         self._streak_scale = .6 + .8 * rng.random(STREAK_MAX)
         self._phase = rng.random(2) * 2 * math.pi
         self._wave = (None, 0.0)  # 풍랑 (마지막 시뮬 시각, 유의파고 [m])
+        # 바람 줄을 그리는 범위 (x0, x1, y0, y1) [월드 m]. None 이면 어디든. 맵 밖 허공의 줄은 하늘 배경 위에서 짙은 점선으로
+        #   보여서 run_sim 이 맵 범위를 넣는다 (2026-12-24 태수)
+        self.bounds = None
 
     # ── 세계에 붙이기 (World 부품 규칙: build·bind·add_forces) ─────────
     def build(self, spec):
@@ -188,6 +199,8 @@ class Wind:
             return
         wind_w = self.velocity_w(float(data.time))
         for body, windage in self.bodies.items():
+            if body in self.leeway_bodies:
+                continue
             center_b = windage.get('center_b')
             point_w = None if center_b is None else point_body_to_world(data, body, center_b)
             acc.add(body, self.force_w(model, data, body, windage, wind_w), point_w=point_w)
@@ -298,6 +311,9 @@ class Wind:
             x = (fx * box + travel[0] - center[0] + box / 2) % box - box / 2 + center[0]
             y = (fy * box + travel[1] - center[1] + box / 2) % box - box / 2 + center[1]
             z = config.WaterParams.SURFACE_Z + low + fz * (high - low)
+            if self.bounds is not None and not (self.bounds[0] <= x <= self.bounds[1]
+                                                and self.bounds[2] <= y <= self.bounds[3]):
+                continue
             tail = np.array([*(-length * scale * downwind), 0.0])
             start = np.array([x, y, z])
             out.append((start + tail, start))
@@ -306,8 +322,9 @@ class Wind:
     def _draw_streaks(self, scene, center, t, speed, angle, distance):
         import mujoco
 
-        alpha = min(.25 + .03 * speed, .6)
+        mix = min(STREAK_MIX[0] + (STREAK_MIX[1] - STREAK_MIX[0]) * speed / SPEED_MAX, STREAK_MIX[1])
+        rgba = (*(b + (1. - b) * mix for b in STREAK_BASE_RGB), 1.)
         for start, end in self.streak_segments(center, t, speed, angle, distance):
             if scene.ngeom >= scene.maxgeom:
                 return
-            self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, STREAK_WIDTH, start, end, (1., 1., 1., alpha))
+            self._connector(scene, mujoco.mjtGeom.mjGEOM_LINE, STREAK_WIDTH, start, end, rgba)

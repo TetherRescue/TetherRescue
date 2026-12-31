@@ -92,6 +92,33 @@ def wave_orbital_velocity(x, y, z, t, waves=config.WaterParams.WAVES_DEFAULT):
     return velocity
 
 
+def stokes_drift(x, y, z, t, waves=config.WaterParams.WAVES_DEFAULT):
+    """(x, y, z) 의 파도 스토크스 표류 (u, v) [m/s] (월드). 2026-12-24 태수 (해류 작업).
+
+    물 입자 속도(wave_orbital_velocity)는 한 주기 평균이 0 이라 떠 있는 몸을 앞뒤로 흔들기만 한다. 실제 물 입자는 한 바퀴
+    돌고 나면 파도 진행 방향으로 조금 나아간다 (마루에서 앞으로 간 거리가 골에서 뒤로 온 거리보다 길다). 그 평균 흐름:
+      성분마다 ω·k·a²·e^(2k·d),  d = 수면에서 잰 깊이 (≤ 0, wave_orbital_velocity 와 같은 늘이기)
+    크기는 작다: 진폭 0.25 m·주기 6 s 는 약 0.7 cm/s, 진폭 1 m·주기 8 s 는 약 5 cm/s.
+    Sea 면 그 객체의 stokes (같은 식, 성분이 많고 해안·그늘 진폭을 씀). 잔잔한 물(빈 튜플)은 0.
+    출처: Dean & Dalrymple (1991) 7장, 선형 깊은 물 파도의 질량 수송.
+    """
+    sea = _sea(waves)
+    if sea is not None:
+        return np.asarray(sea.stokes(x, y, z, t), dtype=float)
+    x, y, z = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(z, float))
+    drift = np.zeros((2,) + x.shape)
+    if not waves:
+        return drift
+    depth = np.minimum(z - wave_height(x, y, t, waves), 0.0)
+    g = config.Physics.GRAVITY
+    for amp, length, direction, _phase in waves:
+        k = 2.0 * math.pi / length
+        speed = math.sqrt(g * k) * k * amp * amp * np.exp(2 * k * depth)
+        drift[0] += speed * math.cos(direction)
+        drift[1] += speed * math.sin(direction)
+    return drift
+
+
 def wave_slope(x, y, t, waves=config.WaterParams.WAVES_DEFAULT):
     """수면 기울기 (∂z/∂x, ∂z/∂y) [m/m]. wave_height 를 x, y 로 미분한 값 (화면 수면의 법선 계산용)."""
     if _sea(waves) is not None:
@@ -843,6 +870,9 @@ class Water:
         # 사람·구명환의 실험 부력은 명시적으로 선택한다. 선체 부력은 기본 적용.
         self.floating_bodies = tuple(floating_bodies)
         self.targets = []
+        # 해류 모델 (sim.water.current.Current, 2026-12-21 태수). None 이면 해류 = WaterParams.WATER_VELOCITY_W (예전 그대로).
+        #   Current.attach 가 넣는다. 저항에 쓰는 물 속도를 current.flow_w(몸체, 위치, 시각)로 묻는다.
+        self.current = None
 
     def wave_height(self, x, y, t):
         """이 물 객체의 파도로 계산한 수면 높이. 설명은 모듈 함수 wave_height 참고."""
@@ -1039,10 +1069,13 @@ class Water:
             coeffs = wetted_drag(target['coeffs'], wet_ratio, damping_scale, target.get('flat_axis', 2))
             # 물 속도 = 해류 + 파도 물 입자 속도 (부력 중심에서). 파도가 몸체를 앞뒤·위아래로 밀고 당긴다 (2026-12-10).
             #   한 점이라 몸체보다 짧은 파도(2 m 성분 등)는 몸 전체 평균보다 조금 세게 잡힌다.
+            #   해류 모델이 붙어 있으면 해류는 Current.get_current (조난자는 바람 표류 몫까지, sim.water.current).
             flow_w = current
+            if self.current is not None:
+                flow_w = self.current.flow_w(body_id, data.xipos[body_id] if center_w is None else center_w, data.time)
             if config.WaterParams.WAVE_ORBITAL_FLOW and self.waves and center_w is not None:
-                flow_w = current + wave_orbital_velocity(center_w[0], center_w[1], center_w[2],
-                                                         data.time, self.waves)
+                flow_w = flow_w + wave_orbital_velocity(center_w[0], center_w[1], center_w[2],
+                                                        data.time, self.waves)
             force_w, torque_w = water_drag(model, data, body_id, coeffs,
                                            heave_world_only=(body_id == self.body_id), flow_w=flow_w)
             # 저항은 물에 잠긴 부분이 받으므로 잠긴 부분의 가운데(= 부력 중심)에 건다 (2026-11-20).
